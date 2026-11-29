@@ -37,6 +37,25 @@ What we learned:
 
 Full tables, with speed beside accuracy for every configuration, are in [docs/INTELLIGENCE-RETENTION.md](docs/INTELLIGENCE-RETENTION.md). How this is similar to llama.cpp is in [docs/COMPARISON.md](docs/COMPARISON.md).
 
+## U4, U6 and U8: uniform 4-, 6- and 8-bit packs (29 November 2026)
+
+The most promising answer so far to the fidelity problem above is simpler than codebooks: plain uniform codes in groups of 128 with one 16-bit float scale per group, stored in the same `.nq2` v3 container (uniform flag 8). **U4 is the product; U6 and U8 are fidelity references.** Full results, method and receipts: [docs/U-PACK-4-6-8-BIT.md](docs/U-PACK-4-6-8-BIT.md).
+
+| | U4 | U6 | U8 | bf16 original |
+|---|---|---|---|---|
+| Pack size | 3.71 GiB | 5.50 GiB | 7.30 GiB | about 18 GB |
+| Held-out perplexity, WikiText-2 (reference: bf16) | 12.33 | 11.70 | 11.74 | 11.74 |
+| Item flips vs bf16, 139-item battery (reference: bf16) | 8 (mostly "6" vs "Six") | 0 | 0 | — |
+| GSM8K, first 50 (reference: U8) | 44 | 47 | 46 | does not fit this machine |
+| Clean end-of-sequence stops (reference: U8) | 271 / 271 | 271 / 271 | 271 / 271 | — |
+| Plain / speculative decode, tok/s, RTX 3050 Ti 4 GB, real-world | 7.02 / 9.78 | 3.40 / 4.71 | 2.22 / 3.19 | — |
+| Layers resident / streamed (of 56) for those speeds | 31 / 25 | 20 / 36 | 15 / 41 | — |
+
+- U4 costs a measured +0.049 nats per token on held-out text (+2.0%, 95% interval [0.038, 0.062], worse on all 8 chunks). Every capability we tested is still there, but on these small samples we cannot tell the widths apart.
+- U6's slightly lower perplexity than bf16 is within noise and not yet explained. The bf16 reference runs on its own raw-weight path, and that path is being checked. It is not a claim that U6 beats the original.
+- Free-generation results are graded against U8, because bf16 does not fit a 4 GB machine. That reference is not validated. The full 1,319-problem GSM8K run is pending and will decide any ranking.
+- Speculative decoding is token-for-token identical to plain decoding in every run. Plain decode on this card is PCIe-bound at about 12.9 GB/s. The new kernels, adaptive draft depth and size-ranked residency are in testing and become the default, with an off switch, once the last checks pass.
+
 ## Quick start
 
 Windows with MSYS2 UCRT64 gcc on PATH (any C99 compiler works; the threaded tools need a POSIX-thread MinGW):
@@ -83,6 +102,7 @@ Without `--ask` it speaks the chat protocol on stdin and stdout, so the same win
 
 ## Where the reports live
 
+- [docs/U-PACK-4-6-8-BIT.md](docs/U-PACK-4-6-8-BIT.md): the uniform 4-, 6- and 8-bit packs: format, test results, speed, and what is next
 - [docs/INTELLIGENCE-RETENTION.md](docs/INTELLIGENCE-RETENTION.md): how much intelligence the compressed models keep, with speed beside accuracy
 - [docs/EXPAND-REFINE.md](docs/EXPAND-REFINE.md): the small refinement pack for Little Nemo
 - [docs/SUPERNEMO.md](docs/SUPERNEMO.md): the 120B engine

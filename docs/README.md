@@ -6,6 +6,7 @@ Start with the [project README](../README.md): the credits, an honest status tab
 
 | Guide | Covers |
 |---|---|
+| [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md) | the uniform U4 / U6 / U8 packs: the format, where they came from, every test result with its reference named, the CUDA speed work, and what is next |
 | [INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md) | how much intelligence the compressed models keep, with speed beside accuracy for every configuration, and every table behind it |
 | [COMPARISON.md](COMPARISON.md) | how NTSE is similar to llama.cpp, and what is different |
 | [SUPERNEMO.md](SUPERNEMO.md) | the 120B SuperNemo engine: expert cache, GPU expert stream, MTP, early expert fetch, results |
