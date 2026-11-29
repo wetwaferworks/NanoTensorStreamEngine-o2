@@ -303,11 +303,30 @@ typedef struct { char name[96]; unsigned char src[NL][4]; int head8; } config;  
 static const struct { const char *n; int lo, hi; } g_slices[8] = {
     {"all", 0, 1 << 30}, {"z", 0, 10240}, {"x", 10240, 20480}, {"B", 20480, 21504},
     {"C", 21504, 22528}, {"dt", 22528, 22656}, {"BC", 20480, 22528}, {"BCdt", 20480, 22656}};
+/* q-variant table: src = 64 + index. bits 2..8; gsz = weights per scale group along a row (0 = default: whole row
+ * for 8 bits, 128 otherwise); smode 0 = fp32 absmax/qmax (original), 1 = f16-rounded scale, 2 = power-of-two scale
+ * (shift only), 3 = f16 scale with MSE clip search. bits 16 = exact bf16 restore. */
+typedef struct { int bits, gsz, smode, slice; } qvar;
+static qvar g_qv[192]; static int g_nqv = 0;
+static double g_l2n = 0, g_l2d = 0;   /* weight rel-L2 accumulators (quantized rows), reset per configuration */
+static int qv_find(int bits, int gsz, int smode, int slice) {
+    for (int i = 0; i < g_nqv; i++) if (g_qv[i].bits == bits && g_qv[i].gsz == gsz && g_qv[i].smode == smode && g_qv[i].slice == slice) return i;
+    if (g_nqv >= 190) { fprintf(stderr, "too many q variants\n"); exit(2); }
+    g_qv[g_nqv] = (qvar){bits, gsz, smode, slice}; return g_nqv++;
+}
+static float f16r(float x) { /* round to the nearest value with an 11-bit significand (what a half-precision scale keeps) */
+    if (x == 0.f) return 0.f; int e; float m = frexpf(x, &e); m = rintf(m * 2048.f) / 2048.f; return ldexpf(m, e);
+}
 static int parse_spec(config *c, const char *spec);
 static int parse_qspec(config *c, const char *spec) {
-    int bits; const char *rest;
+    int bits, gsz = 0, smode = 0; const char *rest;
     if (spec[0] == 'a' && spec[1] == ':') { bits = 16; rest = spec + 2; }
-    else { char *e; bits = (int)strtol(spec + 1, &e, 10); if (*e != ':' || bits < 2 || bits > 8) return -1; rest = e + 1; }
+    else {
+        char *e; bits = (int)strtol(spec + 1, &e, 10); if (bits < 2 || bits > 8) return -1;
+        if (*e == 'g') { gsz = (int)strtol(e + 1, &e, 10); if (gsz < 4 || gsz > 8192) return -1; }
+        if (*e == 'h') { smode = 1; e++; } else if (*e == 'p') { smode = 2; e++; } else if (*e == 'm') { smode = 3; e++; } else if (*e == 'k') { smode = 4; e++; } else if (*e == 'z') { smode = 5; e++; }
+        if (*e != ':') return -1; rest = e + 1;
+    }
     char buf[128]; snprintf(buf, sizeof buf, "%s", rest);
     int slice = 0;
     char *colon = strrchr(buf, ':');   /* a trailing :<slice> (class:<leaf> alone is not a slice) */
@@ -317,8 +336,9 @@ static int parse_qspec(config *c, const char *spec) {
     }
     config t; memset(&t, 0, sizeof t);
     if (parse_spec(&t, buf)) return -1;
+    int idx = qv_find(bits == 16 ? 0 : bits, gsz, smode, slice);
     for (int l = 0; l < NL; l++) for (int j = 0; j < 4; j++)
-        if (t.src[l][j] == 1) c->src[l][j] = (unsigned char)(64 + slice * 16 + (bits == 16 ? 0 : bits));
+        if (t.src[l][j] == 1) c->src[l][j] = (unsigned char)(64 + idx);
     return 0;
 }
 
@@ -378,13 +398,67 @@ static float *load_f32_from(const nemo_checkpoint *cp, const char *name, uint64_
 }
 
 /* A projection in fp32 from its configured source. */
+/* Distribution-placed levels (smode 4 'k', 5 'z'): RMS frame per group of g weights (scale = group RMS rounded to a half-precision
+ * significand), levels learned per tensor by 1-D Lloyd on a histogram of the RMS-normalized weights. 'k': 2^bits free levels.
+ * 'z': 2^bits - 1 levels symmetric about an exact zero (the spare code is unused). Reconstruction = rms_g * level[code]. */
+#define CB_NB 4096
+#define CB_LIM 8.0f
+static void quant_cb(float *w, const float *a, int lo, int hi, int cols, const qvar *qv, int bits) {
+    int g = qv->gsz ? qv->gsz : 128, K = 1 << bits, zero = qv->smode == 5;
+    static double hist[CB_NB]; memset(hist, 0, sizeof hist);
+    float *rm = xmalloc((size_t)(hi - lo) * (size_t)((cols + g - 1) / g) * 4); size_t ng = 0;
+    for (int r = lo; r < hi; r++) for (int c0 = 0; c0 < cols; c0 += g) {
+        int n = c0 + g <= cols ? g : cols - c0; double e2 = 0; const float *s0 = a + (size_t)r * cols + c0;
+        for (int k = 0; k < n; k++) e2 += (double)s0[k] * s0[k];
+        float rms = f16r((float)sqrt(e2 / n)); if (!(rms > 0.f)) rms = 1.f; rm[ng++] = rms;
+        for (int k = 0; k < n; k++) { float v = s0[k] / rms; int b = (int)((v + CB_LIM) * (CB_NB / (2 * CB_LIM))); if (b < 0) b = 0; if (b >= CB_NB) b = CB_NB - 1; hist[b] += 1.0; }
+    }
+    double tot = 0; for (int b = 0; b < CB_NB; b++) tot += hist[b];
+    float lev[130]; int L;   /* sorted ascending */
+    if (!zero) {
+        L = K; double cum = 0; int bi = 0;
+        for (int i = 0; i < K; i++) { double tgt = (i + 0.5) / K * tot; while (bi < CB_NB - 1 && cum + hist[bi] < tgt) cum += hist[bi++]; lev[i] = ((float)bi + 0.5f) * (2 * CB_LIM / CB_NB) - CB_LIM; }
+        for (int it = 0; it < 60; it++) {
+            double sw[130], sx[130]; memset(sw, 0, sizeof sw); memset(sx, 0, sizeof sx); int cur = 0;
+            for (int b = 0; b < CB_NB; b++) { float x = ((float)b + 0.5f) * (2 * CB_LIM / CB_NB) - CB_LIM; while (cur < K - 1 && fabsf(x - lev[cur + 1]) < fabsf(x - lev[cur])) cur++; sw[cur] += hist[b]; sx[cur] += hist[b] * x; }
+            for (int i = 0; i < K; i++) if (sw[i] > 0) lev[i] = (float)(sx[i] / sw[i]);
+        }
+    } else {
+        int P = (K - 2) / 2; L = 2 * P + 1;   /* positive magnitudes m[1..P], zero fixed */
+        static double fh[CB_NB / 2]; for (int b = 0; b < CB_NB / 2; b++) fh[b] = hist[CB_NB / 2 + b] + hist[CB_NB / 2 - 1 - b];
+        float m[66]; m[0] = 0.f; double cum = 0; int bi = 0; double ft = 0; for (int b = 0; b < CB_NB / 2; b++) ft += fh[b];
+        for (int i = 1; i <= P; i++) { double tgt = ((i - 0.5) / P) * ft; while (bi < CB_NB / 2 - 1 && cum + fh[bi] < tgt) cum += fh[bi++]; m[i] = ((float)bi + 0.5f) * (2 * CB_LIM / CB_NB); }
+        for (int it = 0; it < 60; it++) {
+            double sw[66], sx[66]; memset(sw, 0, sizeof sw); memset(sx, 0, sizeof sx); int cur = 0;
+            for (int b = 0; b < CB_NB / 2; b++) { float x = ((float)b + 0.5f) * (2 * CB_LIM / CB_NB); while (cur < P && fabsf(x - m[cur + 1]) < fabsf(x - m[cur])) cur++; sw[cur] += fh[b]; sx[cur] += fh[b] * x; }
+            for (int i = 1; i <= P; i++) if (sw[i] > 0) m[i] = (float)(sx[i] / sw[i]);
+            for (int i = 1; i < P; i++) if (m[i + 1] < m[i]) { float t = m[i]; m[i] = m[i + 1]; m[i + 1] = t; }
+        }
+        for (int i = 0; i < P; i++) { lev[i] = -m[P - i]; lev[P + 1 + i] = m[1 + i]; } lev[P] = 0.f;
+    }
+    static int shown = 0;
+    if (shown < 12) { shown++; fprintf(stderr, "ln_retain: learned %d levels (%s, %d-bit, g%d):", L, zero ? "zero-exact" : "free", bits, g); for (int i = 0; i < L && i < 17; i++) fprintf(stderr, " %.3f", lev[i]); fprintf(stderr, "%s\n", L > 17 ? " ..." : ""); }
+    float th[130]; for (int i = 0; i + 1 < L; i++) th[i] = 0.5f * (lev[i] + lev[i + 1]);
+    size_t gi = 0;
+    for (int r = lo; r < hi; r++) for (int c0 = 0; c0 < cols; c0 += g) {
+        int n = c0 + g <= cols ? g : cols - c0; float rms = rm[gi++]; const float *s0 = a + (size_t)r * cols + c0; float *dst = w + (size_t)r * cols + c0;
+        for (int k = 0; k < n; k++) {
+            float v = s0[k] / rms; int lo2 = 0, hi2 = L - 1;
+            while (lo2 < hi2) { int mid = (lo2 + hi2) / 2; if (v > th[mid]) lo2 = mid + 1; else hi2 = mid; }
+            dst[k] = rms * lev[lo2];
+            double d = (double)s0[k] - (double)dst[k]; g_l2n += d * d; g_l2d += (double)s0[k] * (double)s0[k];
+        }
+    }
+    free(rm);
+}
+
 static float *load_proj(int l, int j, int src) {
     char nm[160];
     snprintf(nm, sizeof nm, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(nemo_layer_type(l), j));
     uint64_t cnt;
     if (src == 1) return load_f32_from(&g_A, nm, &cnt);
     if (src >= 64) {
-        int slice = (src - 64) / 16, bits = (src - 64) % 16;
+        const qvar *qv = &g_qv[src - 64]; int slice = qv->slice, bits = qv->bits;
         const nemo_tensor_info *ti = nemo_find(&g_A, nm);
         int cols = (int)ti->shape[ti->ndim - 1], rows = (int)(ti->count / (uint64_t)cols);
         float *a = load_f32_from(&g_A, nm, &cnt);
@@ -392,19 +466,35 @@ static float *load_proj(int l, int j, int src) {
         int lo = slice ? g_slices[slice].lo : 0, hi = slice ? g_slices[slice].hi : rows;
         if (hi > rows) hi = rows;
         if (slice && (nemo_layer_type(l) != 'M' || j != 0)) { fprintf(stderr, "%s: row slices are for Mamba in_proj\n", nm); exit(4); }
-        for (int r = lo; r < hi; r++) {
+        if (qv->smode >= 4 && bits > 0) quant_cb(w, a, lo, hi, cols, qv, bits);
+        else for (int r = lo; r < hi; r++) {
             float *dst = w + (size_t)r * cols; const float *s0 = a + (size_t)r * cols;
             if (bits == 0) { if (dst != s0) memcpy(dst, s0, (size_t)cols * 4); continue; }
-            int qmax = (1 << (bits - 1)) - 1, g = bits == 8 ? cols : 128;
+            int qmax = (1 << (bits - 1)) - 1, g = qv->gsz ? qv->gsz : (bits == 8 ? cols : 128);
             for (int c0 = 0; c0 < cols; c0 += g) {
                 int n = c0 + g <= cols ? g : cols - c0; float m = 0.f;
                 for (int k = 0; k < n; k++) { float v = fabsf(s0[c0 + k]); if (v > m) m = v; }
                 float sc = m > 0.f ? m / (float)qmax : 1.f;
+                if (m > 0.f && qv->smode == 1) sc = f16r(sc);
+                else if (m > 0.f && qv->smode == 2) sc = ldexpf(1.f, (int)ceilf(log2f(sc)));
+                else if (m > 0.f && qv->smode == 3) {
+                    float best = 1e30f, bsc = f16r(sc);
+                    for (int fi = 0; fi < 10; fi++) {
+                        float cs = f16r(sc * (1.0f - 0.05f * (float)fi)), err = 0.f;
+                        for (int k = 0; k < n; k++) {
+                            float q = rintf(s0[c0 + k] / cs); if (q > qmax) q = (float)qmax; if (q < -qmax) q = (float)-qmax;
+                            float d = s0[c0 + k] - q * cs; err += d * d;
+                        }
+                        if (err < best) { best = err; bsc = cs; }
+                    }
+                    sc = bsc;
+                }
                 for (int k = 0; k < n; k++) {
                     float q = rintf(s0[c0 + k] / sc);
                     if (q > qmax) q = (float)qmax;
                     if (q < -qmax) q = (float)-qmax;
                     dst[c0 + k] = q * sc;
+                    { double d = (double)s0[c0 + k] - (double)dst[c0 + k]; g_l2n += d * d; g_l2d += (double)s0[c0 + k] * (double)s0[c0 + k]; }
                 }
             }
         }
@@ -776,7 +866,7 @@ int main(int argc, char **argv) {
     float *X = xmalloc((size_t)T * H * 4);
     iscore *sc = xmalloc(sizeof(iscore) * (size_t)g_nitems);
     for (int c = 0; c < nc; c++) {
-        double t0 = now_s();
+        double t0 = now_s(); g_l2n = g_l2d = 0;
         int start = 0;
         if (c > 0) {
             start = g_layers;
@@ -812,9 +902,9 @@ int main(int argc, char **argv) {
             }
         }
         double dt = now_s() - t0;
-        fprintf(of, "%s\tstart=%d\ttune_nll=%.6f\ttune_tok=%d\ttune_first=%d/%d\ttune_all=%d/%d\thold_nll=%.6f\thold_tok=%d\thold_first=%d/%d\thold_all=%d/%d\tsec=%.1f\thash=%016llx\n",
+        fprintf(of, "%s\tstart=%d\ttune_nll=%.6f\ttune_tok=%d\ttune_first=%d/%d\ttune_all=%d/%d\thold_nll=%.6f\thold_tok=%d\thold_first=%d/%d\thold_all=%d/%d\tsec=%.1f\thash=%016llx\twl2=%.5f\n",
                 cfg[c].name, start, nll[0], ntok[0], f1[0], ni[0], all[0], ni[0], nll[1], ntok[1], f1[1], ni[1], all[1], ni[1], dt,
-                (unsigned long long)hh);
+                (unsigned long long)hh, g_l2d > 0 ? sqrt(g_l2n / g_l2d) : 0.0);
         fflush(of); if (df) fflush(df);
         fprintf(stderr, "%-20s start %2d  tune nll %9.4f first %d/%d all %d/%d  hold nll %9.4f first %d/%d  %.1f s%s%016llx\n",
                 cfg[c].name, start, nll[0], f1[0], ni[0], all[0], ni[0], nll[1], f1[1], ni[1], dt, want_hash ? "  hash " : "  ", (unsigned long long)hh);
