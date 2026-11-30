@@ -55,6 +55,8 @@ recomputes it.
 | `pk_thr.h` | Fork/join over a fixed row split. No mutexes, no shared writes. |
 | `nq2_plusone.c` | Writes Little Nemo packs from the bf16 checkpoint, all requested formats in one read. Reports Gate 1 weight rel L2 per class, with a per-tensor TSV. |
 | `pk_dtc.c` | Dense Tensor Compute CPU lane and the Gate 2 parity harness. The decomposed lane uses a base table (N entries) plus a 2-entry correction table per activation; the full lane uses one 2^bits table; the sign-sum lane keeps the base table and reads the correction from the block's sign byte a nibble at a time (16 partial sums per 4 activations plus one activation sum per group), so the correction costs 2 lookups per 8 weights. Controls are an fp32 dense GEMV and an fp64 reference. |
+| `u_dtc_sgn.c` | The sign-sum DTC lane applied to the existing U4/U6/U8 packs (opened read-only). Each offset-binary code splits into its upper bits (half-size base table) and its low bit (read 8 at a time through 16-entry nibble partial sums); a full 2^b-entry CPU lane runs beside it with the same fp64 / dense parity, batch-invariance and thread-hash checks. Needs the U-series header `u_pack.h`, which is not in this repository yet; `build-plusone` compiles it only when that header's folder is given. |
+| `mk_u.c` | Test helper: a tiny synthetic U4/U6/U8 pack with short groups and partial blocks, for smoke tests of `u_dtc_sgn`. |
 | `pk_check.c` | Deep validation of finished packs. |
 | `pk_test.c` | Unit and damaged-pack tests. |
 | `pk_mk.c` | Small synthetic pack for smoke tests. |
