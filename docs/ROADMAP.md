@@ -14,7 +14,7 @@ The open problem. Packing works and is fast; **fidelity at low bits per weight i
 | 4 | Shared codebooks | one cross-layer codebook plus a small per-layer delta |
 | 5 | Short distillation | tune codebooks and scales only, against the raw model's logits |
 | 6 | DTC plus predict | expand only low-confidence tokens to full precision; implemented for Little Nemo on CUDA ([ACCEL-CUDA.md](ACCEL-CUDA.md)), where it did not close the gap because the pack itself is lossy |
-| 7 | More bits for the Mamba projections | the retention battery found the loss in the Mamba `in_proj` and `out_proj` (restoring them takes the quiz from 17 to 47 of 50). All of them at 8 bits is a 4,784.5 MiB pack that does not fit 4 GB; smaller slices and bit widths are being sized and tested ([INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md#next-give-the-mamba-projections-more-bits)); results pending |
+| 7 | More bits for the Mamba projections | the retention battery found the loss in the Mamba `in_proj` and `out_proj` (restoring them takes the quiz from 17 to 47 of 50). All of them at 8 bits is a 4,784.5 MiB pack that does not fit 4 GB; smaller slices and bit widths are being sized and tested ([INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md#next-give-the-mamba-projections-more-bits)); results pending. The uniform U4 / U6 / U8 packs answer part of this ([U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md)), and Lane F of the signed-format build-out tests a per-tensor mix |
 
 ### How each method will be judged
 
@@ -25,6 +25,36 @@ The open problem. Packing works and is fast; **fidelity at low bits per weight i
 
 Every result will be published with its negatives, as Lane 4 was.
 
+## Signed-format build-out
+
+The plus-one experiment of 2026-11-30 ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md)) confirmed U4 / U6 / U8 as the sweet spot on fidelity per bit; no signed pack is promoted and the production ladder is unchanged. It also left three findings worth building on: the sign-sum DTC lane, the bf16 mantissa lattice at 9 bits, and the midpoint grid beating the integer grid at 5 bits. A build-out brief by Elfie (Muse Wonder), registrar, scopes the follow-on work below. All of it is planned; none of it has results yet. U4 / U6 / U8 stay the baseline in every lane.
+
+### Tier 1: engine build-out
+
+| Lane | Work | Passes when |
+|---|---|---|
+| A. Sign-sum U8 in the engine | Wire the sign-sum lane into the engine's CPU DTC path for U8 behind a lane switch, with the full-table lane unchanged; run the U8 batteries on it; measure engine tok/s, plain and speculative, against the full table on the same machine. | Zero flips on both batteries (the 29 November U8 bar: A3 117 / 110, term 47 / 45), hashes stable at 1, 4, 8 and 12 threads and across batch sizes, and engine tok/s faster than the full table. A harness-only gain does not count. The lane's hash differs from the full lane's by summation order, so that hash move goes to JD for a ruling with the evidence. |
+| B. Sign-plane U layout | A U4 / U6 / U8 layout variant with the lowest code bit stored as a separate plane (one byte per 8 codes, as in the plus-one packs), new files and tags, existing packs untouched. | Reconstructed weights bit-identical to the current packs on 120 of 120 tensors, DTC parity in line, and the sign-sum lane faster than the full table on U4 and U6 with the mask now free. If U4 is still slower, the layout question is closed with evidence. |
+| C. CUDA sign-sum for U8 | Starts only after A passes. Port the sign-sum lane to the CUDA DTC lane for U8, current kernels kept as baselines, with table residency against shared memory reported with occupancy. | The same gates as A on the GPU lane: parity, hash stability as the engine defines it, and engine tok/s against the CPU result and the 29 November U-series numbers. |
+
+### Tier 2: format research
+
+| Lane | Work | Passes when |
+|---|---|---|
+| D. Midpoint grids at 4 and 6 bits (U4M, U6M) | The U recipe on the midpoint grid (no exact zero) at group 128, against the existing U4 and U6; measure the cost of the missing zero level directly. | Beats its control on weight error (U4 0.12188, U6 0.02783) and has zero flips on both batteries. Either outcome settles the grid question at production widths. |
+| E. Integer-grid 8+1 | Rebuild 8+1 on the integer grid with zero, the base the 9-bit lattice finding favours, with the same ratio sweep. | Beats U8 (0.00669) and, decisively, the U9 control (0.00330) on weight error, with DTC parity, zero flips and identical thread hashes. Otherwise 8+1 is closed. |
+| F. Mixed packs for the 4-bit campaign | The extra bit, or the winning grid from D, only on outlier-heavy tensor classes (Mamba `in_proj` first), U4 elsewhere, with the blended bits per weight reported class by class. | Beats U4's 0.12188 and the same-size uniform control, DTC parity holds, zero flips on both batteries, identical thread hashes. |
+
+### Tier 3: probes and forensics
+
+| Lane | Work | Passes when |
+|---|---|---|
+| G. The r = 1/2 shape off the weight path | A small study of the exact-zero, exact-endpoint shape on KV cache values and activation quantization (synthetic plus one real layer), against the uniform control at the same width. | Beats the control on at least one target with parity in line; otherwise the shape is retired with evidence. |
+| Forensics | Which tensors and layers drive the fragile battery items (r09, lost by three packs, and the two questions that flipped in every wrapper under S5). | A short note naming the mechanism, if one is found. |
+
+**Parked:** stacking techniques (64-weight groups, row scales, a per-class ratio) until Lanes D to F report, since it multiplies whatever wins.
+
+**Rules for every lane.** Output hashes identical at 1, 4 and 8 threads (12 where measured); an unstable hash is a failure. A hash move from a changed summation order is acceptable only when documented, stable across thread counts and ruled on by JD. Nothing is called lossless, retained or equivalent without its own battery. Speed is measured, never estimated, with the machine named, and harness time and engine tok/s are never blended. Nothing is promoted without JD's decision.
 ## Engines and lanes
 
 - **Little Nemo CUDA lane:** done and measured; source is in `accel/` ([ACCEL-CUDA.md](ACCEL-CUDA.md)).
@@ -45,5 +75,9 @@ Every result will be published with its negatives, as Lane 4 was.
 
 - Keep [CREDITS.md](CREDITS.md) current as people and assistants join.
 - **Little Nemo quiz record:** done. Exact prompts, first-line grading and a path-free runner are in [LITTLE-NEMO-QUIZ.md](LITTLE-NEMO-QUIZ.md) and `littlenemo/tests/quiz/`.
+
+## Research to review
+
+- **Shifter Quantization (SQ and SHI).** Yufeng Huang, Columbia University. Paper: [arXiv:2611.33080](https://arxiv.org/abs/2611.33080); code: https://github.com/yufenghuang/shifter. It appends and shifts shared bits so groupwise low-bit packs can run on the GPU's native INT8 and INT4 units across the whole dot product. The paper reports higher prefill throughput and lower WikiText-2 KL than llama.cpp Q2_K at 2 bits, groupwise-integer baselines at 4 bits, and online FP8 at 8 bits. Our question: does it improve retention or speed for NanoTensor packs on a 4 GB RTX 3050 Ti, where decode is bound by memory bandwidth? It is also relevant to keeping Mamba `in_proj` rows at 8 bits. Added 2026-11-28 at JD's request, to read in full and discuss before any work starts.
 
 See also [CONTRIBUTING in the README](../README.md#contributing).
