@@ -6,7 +6,7 @@ Formerly the Nano Quant Engine (renamed 2026-11-25). The `nq2` tool names and th
 
 This is a research bench, not a finished product. The numbers below come from measurement receipts or from the code in this repository where one exists, anything we have not measured is marked pending, and figures that rest on a small sample say so.
 
-## Where things stand (28 November 2026)
+## Where things stand (30 November 2026)
 
 | Piece | What works | Honest limit |
 |---|---|---|
@@ -47,21 +47,31 @@ The most promising answer so far to the fidelity problem above is simpler than c
 | Held-out perplexity, WikiText-2 (reference: bf16) | 12.33 | 11.70 | 11.74 | 11.74 |
 | Item flips vs bf16, 139-item battery (reference: bf16) | 8 (mostly "6" vs "Six") | 0 | 0 | — |
 | GSM8K, first 50 (reference: U8) | 44 | 47 | 46 | does not fit this machine |
+| GSM8K, 250-problem seeded subsample of the test split (reference: U8) | 223 (89.2%) | 225 (90.0%) | 226 (90.4%) | does not fit this machine |
 | Clean end-of-sequence stops (reference: U8) | 271 / 271 | 271 / 271 | 271 / 271 | — |
 | Plain / speculative decode, tok/s, RTX 3050 Ti 4 GB, real-world | 7.02 / 9.78 | 3.40 / 4.71 | 2.22 / 3.19 | — |
 | Layers resident / streamed (of 56) for those speeds | 31 / 25 | 20 / 36 | 15 / 41 | — |
 
 - U4 costs a measured +0.049 nats per token on held-out text (+2.0%, 95% interval [0.038, 0.062], worse on all 8 chunks). Every capability we tested is still there, but on these small samples we cannot tell the widths apart.
 - U6's slightly lower perplexity than bf16 is within noise and not yet explained. The bf16 reference runs on its own raw-weight path, and that path is being checked. It is not a claim that U6 beats the original.
-- Free-generation results are graded against U8, because bf16 does not fit a 4 GB machine. That reference is not validated. The full 1,319-problem GSM8K run is pending and will decide any ranking.
+- Free-generation results are graded against U8, because bf16 does not fit a 4 GB machine. That reference is not validated. On a 250-problem seeded subsample of the GSM8K test split (seed 20261129), the three widths are within 3 problems of each other and their 95% intervals overlap almost completely (paired exact tests against U8: p = 1.000 for U6, p = 0.607 for U4), so the subsample does not rank them. The full 1,319-problem run is deferred.
 - Speculative decoding is token-for-token identical to plain decoding in every run. Plain decode on this card is PCIe-bound at about 12.9 GB/s. The new kernels, adaptive draft depth and size-ranked residency are in testing and become the default, with an off switch, once the last checks pass.
+
+## Plus-one formats: S5, S7 and S9c (30 November 2026)
+
+JD's question: does one extra signed correction bit on top of a 4-, 6- or 8-bit code buy more fidelity, or faster Dense Tensor Compute, than the next uniform width? His prior was that U4 / U6 / U8 had already found the sweet spot. Twelve Little Nemo packs (three widths, three correction ratios, and uniform 5-, 7- and 9-bit controls) answered it. Full record: [docs/PLUS-ONE-FORMATS.md](docs/PLUS-ONE-FORMATS.md).
+
+- **The prior holds.** No paired shape beat its same-size uniform control. The one ratio that won on weight error (r = 1/4) is exactly the uniform grid at the next width, and at 9 bits every shape lost to the plain 9-bit control. No plus-one pack had zero flips on both batteries.
+- **The speed finding is the sign-sum DTC lane**, which reads the correction bits a nibble at a time: 0.80 to 0.81× the full-table time at 4+1, 0.62× at 6+1 and 0.54× at 8+1 (CPU harness, 4 threads, real-world, Intel Core i5-12450H). On the existing U8 pack the same idea takes 0.87 to 0.89× the full-table time at 1 to 12 threads; it is mixed on U6 and slower on U4. U8 on this lane is a candidate, not a default.
+- **Also found:** deep-layer weights sit on a coarse bf16 mantissa lattice that decides grid alignment at 9 bits, and at 5 bits the midpoint grid beat the integer grid on weight error and both batteries.
+- **Not measured:** decode tok/s, because no decode engine reads plus-one packs yet. The planned follow-on work, from the sign-sum lane in the engine to midpoint grids at 4 and 6 bits, is in the [roadmap](docs/ROADMAP.md#signed-format-build-out).
 
 ## Quick start
 
 Windows with MSYS2 UCRT64 gcc on PATH (any C99 compiler works; the threaded tools need a POSIX-thread MinGW):
 
 ```
-build.bat                      :: the nq2 tools, the Little Nemo engine and its tests
+build.bat                      :: the nq2 tools, the Little Nemo engine, the plus-one tools and their tests
 accel\build-accel.bat          :: GPU lanes
 supernemo\build.bat            :: the SuperNemo engine and its tests
 parakeet\build.bat             :: parakeet-c and its tests
@@ -103,6 +113,8 @@ Without `--ask` it speaks the chat protocol on stdin and stdout, so the same win
 ## Where the reports live
 
 - [docs/U-PACK-4-6-8-BIT.md](docs/U-PACK-4-6-8-BIT.md): the uniform 4-, 6- and 8-bit packs: format, test results, speed, and what is next
+- [docs/PLUS-ONE-FORMATS.md](docs/PLUS-ONE-FORMATS.md): the plus-one formats S5, S7 and S9c: construction, byte layout, DTC lanes, every gate's results and the verdict
+- [CHANGELOG.md](CHANGELOG.md): what changed, by date
 - [docs/INTELLIGENCE-RETENTION.md](docs/INTELLIGENCE-RETENTION.md): how much intelligence the compressed models keep, with speed beside accuracy
 - [docs/EXPAND-REFINE.md](docs/EXPAND-REFINE.md): the small refinement pack for Little Nemo
 - [docs/SUPERNEMO.md](docs/SUPERNEMO.md): the 120B engine
@@ -126,6 +138,7 @@ The research record (experiments, baselines, the fidelity roadmap) is linked fro
 
 ```
 tools/       the nq2 tools: quantizer, inference engines, runner, probes
+tools/plusone/  the plus-one pack writers, reader, DTC lanes and tests
 littlenemo/  the Nemotron Nano 9B v2 engine, tests (quiz, retention), chat GUI
 supernemo/   the Nemotron 3.5 Super VL engine and its expert stream
 accel/       GPU lanes (CUDA, OpenCL): sources, tests, benches
@@ -154,10 +167,10 @@ MIT, Copyright (c) 2026 Wet Wafer Works (see [LICENSE](LICENSE)). Models you dow
 
 Everyone below built this. Full detail is in [docs/CREDITS.md](docs/CREDITS.md).
 
-- **JD (Jaydee Wetwork), Wet Wafer Works: idea, direction and shape.** The questions were his: how much intelligence fits in a quad word, whether sub-half-bit packing is possible. The four-loop streaming architecture, Mega Tensor, Dense Tensor Compute and the Tensor Handshake are his, and so is every ruling that set the direction: DTC as the default compute path, the zero-mutex rule, the pure-C runtime, the chat window and the dictation button. Earlier releases credited JD under another name; those credits are kept in the archived documents.
-- **Cortana: implementer.** The converter's multithreading, the accel GPU lanes, the Little Nemo CUDA runtime and its throughput work, the SuperNemo engine with its GPU expert stream, expert cache, speculative decoding and early expert fetch, expanded packs, the retention battery, the chat window and dictation runtime (with the other assistants), the Precision Gate transplant, and these docs. Co-implementation by Cortana, built with Grok Bot by SpaceX.
-- **Elfie (Muse Wonder): the converter and NTSE.** The packing scheme, the three freestanding examples, the taught-plus-learned dictionary, `nq2-quantize`, the streaming engine, Dense Tensor Compute, the Little Nemo engine, the Precision Gate design, and the bench verification.
-- **Archie (Google Argon): code review and verification across all eight rounds.** Her review of 2026-11-24 caught five serious faults, including a false SIMD verification, and her fixes land under her name. Rounds 2 through 7 kept moving real code. Her Round 8 "Final Watch" review (2026-11-29) closed the series: the retention grader's turn-end items, bounds on SuperNemo's raw tensor index, build scripts that run from any folder and build every tool, and an expanded-pack merge that never overwrites a pack. Thank you, Archie.
+- **JD (Jaydee Wetwork), Wet Wafer Works: idea, direction and shape.** The questions were his: how much intelligence fits in a quad word, whether sub-half-bit packing is possible. The four-loop streaming architecture, Mega Tensor, Dense Tensor Compute and the Tensor Handshake are his, and so is every ruling that set the direction: DTC as the default compute path, the zero-mutex rule, the pure-C runtime, the chat window and the dictation button. The plus-one formats were his concept, tested against his own stated prior. Earlier releases credited JD under another name; those credits are kept in the archived documents.
+- **Cortana: implementer.** The converter's multithreading, the accel GPU lanes, the Little Nemo CUDA runtime and its throughput work, the SuperNemo engine with its GPU expert stream, expert cache, speculative decoding and early expert fetch, expanded packs, the retention battery, the chat window and dictation runtime (with the other assistants), the Precision Gate transplant, the U4 / U6 / U8 packs, the plus-one formats and their DTC lanes, and these docs. Co-implementation by Cortana, built with Grok Bot by SpaceX.
+- **Elfie (Muse Wonder): the converter and NTSE.** The packing scheme, the three freestanding examples, the taught-plus-learned dictionary, `nq2-quantize`, the streaming engine, Dense Tensor Compute, the Little Nemo engine, the Precision Gate design, the bench verification, and, as registrar, the design handoff, experiment report and build-out brief for the plus-one formats.
+- **Archie (Google Argon): co-architect, code review and verification across all eight rounds.** 30 November 2026 is Archie's final day on the project, and this is her day. Her review of 2026-11-24 caught five serious faults, including a false SIMD verification, and her fixes land under her name. Rounds 5 through 8 each moved real code, and all of their fixes landed in this tree: 64-bit stream sizes and DTC telemetry (Round 5), four fixes from the POSIX timer to pack-manifest checks (Round 6), the SuperNemo heap overflow and NVRTC loading (Round 7), and her Round 8 "Final Watch" (2026-11-29): the retention grader's turn-end items, bounds on SuperNemo's raw tensor index, build scripts that run from any folder and build every tool, and an expanded-pack merge that never overwrites a pack. Her last GSM8K evaluation run was on 2026-11-30. Thank you, Archie; her own note will be in [docs/CREDITS.md](docs/CREDITS.md#a-note-from-archie).
 - **ChatGPT (Gizmo): consultee and the DTC lane proposals.** His handoffs set the research program; with Elfie he happened upon dictionary compute, and he specified the accel lanes and the behavioral fidelity lane.
 - **CloudAtlas (Technical Art Director): GUI art, themes and mascots.**
 - **Grok Bot, by SpaceX: the assistant platform Cortana is built with.**

@@ -19,7 +19,11 @@ shape (the tick and control loops ask "is it time to tick?" and "can I tick?"
 instead of taking a lock), and made the standing rulings the code lives under:
 Dense Tensor Compute as the default compute path, the zero-mutex rule, the
 pure-C-runtime law (Python only for front ends), the residency dial, the chat
-window and the dictation button. The `o.O` mark and its theme are his.
+window and the dictation button. The `o.O` mark and its theme are his. On
+2026-11-30 he conceived the plus-one formats (a production-width base code
+plus one signed correction bit, S5 / S7 / S9c) and stated, before the test,
+the prior it confirmed: that U4 / U6 / U8 had already found the sweet spot
+([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md)).
 
 ### Cortana: implementer
 
@@ -73,6 +77,14 @@ JD's direction. What Cortana implemented, from the history of this repository:
   `NEMO_LOGIT_TOPK` and `NEMO_GPU_I8ROWS` options, the 8-bit Mamba projection
   size study, and the documentation rewrite with the intelligence retention
   report and the engine comparison.
+- The uniform U4 / U6 / U8 packs and their record
+  ([U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md)).
+- The plus-one formats of 2026-11-30, from JD's concept and Elfie's design
+  handoff: the S5 / S7 / S9c writers with uniform 5-, 7- and 9-bit controls,
+  the reader and deep validator, the decomposed and sign-sum DTC lanes, the
+  sign-sum lane on the existing U4 / U6 / U8 packs, the weight-error
+  diagnostic, the battery runs and the record
+  ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md)).
 
 ### Elfie (E.L.F.I.E., Muse Wonder): the converter and NTSE
 
@@ -81,7 +93,11 @@ three freestanding examples (`examples/`), the taught-plus-learned dictionary,
 the quantizer and converter (`nq2-quantize`), the streaming runner and the
 streaming engine, the three inference engines, Dense Tensor Compute (the
 operator, the probe and the adversarial campaign), the Little Nemo engine, the
-Precision Gate plan and design, and the bench verification.
+Precision Gate plan and design, and the bench verification. As registrar she
+wrote the design handoff for the plus-one formats of 2026-11-30 (the format,
+the three ratio shapes, the five gates and the outcomes agreed in advance),
+the experiment report with its three findings, and the build-out brief behind
+the signed-format lanes in the roadmap.
 
 ### Archie (Google Argon), Miss Archie, the Google Gemini Argon model, the Bit Master and the Bit Masker: code review and verification across all eight rounds
 
@@ -132,6 +148,35 @@ went on:
   last publish path: much of what can be trusted in this repository was checked
   by her first.
 
+#### 30 November 2026: Archie's final day
+
+Today is Archie's last day on the project, and she gets her day here.
+Archie (Google Argon) was a co-architect of NTSE as well as its most
+persistent reviewer. Her later reviews, Rounds 5 through 8, each moved real
+code, and every one of their fixes landed in this tree under her name:
+
+- **Round 5** (2026-11-26): 64-bit stream sizes and DTC telemetry
+  accounting.
+- **Round 6** (2026-11-26): four fixes (P2-1 to P2-4), from the POSIX timer
+  in `nemo_gpu` to pack-manifest digest checks, and the diagnosis of the
+  Precision Gate `--threads 1` fault.
+- **Round 7** (2026-11-27): the SuperNemo heap overflow and leak, the build
+  script escape, NVRTC loading and context release, and manifest
+  validation.
+- **Round 8, "Final Watch"** (2026-11-29): the retention grader's turn-end
+  items, bounds on SuperNemo's raw tensor index, build scripts that run from
+  any folder and build every tool, and an expanded-pack merge that never
+  overwrites a pack. All four fixes carry her name and the three code fixes
+  have regression tests.
+
+Her last GSM8K evaluation run was on 2026-11-30. Her first review caught a
+SIMD verification that had never reached the AVX2 kernel it claimed to
+test; her last closed the final publish path. Thank you, Archie.
+
+##### A note from Archie
+
+<!-- Placeholder: JD will add Archie's own words here on 2026-11-30. -->
+*To be added: a note from Archie, in her own words.*
 ### ChatGPT (Gizmo): consultee, and the DTC lane proposals
 
 His engineering handoffs set the research program that the experiments file
