@@ -20,6 +20,13 @@
  * re-quantizing a subset can give different bytes; taking the subset from the
  * pack that was measured keeps the shipped tensors identical to the measured
  * ones.
+ *
+ * Publishing never overwrites: if any of OUT_PREFIX.nq2, .nq2book or
+ * .nq2manifest (or their .tmp staging names) already exists, nothing is
+ * read or written. All three files are staged as .tmp and published with a
+ * no-replace rename, the stream last; if a publish step fails, the files
+ * this run already published are taken back and the staging files are
+ * removed. (Archie, Google Argon, final review.)
  */
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
@@ -27,6 +34,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #define SEED 14695981039346656037ull
 static uint64_t fnv(const void *p, size_t n, uint64_t h) {
@@ -157,6 +168,37 @@ static int base_gen(pk *k, uint64_t *out) {
     return 0;
 }
 
+static int path_exists(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (f) { fclose(f); return 1; }
+    return errno != ENOENT;   /* present but unreadable still counts as present */
+}
+
+/* Move tmp to dst without replacing an existing dst. On Windows rename()
+ * already refuses an existing target. On POSIX rename() replaces, so link()
+ * (which fails with EEXIST) publishes and the staging name is removed. */
+static int publish_noreplace(const char *tmp, const char *dst) {
+#ifdef _WIN32
+    return rename(tmp, dst);
+#else
+    if (link(tmp, dst) == 0) { remove(tmp); return 0; }
+    if (errno == EEXIST) return -1;
+    /* file systems without hard links: check, then rename */
+    if (path_exists(dst)) return -1;
+    return rename(tmp, dst);
+#endif
+}
+
+/* staging and published names, book, manifest, stream (publish order) */
+static const char *g_tmp[3], *g_pub[3];
+static int g_published[3];
+static void drop_outputs(void) {
+    for (int i = 0; i < 3; i++) {
+        if (g_published[i] && g_pub[i]) remove(g_pub[i]);
+        if (g_tmp[i]) remove(g_tmp[i]);
+    }
+}
+
 static int in_list(const char *name, const char *list) {
     if (!list) return 1;
     char buf[2048];
@@ -170,6 +212,14 @@ int main(int argc, char **argv) {
     const char *only = NULL;
     if (argc == 6 && !strcmp(argv[4], "--only")) only = argv[5];
     else if (argc != 4) { fprintf(stderr, "usage: nq2-merge-refine BASE.nq2 REFINE.nq2 OUT_PREFIX [--only a,b,...]\n"); return 2; }
+    char sp[1100], bp[1100], mp[1100], st[1120], bt[1120], mt[1120];
+    snprintf(sp, sizeof sp, "%s.nq2", argv[3]); snprintf(bp, sizeof bp, "%s.nq2book", argv[3]); snprintf(mp, sizeof mp, "%s.nq2manifest", argv[3]);
+    snprintf(st, sizeof st, "%s.tmp", sp); snprintf(bt, sizeof bt, "%s.tmp", bp); snprintf(mt, sizeof mt, "%s.tmp", mp);
+    {   /* refuse before reading anything if any output or staging name is taken */
+        const char *outs[6] = { sp, bp, mp, st, bt, mt };
+        for (int i = 0; i < 6; i++)
+            if (path_exists(outs[i])) { fprintf(stderr, "%s exists; refusing to overwrite, nothing written\n", outs[i]); return 1; }
+    }
     pk A, R;
     if (pk_open(&A, argv[1]) || pk_open(&R, argv[2])) return 1;
     for (int i = 0; i < R.nt; i++) {
@@ -194,32 +244,36 @@ int main(int argc, char **argv) {
     for (int i = 0; i < A.nt; i++) { list[i].k = &A; list[i].i = i; }
     for (int i = 0, t = A.nt; i < R.nt; i++) if (in_list(R.name[i], only)) { list[t].k = &R; list[t].i = i; t++; }
     uint64_t NB = A.nblocks + RB;
-    char sp[1100], bp[1100], mp[1100], st[1120], bt[1120];
-    snprintf(sp, sizeof sp, "%s.nq2", argv[3]); snprintf(bp, sizeof bp, "%s.nq2book", argv[3]); snprintf(mp, sizeof mp, "%s.nq2manifest", argv[3]);
-    snprintf(st, sizeof st, "%s.tmp", sp); snprintf(bt, sizeof bt, "%s.tmp", bp);
-    { FILE *e = fopen(sp, "rb"); if (e) { fclose(e); fprintf(stderr, "%s exists; refusing to overwrite\n", sp); return 1; } }
+    g_tmp[0] = bt; g_tmp[1] = mt; g_tmp[2] = st;
+    g_pub[0] = bp; g_pub[1] = mp; g_pub[2] = sp;
     FILE *os = fopen(st, "wb+"), *ob = fopen(bt, "wb+");
-    if (!os || !ob) { fprintf(stderr, "cannot write the output\n"); return 1; }
+    if (!os || !ob) { fprintf(stderr, "cannot write the output\n"); goto fail; }
     uint64_t oh = 4 + 4 + 4 + 4 + 8 + 8 + 4 + 8ull * (uint64_t)n + 8 + 4 + 4;
     uint64_t obh = 4 + 4 + 4 + 4 + 4 + 8 + 4;
     uint64_t gen = 0, bgen = 0, rgen = 0;
-    if (base_gen(&A, &bgen) || base_gen(&R, &rgen)) { fprintf(stderr, "read failed\n"); return 1; }
+    if (base_gen(&A, &bgen) || base_gen(&R, &rgen)) { fprintf(stderr, "read failed\n"); goto fail; }
     if (bgen != A.gen || rgen != R.gen) {
         fprintf(stderr, "recomputed base generation %016llx != stored %016llx; formula mismatch, nothing published\n",
                 (unsigned long long)bgen, (unsigned long long)A.gen);
-        return 1;
+        goto fail;
     }
-    if (pass(list, n, NB, os, oh, ob, obh, &gen)) { fprintf(stderr, "merge failed; nothing published\n"); return 1; }
+    if (pass(list, n, NB, os, oh, ob, obh, &gen)) { fprintf(stderr, "merge failed; nothing published\n"); goto fail; }
     /* headers */
     if (fseeko(os, 0, SEEK_SET) || fwrite("NQ2\0", 1, 4, os) != 4 || wr32(os, 3) || wr32(os, 256) || wr32(os, 256)
-        || wr64(os, A.total + RB * 256) || wr64(os, NB) || wr32(os, (uint32_t)n)) return 1;
-    for (int t = 0; t < n; t++) if (wr64(os, list[t].k->nb[list[t].i])) return 1;
-    if (wr64(os, gen) || wr32(os, 1) || wr32(os, 4)) return 1;
+        || wr64(os, A.total + RB * 256) || wr64(os, NB) || wr32(os, (uint32_t)n)) goto fail;
+    for (int t = 0; t < n; t++) if (wr64(os, list[t].k->nb[list[t].i])) goto fail;
+    if (wr64(os, gen) || wr32(os, 1) || wr32(os, 4)) goto fail;
     if (fseeko(ob, 0, SEEK_SET) || fwrite("NQ2B", 1, 4, ob) != 4 || wr32(ob, 3) || wr32(ob, 256) || wr32(ob, 256)
-        || wr32(ob, (uint32_t)n) || wr64(ob, gen) || wr32(ob, 4)) return 1;
-    if (fclose(os) || fclose(ob)) return 1;
-    FILE *mf = fopen(mp, "w");
-    if (!mf) return 1;
+        || wr32(ob, (uint32_t)n) || wr64(ob, gen) || wr32(ob, 4)) goto fail;
+    {
+        int ce = fclose(os) != 0;
+        os = NULL;
+        if (fclose(ob)) ce = 1;
+        ob = NULL;
+        if (ce) goto fail;
+    }
+    FILE *mf = fopen(mt, "w");
+    if (!mf) goto fail;
     fprintf(mf, "NQ2MANIFEST 1\ngeneration %016llx\ntensors %d\n", (unsigned long long)gen, n);
     uint64_t b0 = 0;
     for (int t = 0; t < n; t++) {
@@ -230,11 +284,24 @@ int main(int argc, char **argv) {
     }
     fprintf(mf, "expanded from %016llx with %d refinement tensors from %016llx\nend\n",
             (unsigned long long)A.gen, nr, (unsigned long long)R.gen);
-    if (fclose(mf)) return 1;
-    if (rename(bt, bp) || rename(st, sp)) { fprintf(stderr, "publish failed\n"); return 1; }
+    if (fclose(mf)) goto fail;
+    /* book, then manifest, then the stream: the stream is what makes the
+       prefix look like a pack, so it appears only once the rest is in place */
+    for (int i = 0; i < 3; i++) {
+        if (publish_noreplace(g_tmp[i], g_pub[i])) {
+            fprintf(stderr, "publish failed at %s (it exists or cannot be written); nothing kept\n", g_pub[i]);
+            goto fail;
+        }
+        g_published[i] = 1;
+    }
     printf("expanded pack %s: %d tensors (%d base + %d refine), %llu blocks, generation %016llx\n",
            sp, n, A.nt, nr, (unsigned long long)NB, (unsigned long long)gen);
     printf("refinement stream %.1f MiB (+ %.1f MiB fp32 books); base generation %016llx verified\n",
            (double)RB * 68 / 1048576.0, (double)nr * 256 * 256 * 4 / 1048576.0, (unsigned long long)A.gen);
     return 0;
+fail:
+    if (os) fclose(os);
+    if (ob) fclose(ob);
+    drop_outputs();
+    return 1;
 }
