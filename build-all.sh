@@ -22,4 +22,4 @@ set -e
 # with Permission denied despite the README's build claim.
 # Through sh, no execute bit is needed anywhere.
 sh ./build.sh
-echo "build-all: done (24 tools + Little Nemo)"
+echo "build-all: done (24 tools + Little Nemo + plus-one tools)"

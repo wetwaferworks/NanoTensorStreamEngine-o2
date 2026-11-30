@@ -2,7 +2,8 @@
 # NanoQuatTwo build, Linux. Run from the repo root.
 # Builds everything: all 24 tools in tools/, the tool tests
 # test-handshake and test-merge-refine, and the Little Nemo engine
-# with its test suites (littlenemo/bin/).
+# with its test suites (littlenemo/bin/), and the plus-one pack tools
+# with their test (build/plusone/).
 set -e
 cd "$(dirname "$0")"
 CC=${CC:-cc}
@@ -24,4 +25,6 @@ done
 $CC $FLAGS -pthread -I tools -o test-handshake tools/test-handshake.c
 $CC $FLAGS -o test-merge-refine tools/test-merge-refine.c
 (cd littlenemo && sh ./build.sh)
-echo "built all 24 nq2 tools, test-handshake, test-merge-refine and Little Nemo (littlenemo/bin/)"
+# the plus-one pack tools and their test (build/plusone/)
+sh tools/plusone/build-plusone.sh
+echo "built all 24 nq2 tools, test-handshake, test-merge-refine, Little Nemo (littlenemo/bin/) and the plus-one tools (build/plusone/)"

@@ -17,4 +17,4 @@ rem are needed. The inference engines need a POSIX-thread MinGW
 rem (winpthreads) for their thread pools.
 call build.bat
 if %errorlevel% neq 0 exit /b %errorlevel%
-echo build-all: done (24 tools + Little Nemo)
+echo build-all: done (24 tools + Little Nemo + plus-one tools)

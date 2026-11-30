@@ -2,7 +2,8 @@
 rem NanoQuatTwo build, Windows with MinGW gcc. Run from the repo root.
 rem Builds everything: all 24 tools in tools\, the tool tests
 rem test-handshake and test-merge-refine, and the Little Nemo engine
-rem with its test suites (littlenemo\bin\), statically linked so no
+rem with its test suites (littlenemo\bin\), and the plus-one pack tools
+rem with their test (build\plusone\), statically linked so no
 rem MinGW runtime DLLs are needed.
 rem Note: the threaded tools (nq2-infer, nq2-infer-lab,
 rem nq2-infer-triforce, nq2-infer-triforce-dbg, nq2-streamtest) need
@@ -35,4 +36,7 @@ cd littlenemo
 call build.bat
 if errorlevel 1 (echo build failed: littlenemo & exit /b 1)
 cd ..
-echo built all 24 nq2 tools, test-handshake, test-merge-refine and Little Nemo (littlenemo\bin\)
+rem the plus-one pack tools and their test (build\plusone\)
+call tools\plusone\build-plusone.bat
+if errorlevel 1 (echo build failed: plus-one tools & exit /b 1)
+echo built all 24 nq2 tools, test-handshake, test-merge-refine, Little Nemo (littlenemo\bin\) and the plus-one tools (build\plusone\)
