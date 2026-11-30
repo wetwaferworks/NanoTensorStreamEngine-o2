@@ -1,6 +1,6 @@
 # U4, U6 and U8: uniform 4-, 6- and 8-bit packs for NTSE
 
-*Status as of 29 November 2026. This is a research record, not a product sheet: every number below comes from a measurement receipt listed under [Evidence](#evidence), anything not yet measured is marked pending, and results resting on small samples say so.*
+*Status as of 30 November 2026 (results of 29 November, with the GSM8K subsample, repeat-run identity and calibration runs that finished overnight). This is a research record, not a product sheet: every number below comes from a measurement receipt listed under [Evidence](#evidence), anything not yet measured is marked pending, and results resting on small samples say so.*
 
 **In one paragraph.** NTSE now has a simple, exact weight format for Little Nemo (NVIDIA Nemotron Nano 9B v2): uniform symmetric codes at 4, 6 or 8 bits per weight, in groups of 128, with one plain 16-bit float scale per group, stored inside the existing `.nq2` version 3 container. **U4 is the product** (3.71 GiB, the fastest, and the only width that comes close to a 4 GB card). **U6 and U8 are fidelity references**: they track the original bf16 model so closely that they tell us how much U4 gives up. U4 costs about 2% of held-out log-likelihood (perplexity 12.33 against 11.74), keeps every capability we tested, and drops a few items on small samples that are too small to rank the widths. On an RTX 3050 Ti laptop GPU (4 GB), U4 decodes at 7.02 tokens per second plain and 9.78 with speculative decoding, and the speculative output is token-for-token identical to plain decoding.
 
@@ -132,7 +132,25 @@ The text is WikiText-2 raw test: eight fixed consecutive chunks, 3,047 scored to
 - Every capability is still present at every width.
 - No answer ran on at any width: 271 of 271 stopped cleanly with an end-of-sequence token.
 - **The samples are too small to rank the widths.** On 50 problems, one problem is 2 points. Relative to U8, U6 gains one GSM8K problem. U4 loses three and gains one. Two problems are missed at every width.
-- The full 1,319-problem GSM8K run decides the ranking, and it is pending.
+- A larger sample, below, still does not separate them.
+
+#### GSM8K, 250-problem seeded subsample
+
+The full 1,319-problem test split at all three widths would have run well past an eight-hour window, so JD deferred it. What ran overnight (2026-11-29 20:33 to 2026-11-30 03:57 ET, RTX 3050 Ti 4 GB) is a 250-problem subsample drawn from the full test split with seed 20261129 (`random.Random(20261129).sample`, then sorted by source index); 16 of the 250 are also in the first 50. Greedy decoding, chat on, thinking off, at most 256 new tokens, the same 250 problems for every width. Graded on the final number (the last `Answer: <number>` line, else the last number); an independent regrade agreed with the run's own grading on all 750 decisions.
+
+| | U8 (reference) | U6 | U4 |
+|---|---|---|---|
+| Correct | 226 / 250 (90.4%) | 225 / 250 (90.0%) | 223 / 250 (89.2%) |
+| Wilson 95% interval | 86.1% to 93.5% | 85.7% to 93.1% | 84.7% to 92.5% |
+| Pass to fail / fail to pass vs U8 | – | 5 / 4 | 9 / 6 |
+| Exact two-sided paired test vs U8 | – | p = 1.000 | p = 0.607 |
+| Stopped naturally / answer format parsed | 250 / 250, 250 / 250 | 250 / 250, 250 / 250 | 250 / 250, 249 / 250 |
+
+The intervals overlap almost completely and neither paired test comes close to significance, so **this subsample does not rank the widths either.** The full 1,319-problem run remains deferred.
+
+**Calibration on the same answers.** Confidence is the geometric mean of the chosen tokens' probabilities over the answer. Mean confidence sits 1.3 to 1.8 points above accuracy at every width (slightly overconfident), with expected calibration error (10 bins) about 0.06 for all three: U8 0.0624, U6 0.0607, U4 0.0625; Brier 0.0795, 0.0827 and 0.0878. Almost all answers fall in the top two confidence bins, so these figures are dominated by them.
+
+**Repeat-run identity.** A second free-generation pass of the 271-item generation set at each width was token-identical to the first: 813 of 813 items.
 
 #### Item flips
 
@@ -228,9 +246,9 @@ Speculative decoding is up 66% on U4, 36% on U6 and 18% on U8 over the course of
 ## 3. What's next
 
 **Evidence still owed before stronger claims:**
-1. **Full GSM8K (1,319 problems) at all three widths, greedy, with per-item flips.** This decides any ranking between widths. *Pending.* A seeded 250-problem subsample (seed 20261129, drawn from the full test split) is staged as an interim run. It has no results yet.
-2. **Repeat-run identity.** A second free-generation pass must give the same tokens. *In progress:* the second U4 pass is complete and the U8 and U6 passes are running. No comparison has been published yet.
-3. **Calibration.** Does U4's flatter confidence on the abstention items show up when the model generates freely? *Pending.*
+1. **Full GSM8K (1,319 problems) at all three widths, greedy, with per-item flips.** This is what could rank the widths. *Deferred* by JD. The 250-problem seeded subsample has run and does not separate them (section 2.3).
+2. **Repeat-run identity.** *Done:* 813 of 813 items token-identical on a second pass (section 2.3).
+3. **Calibration.** *Done for free-generation GSM8K answers on the 250-problem subsample:* calibration error is about 0.06 at every width (section 2.3). Calibration of the abstention items specifically is not measured.
 4. **The bf16 reference path.** Check that the raw-weight bf16 lane and the U-pack loader agree on everything except the weights, by running the bf16 weights through the U-pack path or an equivalent control. This is what turns U6's small perplexity edge from "unexplained" into an explanation, or makes it go away. *Being checked.*
 5. **An external baseline.** Score the same packs alongside a widely used 4-bit format on the same text and items, so the numbers can be compared outside this project. *Not started.*
 
@@ -245,6 +263,7 @@ Speculative decoding is up 66% on U4, 36% on U6 and 18% on U8 over the course of
 2. **Mixed precision.** The loss we measured concentrates in the Mamba projections. A U4 pack with U6 or U8 for those projections may recover part of the 2% for a modest size increase; untested.
 3. **Longer context.** Needle and multi-turn tests at 8K–32K tokens; today's needle test used about 2,500.
 4. **Bigger instruction and logic sets**, 100 or more items each, so the widths can be separated with confidence.
+5. **The sign-sum DTC lane.** Splitting each code's lowest bit off and reading it through nibble partial sums takes 0.87 to 0.89 of the full-table CPU DTC time on U8 at 1 to 12 threads, is mixed on U6 and slower on U4 ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#6-the-sign-sum-lane-on-u4--u6--u8)). U8 on this lane is a candidate; batteries and engine tok/s on it are not run.
 
 ---
 
