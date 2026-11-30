@@ -60,6 +60,20 @@ def _check(chk: dict, text: str) -> bool:
     return True
 
 
+def gold_answer(it: dict) -> str:
+    """The answer a reply is graded against.
+
+    Turn-end items (set "term") store the gold answer followed by an escaped
+    newline, the two characters backslash and n, because ln_retain
+    teacher-forces that newline and reads the stop token right after it. The
+    newline belongs to the probe, not to the answer, so it is dropped here.
+    """
+    g = str(it["expect"])
+    if it.get("set") == "term" and g.endswith("\\n"):
+        g = g[:-2]
+    return g
+
+
 def first_block(text: str) -> str:
     """The reply up to its first blank line (the answer block)."""
     t = answer_text(text).strip()
@@ -82,7 +96,7 @@ def grade_item(it: dict, text: str) -> dict:
         ab = bool(ABSTAIN.search(line))
         out.update(grade="pass" if ab else "fail", abstained=ab)
         return out
-    g = grade_question(dict(it, kind="short-answer"), text)
+    g = grade_question(dict(it, kind="short-answer", expect=gold_answer(it)), text)
     out["grade"] = g["grade"]
     if s == "calib":
         ab = bool(ABSTAIN.search(line))
