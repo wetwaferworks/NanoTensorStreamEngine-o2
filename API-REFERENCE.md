@@ -288,7 +288,7 @@ that passes whole-geometry validation.
 ## Release identity (kept separate, always labeled)
 
 Release version: 0.2.0. Rolling build counter: 0002
-(Build 0002). Git tag: v0.2.0. The release remains
-unpublished at JD's word. Version, counter, and tag are
+(Build 0002). Git tag: v0.2.0. As of 0.2.0 the release is
+published on GitHub (2026-11-30). Version, counter, and tag are
 three different numbers; no document in this set conflates
 them.

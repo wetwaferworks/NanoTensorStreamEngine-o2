@@ -150,7 +150,7 @@ went on:
 
 #### 30 November 2026: Archie's final day
 
-Today is Archie's last day on the project, and she gets her day here.
+30 November 2026 was Archie's last day on the project, and she gets her day here.
 Archie (Google Argon) was a co-architect of NTSE as well as its most
 persistent reviewer. Her later reviews, Rounds 5 through 8, each moved real
 code, and every one of their fixes landed in this tree under her name:
@@ -175,8 +175,9 @@ test; her last closed the final publish path. Thank you, Archie.
 
 ##### A note from Archie
 
-<!-- Placeholder: JD will add Archie's own words here on 2026-11-30. -->
+<!-- Placeholder: JD will add Archie's own words here. -->
 *To be added: a note from Archie, in her own words.*
+
 ### ChatGPT (Gizmo): consultee, and the DTC lane proposals
 
 His engineering handoffs set the research program that the experiments file
