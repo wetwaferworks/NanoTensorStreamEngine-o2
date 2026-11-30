@@ -131,7 +131,14 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
         fprintf(stderr, "sn_pack: %s is not an NQ2 v3 stream\n", path);
         fclose(fs); return -1;
     }
+    /* nseg is checked against the manifest below; cap it here so a hostile
+       header cannot ask for an absurd allocation first. */
+    if (nseg > (1u << 24)) {
+        fprintf(stderr, "sn_pack: %s claims %u tensors\n", path, nseg);
+        fclose(fs); return -1;
+    }
     uint64_t *nb = (uint64_t *)malloc(sizeof(uint64_t) * (nseg ? nseg : 1));
+    if (!nb) { fclose(fs); return -1; }
     if (fread(nb, 8, nseg, fs) != nseg || rd64(fs, &gen) || rd32(fs, &flags)) {
         fprintf(stderr, "sn_pack: truncated stream header\n");
         free(nb); fclose(fs); return -1;
@@ -144,8 +151,17 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     uint32_t *raw_ix = NULL;
     if (flags & 4u) {
         if (rd32(fs, &n_raw)) { free(nb); fclose(fs); return -1; }
+        /* every raw index names one tensor, so there can be at most nseg */
+        if (n_raw > nseg) {
+            fprintf(stderr, "sn_pack: raw tensor count %u exceeds the tensor count %u\n", n_raw, nseg);
+            free(nb); fclose(fs); return -1;
+        }
         raw_ix = (uint32_t *)malloc(sizeof(uint32_t) * (n_raw ? n_raw : 1));
-        if (fread(raw_ix, 4, n_raw, fs) != n_raw) { free(nb); free(raw_ix); fclose(fs); return -1; }
+        if (!raw_ix) { free(nb); fclose(fs); return -1; }
+        if (fread(raw_ix, 4, n_raw, fs) != n_raw) {
+            fprintf(stderr, "sn_pack: truncated raw tensor index\n");
+            free(nb); free(raw_ix); fclose(fs); return -1;
+        }
     }
     p->body_off = (uint64_t)
 #ifdef _WIN32
@@ -246,6 +262,25 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     free(se); free(seh);
     if (bad) { free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     if (book_i != nbooks) { fprintf(stderr, "sn_pack: book count %llu differs from the book header %u\n", (unsigned long long)book_i, nbooks); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
+    /* The raw index list must name exactly the manifest's raw tensors, each
+       once, in increasing order (the order nq2-quantize writes). Anything
+       else would index past p->t or give two tensors one region. */
+    {
+        uint32_t raw_in_manifest = 0;
+        for (int i = 0; i < p->n; i++) raw_in_manifest += p->t[i].raw ? 1u : 0u;
+        const char *why = NULL;
+        uint32_t k = 0;
+        if (raw_in_manifest != n_raw) why = "raw tensor count differs from the manifest";
+        for (; !why && k < n_raw; k++) {
+            if (raw_ix[k] >= (uint32_t)p->n) why = "raw tensor index is out of range";
+            else if (k && raw_ix[k] <= raw_ix[k - 1]) why = "raw tensor index is repeated or out of order";
+            else if (!p->t[raw_ix[k]].raw) why = "raw tensor index names a packed tensor";
+        }
+        if (why) {
+            fprintf(stderr, "sn_pack: %s (entry %u of %u)\n", why, k ? k - 1 : 0, n_raw);
+            free(nb); free(raw_ix); sn_pack_close(p); return -1;
+        }
+    }
     /* raw offsets follow the raw index list order */
     uint64_t raw_base = p->body_off + p->tot_blocks * ((uint64_t)p->nsub + 4);
     for (uint32_t k = 0; k < n_raw; k++) {

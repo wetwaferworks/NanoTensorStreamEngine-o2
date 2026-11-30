@@ -4,7 +4,9 @@
  * unknown kind, wrong block size, missing trailing "end", and valid packs
  * that carry optional gate lines before or after "end".
  *
- * Found in Archie's round 7 review.
+ * Found in Archie's round 7 review. Her final review (round 8) added the
+ * stream's raw tensor index: a hostile count or index must be refused
+ * before it is used to index the tensor table.
  * Pure C99, no locks.
  *
  *   test_sn_pack_manifest [TINY_PREFIX]
@@ -118,6 +120,35 @@ static int write_manifest(const char *src, const char *dst,
     return rc;
 }
 
+static uint32_t get32(const unsigned char *b) { return b[0] | (b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24); }
+static void put32(unsigned char *b, uint32_t v) { b[0] = (unsigned char)v; b[1] = (unsigned char)(v >> 8); b[2] = (unsigned char)(v >> 16); b[3] = (unsigned char)(v >> 24); }
+
+/* Where the raw tensor index sits in an NQ2 v3 stream header:
+ * magic version block entries total_weights total_blocks nseg nb[nseg]
+ * gen flags [pq_d if flags&1] [n_raw raw_ix[n_raw] if flags&4].
+ * Returns the offset of n_raw, or 0 when the stream has no raw index. */
+static size_t raw_index_off(const unsigned char *b, size_t n, uint32_t *nseg_out)
+{
+    if (n < 36) return 0;
+    uint32_t nseg = get32(b + 32);
+    size_t off = 36 + (size_t)nseg * 8 + 8;
+    if (off + 4 > n) return 0;
+    uint32_t flags = get32(b + off); off += 4;
+    if (flags & 1u) off += 4;
+    if (!(flags & 4u) || off + 4 > n) return 0;
+    *nseg_out = nseg;
+    return off;
+}
+
+static int write_bytes(const char *path, const unsigned char *b, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    int rc = fwrite(b, 1, n, f) == n ? 0 : -1;
+    if (fclose(f)) rc = -1;
+    return rc;
+}
+
 static int try_open(const char *prefix, const char *shapes, int want_ok, const char *label)
 {
     sn_pack p;
@@ -212,6 +243,48 @@ int main(int argc, char **argv)
     if (write_manifest(src_man, dst_man, NULL, NULL, NULL, NULL, 1) == 0)
         try_open(dst_prefix, src_shapes, 0, "missing trailing end line is refused");
     else CHECK(0, "write missing-end manifest");
+
+    /* Round 8: hostile raw tensor index in the stream header. Each case
+       mutates a copy of the stream and keeps the original manifest. */
+    CHECK(copy_file(src_man, dst_man) == 0, "restore valid manifest");
+    size_t sn = 0;
+    unsigned char *sb = (unsigned char *)slurp(src_nq2, &sn);
+    uint32_t nseg = 0;
+    size_t ro = sb ? raw_index_off(sb, sn, &nseg) : 0;
+    if (!sb) CHECK(0, "read stream");
+    else if (!ro) printf("SKIP the tiny stream carries no raw tensor index\n");
+    else {
+        uint32_t n_raw = get32(sb + ro);
+        unsigned char *mb = (unsigned char *)malloc(sn);
+        if (!mb || ro + 4 + (size_t)n_raw * 4 > sn) CHECK(0, "raw index fits the stream");
+        else {
+            const unsigned char *ix = sb + ro + 4;
+            uint32_t packed_ix = 0;   /* the first tensor the raw list does not name */
+            for (uint32_t k = 0; k < n_raw && get32(ix + 4 * (size_t)k) == packed_ix; k++) packed_ix++;
+            printf("tiny stream: %u tensors, %u raw\n", nseg, n_raw);
+            struct { const char *label; int field; uint32_t value; } cases[] = {
+                { "raw count of 0xFFFFFFFF is refused",          -1, 0xFFFFFFFFu },
+                { "raw count above the tensor count is refused",  -1, nseg + 1 },
+                { "raw count one short of the manifest is refused", -1, n_raw ? n_raw - 1 : 0 },
+                { "raw index equal to the tensor count is refused", 0, nseg },
+                { "raw index of 0xFFFFFFFF is refused",            0, 0xFFFFFFFFu },
+                { "raw index naming a packed tensor is refused",   0, packed_ix },
+                { "repeated raw index is refused",                 1, n_raw > 1 ? get32(ix) : 0 },
+            };
+            for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+                if (cases[c].field >= (int)n_raw || (cases[c].field < 0 && n_raw == 0)) {
+                    printf("SKIP %s (only %u raw tensors)\n", cases[c].label, n_raw); continue; }
+                memcpy(mb, sb, sn);
+                put32(cases[c].field < 0 ? mb + ro : mb + ro + 4 + 4 * (size_t)cases[c].field, cases[c].value);
+                if (write_bytes(dst_nq2, mb, sn) == 0) try_open(dst_prefix, src_shapes, 0, cases[c].label);
+                else CHECK(0, "write mutated stream");
+            }
+            CHECK(copy_file(src_nq2, dst_nq2) == 0, "restore valid stream");
+            try_open(dst_prefix, src_shapes, 1, "valid stream opens again after the hostile cases");
+        }
+        free(mb);
+    }
+    free(sb);
 
     printf("%d PASS / %d FAIL\n", passes, fails);
     return fails ? 1 : 0;
