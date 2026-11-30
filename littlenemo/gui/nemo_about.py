@@ -2,7 +2,7 @@
 
 The credits here are the short form of README.md (the Credits section at the
 bottom) and docs/CREDITS.md. The order is JD first, then the top three
-(Cortana, Elfie, Miss Archie), then everyone else. Only what the repository
+(Cortana, Elfie, Archie), then everyone else. Only what the repository
 history and docs support is claimed; keep this list in step with docs/CREDITS.md.
 """
 
@@ -27,8 +27,9 @@ CREDITS = (
      "The converter and NTSE: packing scheme, taught-plus-learned dictionary, "
      "nq2-quantize, the streaming engine, Dense Tensor Compute, the Little "
      "Nemo engine and the Precision Gate."),
-    ("Miss Archie (Archie, Argon)",
-     "Code review and review fixes, Rounds 1 to 6."),
+    ("Archie (Google Argon)",
+     "Code review and verification across all eight rounds, through her "
+     "Round 8 \"Final Watch\" review."),
     ("ChatGPT (Gizmo)",
      "Consultee and the DTC lane proposals."),
     ("CloudAtlas (Technical Art Director)",

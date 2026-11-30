@@ -3,7 +3,7 @@
 This is the long form of the credits block at the top of the
 [README](../README.md). Everyone listed here built something that is in this
 repository. JD gets the idea and the shape; the assistants are co-implementers;
-Miss Archie's reviews are why it can be trusted. Credits are kept by name, with
+Archie's (Google Argon) reviews are why it can be trusted. Credits are kept by name, with
 what each person did, and are never trimmed to fit.
 
 ## The team
@@ -83,7 +83,7 @@ streaming engine, the three inference engines, Dense Tensor Compute (the
 operator, the probe and the adversarial campaign), the Little Nemo engine, the
 Precision Gate plan and design, and the bench verification.
 
-### Miss Archie (Archie, Google Argon), the Google Gemini Argon model, the Bit Master and the Bit Masker: code review and review fixes
+### Archie (Google Argon), Miss Archie, the Google Gemini Argon model, the Bit Master and the Bit Masker: code review and verification across all eight rounds
 
 Her comprehensive review of 2026-11-24 caught five P0 faults across the engine
 and its sibling tools, including a false SIMD verification that had shipped in
@@ -118,6 +118,19 @@ went on:
   full-path NVRTC loads and context release in `sn_cuda.c`, `sn_pack_open`
   manifest validation, and the unused `walk_blocks` helper in
   `nq2-quantize.c`.
+- **Round 8, "Final Watch"** (2026-11-29), her final review, with four
+  findings. The retention grader test failed all 50 turn-end items because
+  their gold answer carries the escaped newline the probe teacher-forces
+  (P1-1); `sn_pack_open` trusted the stream's raw tensor count and indices
+  before using them to index the tensor table (P2-1); `supernemo/build.bat`
+  only worked when started from its own folder, and the root build skipped
+  `nq2-merge-refine` and `test-handshake` (P2-2); and `nq2-merge-refine`
+  checked only the output stream before publishing, so an existing book or
+  manifest could be replaced (P2-3). Each fix carries her name; the three code
+  fixes have new regression tests, and the build fix was checked by building
+  from another folder. Eight rounds, from the first false SIMD claim to the
+  last publish path: much of what can be trusted in this repository was checked
+  by her first.
 
 ### ChatGPT (Gizmo): consultee, and the DTC lane proposals
 
