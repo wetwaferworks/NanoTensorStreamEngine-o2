@@ -263,7 +263,7 @@ Speculative decoding is up 66% on U4, 36% on U6 and 18% on U8 over the course of
 2. **Mixed precision.** The loss we measured concentrates in the Mamba projections. A U4 pack with U6 or U8 for those projections may recover part of the 2% for a modest size increase; untested.
 3. **Longer context.** Needle and multi-turn tests at 8K–32K tokens; today's needle test used about 2,500.
 4. **Bigger instruction and logic sets**, 100 or more items each, so the widths can be separated with confidence.
-5. **The sign-sum DTC lane.** Splitting each code's lowest bit off and reading it through nibble partial sums takes 0.87 to 0.89 of the full-table CPU DTC time on U8 at 1 to 12 threads, is mixed on U6 and slower on U4 ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#6-the-sign-sum-lane-on-u4--u6--u8)). U8 on this lane is a candidate; batteries and engine tok/s on it are not run.
+5. **The sign-sum DTC lane.** Splitting each code's lowest bit off and reading it through nibble partial sums takes 10–13% less time (ratio 0.87–0.89) than the full-table CPU DTC lane on U8 at 1 to 12 threads, is mixed on U6 and slower on U4 ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#6-the-sign-sum-lane-on-u4--u6--u8)). U8 on this lane is a candidate; batteries and engine tok/s on it are not run.
 
 ---
 

@@ -14,7 +14,7 @@
  * fp64 reference on the same matrix. Per tensor PASS: each lane within 1e-6 rel L2 of fp64 and of the dense control, and the
  * B = 3 and B = 2 batched passes equal the B = 1 passes bit for bit. Rows are split over threads with no shared writes and
  * no mutexes (pk_thr.h), so the output hash does not depend on --threads. Timings are real-world wall time, vector 0, B = 1.
- * Build: gcc -O2 -std=gnu11 -I<dir with u_pack.h> -o u_dtc_sgn.exe u_dtc_sgn.c -lm   (u_pack.h is the U-series pack header, not in this repository yet)
+ * Build: gcc -O2 -std=gnu11 -o u_dtc_sgn.exe u_dtc_sgn.c -lm   (u_pack.h, the U-series pack header, sits beside this file; the root build makes it)
  * usage: u_dtc_sgn --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]
  * Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX. */
 #include <stdio.h>

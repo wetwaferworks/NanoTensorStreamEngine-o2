@@ -270,7 +270,7 @@ docs/PLUS-ONE-FORMATS.md.
 - u_dtc_sgn --pack U.nq2 [--threads T] [--tensor i]
   [--max-tensors N] and mk_u OUT 4|6|8 : the sign-sum lane on a
   U4 / U6 / U8 pack (read-only) and its synthetic test pack;
-  both need the U-series header u_pack.h.
+  both use the U-series header tools/plusone/u_pack.h.
 
 ## Little Nemo engine (littlenemo/)
 
@@ -287,8 +287,8 @@ that passes whole-geometry validation.
 
 ## Release identity (kept separate, always labeled)
 
-Release version: 0.1.0. Rolling build counter: 0001
-(Build 0001). Git tag: v0.1.0. The release remains
+Release version: 0.2.0. Rolling build counter: 0002
+(Build 0002). Git tag: v0.2.0. The release remains
 unpublished at JD's word. Version, counter, and tag are
 three different numbers; no document in this set conflates
 them.

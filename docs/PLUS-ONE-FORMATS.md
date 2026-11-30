@@ -8,7 +8,7 @@ A plus-one weight is a production-width base code plus one signed correction bit
 
 - **On fidelity per bit, U4 / U6 / U8 remain the sweet spot.** No paired shape beat its same-size uniform control at any width. The only ratio that won on weight error (r = 1/4) is, value for value, the uniform midpoint grid at the next width, so that win belongs to the grid and not to the extra bit. At 9 bits every plus-one shape lost to the plain 9-bit control.
 - **No plus-one pack met the zero-flip battery standard** that U6 and U8 met on 29 November.
-- **The speed finding is the sign-sum DTC lane.** It reads the correction bits a nibble at a time and beats the full lookup table at every plus-one width on the CPU harness (0.80 to 0.81× the full-table time at 4+1, 0.62× at 6+1, 0.54× at 8+1). Applied to the existing U packs it helps U8 (0.87 to 0.89× at every thread count measured), is mixed on U6 and is slower on U4. U8 on the sign-sum lane is a candidate, not a promoted default.
+- **The speed finding is the sign-sum DTC lane.** It reads the correction bits a nibble at a time and beats the full lookup table at every plus-one width on the CPU harness (0.80 to 0.81× the full-table time at 4+1, 0.62× at 6+1, 0.54× at 8+1). Applied to the existing U packs it helps U8, which takes 10–13% less time (ratio 0.87–0.89) at every thread count measured, is mixed on U6 and is slower on U4. U8 on the sign-sum lane is a candidate, not a promoted default.
 - **Decode speed (tok/s) was not measured.** No decode engine reads plus-one packs yet.
 
 Contents: [1. The format](#1-the-format) · [2. The three ratio shapes](#2-the-three-ratio-shapes) · [3. Byte layout and container](#3-byte-layout-and-container) · [4. DTC lanes](#4-dtc-lanes) · [5. Results, Gates 1 to 5](#5-results-gates-1-to-5) · [6. Sign-sum lane on U4 / U6 / U8](#6-the-sign-sum-lane-on-u4--u6--u8) · [7. Verdict and findings](#7-verdict) · [8. Tools, build and tests](#8-tools-build-and-tests) · [9. What is next](#9-what-is-next) · [Credits](#credits)
@@ -188,7 +188,7 @@ Batched passes (B = 3 and B = 2) are bit-identical to B = 1 on every tensor. The
 
 **Reading it.**
 
-- **U8: a consistent gain.** The sign-sum lane takes 0.87 to 0.89 of the full-table time at 1, 4, 8 and 12 threads. The 256-entry full table (1 KB per activation) is the one that strains cache, and halving it pays, as it did at 8+1.
+- **U8: a consistent gain.** The sign-sum lane takes 10–13% less time (ratio 0.87–0.89) than the full table at 1, 4, 8 and 12 threads. The 256-entry full table (1 KB per activation) is the one that strains cache, and halving it pays, as it did at 8+1.
 - **U6: mixed.** Faster at 1 and 4 threads, slower at 8 and 12. With 64 entries the full table mostly fits, and at high thread counts the extra bit work outweighs the residency saving.
 - **U4: slower at every thread count.** The 16-entry table is already one cache line per activation, so halving it buys nothing, and the lane pays to extract each code's low bit.
 - **Why the plus-one packs gain more.** S5 / S7 / S9c store all 8 sign bits in one byte, so the mask is free. In U packs the low bit is interleaved in every code and has to be gathered one code at a time. A U layout with a separate low-bit plane would remove that cost, but it would be a new format.
@@ -208,7 +208,7 @@ Read against the outcomes agreed before the experiment, this confirms JD's prior
 
 The experiment report by Elfie (Muse Wonder), registrar, records three results that matter beyond the plus-one family:
 
-1. **The sign-sum lane.** The signed construction decomposes so that the correction costs 2 lookups per 8 weights instead of 8. It is faster than the full table at every plus-one width (section 5), and carried to the production packs it is faster on U8 at every thread count measured (section 6). It is a candidate for the CPU DTC path, not a promotion.
+1. **The sign-sum lane.** The signed construction decomposes so that the correction costs 2 lookups per 8 weights instead of 8. It is faster than the full table at every plus-one width (section 5), and carried to the production packs it takes 10–13% less time (ratio 0.87–0.89) on U8 at every thread count measured (section 6). It is a candidate for the CPU DTC path, not a promotion.
 2. **The 9-bit bf16 mantissa lattice.** Many deep-layer weights of Little Nemo do not use their full bf16 mantissa, and at 9 bits the grid step comes close to that coarser lattice, so grid alignment decides the error and the integer grid with zero wins (section 5, Gate 1).
 3. **The midpoint grid beats the integer grid at 5 bits.** The r = 1/4 shape is a midpoint grid with no exact zero; the U recipe is an integer grid with an exact zero. At 5 bits the midpoint grid won on weight error (0.05409 against 0.05739) and on both batteries (A3 120 / 116 with only gains, against 115 / 108 with two losses). At 9 bits the order reverses for the lattice reason. Whether the midpoint grid also wins at the production widths of 4 and 6 bits, where the step is far coarser than the lattice, is an open question; it is Lane D of the roadmap.
 
@@ -226,22 +226,35 @@ All tools are pure C in `tools/plusone/` ([README](../tools/plusone/README.md)).
 | `pk_diag` | Splits two formats' weight error on one checkpoint tensor by magnitude band, with exact zeros and the bf16 low-mantissa histogram. `pk_diag CKPT TENSOR FMT_A FMT_B` |
 | `pk_mk` | Writes a small synthetic pack for smoke tests. `pk_mk OUT FORMAT` |
 | `pk_test` | Unit and damaged-pack tests (shapes, the r = 1/4 uniform equivalence, nearest rounding, packing, refusal rules, thread identity, container damage). `pk_test [TEMP_DIR]` |
-| `u_dtc_sgn` | The sign-sum lane on U4 / U6 / U8 packs, opened read-only. Needs `u_pack.h`. |
-| `mk_u` | A tiny synthetic U pack with short groups and partial blocks. Needs `u_pack.h`. |
+| `u_dtc_sgn` | The sign-sum lane on U4 / U6 / U8 packs, opened read-only. Uses `u_pack.h`. |
+| `mk_u` | A tiny synthetic U pack with short groups and partial blocks. Uses `u_pack.h`. |
+| `u_pack.h` | The U-series pack header: the U4 / U6 / U8 recipe, byte packing and the flags-8 reader. Header only. |
 
 Format strings are `S5:1/4`, `S7:3/8`, `S9c:1/2` and so on, or `U5`, `U7`, `U9`.
 
-**Build.** The root `build.bat` and `build.sh` call `tools/plusone/build-plusone.bat` / `.sh`, which build into `build/plusone/` (ignored by git). The U-series header `u_pack.h` is not in this repository yet; pass its folder as the first argument or in `NTSE_UPACK_DIR` to also build `u_dtc_sgn` and `mk_u` and add the U4 / U6 / U8 cross-check to `pk_test`. Without it the build says what it skipped.
+**Build.** The root `build.bat` and `build.sh` call `tools/plusone/build-plusone.bat` / `.sh`, which build every tool above into `build/plusone/` (ignored by git), with `pk_test` compiled against the U-series header `u_pack.h` so it also cross-checks the generic U recipe against it at 4, 6 and 8 bits.
 
 **Tests.** `build\plusone\pk_test.exe <temp-dir>` ends `pk_test: N PASS, 0 FAIL` and exits nonzero on any failure. See [TESTING.md](TESTING.md).
 
 ## 9. What is next
 
 The follow-on work is scoped in a build-out brief and listed as planned work in the [roadmap](ROADMAP.md#signed-format-build-out): Tier 1 takes the sign-sum lane into the engine for U8 (A), tests a U layout with the low bit stored as a separate plane (B) and ports the lane to CUDA for U8 once A passes (C); Tier 2 tests midpoint grids at 4 and 6 bits (D), an 8+1 pack on the integer grid with zero (E) and mixed packs for the 4-bit campaign (F); Tier 3 probes the r = 1/2 shape on the KV cache and activations, with forensics on the fragile battery items (G). Stacking techniques is parked until Tier 2 reports. The rule for every lane: zero flips on both batteries where weights change, output hashes identical at 1, 4, 8 and 12 threads, and speed measured, never estimated, with harness time and engine tok/s kept apart. Nothing is promoted without JD's decision, and U4 / U6 / U8 stay the baseline throughout.
+
+## 10. Discoveries
+
+*Discovered by JD (Jaydee Wetwork) and Cortana, Nov 30 2026, in JD's signed-format experiment. Elfie (Muse Wonder), registrar, recorded them in the experiment report.*
+
+These three results are recorded for the history of the project. Every number comes from the experiment's result files; nothing is estimated.
+
+1. **The bf16 mantissa lattice decides grid alignment at 9 bits.** Many deep-layer weights of Little Nemo (NVIDIA Nemotron-Nano-9B-v2) do not use their full bf16 mantissa: in layer 46 `in_proj` 72.0% of weights have the low 3 mantissa bits all zero, and in layer 27 `out_proj` 69.6%, against about 17.7% per pattern in layer 0. At 9 bits the grid step approaches the spacing of that coarser lattice, so how the grid lines up with it decides the error. On layer 46 `in_proj` the per-octave error ratio (S9c / U9) swings from 0.14 to 36.4, and across the model the 9-bit midpoint grid loses to the integer grid with zero on 112 of 120 tensors, although it edges ahead on synthetic Gaussian weights (0.00320 against 0.00322). That the lattice comes from the training precision of these weights is an inference, not a measurement.
+2. **The sign-sum decomposition lane.** A signed correction decomposes: over a group, Σ x·s·R = R·(2P − S), with S the group's activation sum and P the sum of the activations whose sign bit is set. Reading P through 16-entry nibble partial sums makes the correction cost 2 lookups per 8 weights instead of 8. On the CPU harness at 4 threads (real-world, Intel Core i5-12450H) it takes 0.80 to 0.81 of the full-table time at 4+1, 0.62 at 6+1 and 0.54 at 8+1. Applied to the low bit of the existing U8 codes it takes 10–13% less time (ratio 0.87–0.89) at 1, 4, 8 and 12 threads; it is mixed on U6 and slower on U4. These are harness timings, not engine tok/s, and the lane is a candidate, not a promoted default.
+3. **The midpoint grid beats the integer grid at 5 bits.** The r = 1/4 plus-one shape is exactly the uniform midpoint grid, with no exact zero; the U recipe is an integer grid with an exact zero. At 5 bits the midpoint grid had the lower weight error (relative L2 0.05409 against 0.05739, lower on 120 of 120 tensors) and the better results on both batteries (A3 first / all: S5:1/4 120 / 116 with 6 flips, all gains, against the U5 control's 115 / 108 with 2 losses; term: 48 / 47 against 47 / 45). At 9 bits the order reverses, for the lattice reason above. Whether the midpoint grid also wins at 4 and 6 bits is open; it is Lane D of the roadmap.
+
 ## Credits
 
 - **Concept: JD (Jaydee Wetwork), Wet Wafer Works.** The plus-one idea, the three ratio shapes, and the prior this experiment tested.
 - **Design handoff: Elfie (Muse Wonder),** as registrar: the format, the shapes, the gates and the outcomes agreed in advance.
-- **Experiment report: Elfie (Muse Wonder), registrar:** the verdict and the three findings above.
+- **Discoveries (section 10): JD (Jaydee Wetwork) and Cortana,** Nov 30 2026, in JD's signed-format experiment.
+- **Experiment report: Elfie (Muse Wonder), registrar:** the verdict and the three findings above, and the record of the discoveries.
 - **Implementation: Cortana.** The writers, reader and validator, the three DTC lanes, the diagnostics, the batteries and this record. Co-implementation by Cortana, built with Grok Bot by SpaceX.
 - **Third-party work:** NVIDIA Nemotron-Nano-9B-v2 (NVIDIA Open Model License); its weights are not part of this repository.

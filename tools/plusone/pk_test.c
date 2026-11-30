@@ -1,5 +1,5 @@
 /* pk_test.c - unit and damaged-pack tests for the plus-one family (pk1.h). Pure C.
- * Build with -DPK_WITH_UPACK -I<dir of u_pack.h> to add the U-series cross-checks.
+ * Build with -DPK_WITH_UPACK to add the U-series cross-checks against u_pack.h (the root build does).
  * usage: pk_test [work-dir]   (writes small synthetic packs there and removes them) */
 #include <stdio.h>
 #include <stdlib.h>

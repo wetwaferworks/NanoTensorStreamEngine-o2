@@ -1,8 +1,8 @@
 Nano Tensor Stream Engine (NTSE-o2)
 
-Release version:        0.1.0
-Rolling build counter:  0001  (Build 0001)
-Git tag:                v0.1.0
+Release version:        0.2.0
+Rolling build counter:  0002  (Build 0002)
+Git tag:                v0.2.0
 
 The rolling counter started on 2026-11-24 at JD's direction, with
 the initial GitHub release. It increments on every shipped build.

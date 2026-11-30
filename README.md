@@ -62,7 +62,7 @@ The most promising answer so far to the fidelity problem above is simpler than c
 JD's question: does one extra signed correction bit on top of a 4-, 6- or 8-bit code buy more fidelity, or faster Dense Tensor Compute, than the next uniform width? His prior was that U4 / U6 / U8 had already found the sweet spot. Twelve Little Nemo packs (three widths, three correction ratios, and uniform 5-, 7- and 9-bit controls) answered it. Full record: [docs/PLUS-ONE-FORMATS.md](docs/PLUS-ONE-FORMATS.md).
 
 - **The prior holds.** No paired shape beat its same-size uniform control. The one ratio that won on weight error (r = 1/4) is exactly the uniform grid at the next width, and at 9 bits every shape lost to the plain 9-bit control. No plus-one pack had zero flips on both batteries.
-- **The speed finding is the sign-sum DTC lane**, which reads the correction bits a nibble at a time: 0.80 to 0.81× the full-table time at 4+1, 0.62× at 6+1 and 0.54× at 8+1 (CPU harness, 4 threads, real-world, Intel Core i5-12450H). On the existing U8 pack the same idea takes 0.87 to 0.89× the full-table time at 1 to 12 threads; it is mixed on U6 and slower on U4. U8 on this lane is a candidate, not a default.
+- **The speed finding is the sign-sum DTC lane**, which reads the correction bits a nibble at a time: 0.80 to 0.81× the full-table time at 4+1, 0.62× at 6+1 and 0.54× at 8+1 (CPU harness, 4 threads, real-world, Intel Core i5-12450H). On the existing U8 pack the same idea takes 10–13% less time (ratio 0.87–0.89) than the full table at 1 to 12 threads; it is mixed on U6 and slower on U4. U8 on this lane is a candidate, not a default.
 - **Also found:** deep-layer weights sit on a coarse bf16 mantissa lattice that decides grid alignment at 9 bits, and at 5 bits the midpoint grid beat the integer grid on weight error and both batteries.
 - **Not measured:** decode tok/s, because no decode engine reads plus-one packs yet. The planned follow-on work, from the sign-sum lane in the engine to midpoint grids at 4 and 6 bits, is in the [roadmap](docs/ROADMAP.md#signed-format-build-out).
 
@@ -161,7 +161,7 @@ Issues and pull requests are welcome. The rules:
 
 ## License and release
 
-MIT, Copyright (c) 2026 Wet Wafer Works (see [LICENSE](LICENSE)). Models you download keep their own licenses. Release version 0.1.0, build counter 0001, tag v0.1.0; see [VERSION.txt](VERSION.txt).
+MIT, Copyright (c) 2026 Wet Wafer Works (see [LICENSE](LICENSE)). Models you download keep their own licenses. Release version 0.2.0, build counter 0002, tag v0.2.0; see [VERSION.txt](VERSION.txt).
 
 ## Credits
 

@@ -205,6 +205,16 @@ states each; the asset formats the GUI loads (see `littlenemo/gui/ICONS.md`,
 The assistant platform Cortana is built with. Co-implementation by Cortana,
 built with Grok Bot by SpaceX.
 
+## Discoveries
+
+*Discovered by JD (Jaydee Wetwork) and Cortana, Nov 30 2026, in JD's signed-format experiment. Elfie (Muse Wonder), registrar, recorded them in the experiment report.*
+
+Recorded for the history books; the full record, with every number, is in [PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#10-discoveries).
+
+1. **The bf16 mantissa lattice decides grid alignment at 9 bits.** Deep-layer Little Nemo weights sit on a coarse bf16 lattice: layer 46 `in_proj` has 72.0% of its weights with the low 3 mantissa bits all zero, layer 27 `out_proj` 69.6%. At 9 bits that lattice decides how a grid lines up, with per-octave error ratios (S9c / U9) from 0.14 to 36.4.
+2. **The sign-sum decomposition lane.** Σ x·s·R = R·(2P − S), read through nibble partial sums, makes a signed correction cost 2 lookups per 8 weights instead of 8; on U8 it takes 10–13% less time (ratio 0.87–0.89) than the full table on the CPU harness. A candidate, not promoted.
+3. **The midpoint grid beats the integer grid at 5 bits.** Weight error 0.05409 against 0.05739, and better results on both batteries (A3 first / all 120 / 116 with only gains, against 115 / 108 with two losses; term 48 / 47 against 47 / 45).
+
 ## Reviewers and contributors
 
 | Who | What |
