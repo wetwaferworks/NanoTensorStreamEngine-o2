@@ -7,6 +7,7 @@ Start with the [project README](../README.md): the credits, an honest status tab
 | Guide | Covers |
 |---|---|
 | [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md) | the uniform U4 / U6 / U8 packs: the format, where they came from, every test result with its reference named, the CUDA speed work, and what is next |
+| [PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md) | the plus-one formats S5 / S7 / S9c: construction, the three ratio shapes, byte layout and container, the decomposed and sign-sum DTC lanes, Gates 1 to 5 with the verdict, and the sign-sum lane on U4 / U6 / U8 |
 | [INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md) | how much intelligence the compressed models keep, with speed beside accuracy for every configuration, and every table behind it |
 | [COMPARISON.md](COMPARISON.md) | how NTSE is similar to llama.cpp, and what is different |
 | [SUPERNEMO.md](SUPERNEMO.md) | the 120B SuperNemo engine: expert cache, GPU expert stream, MTP, early expert fetch, results |
@@ -26,13 +27,16 @@ Start with the [project README](../README.md): the credits, an honest status tab
 | [GUI.md](GUI.md) | the NTSE Chat GUI: models, attachments, thinking line, stats panel, themes, mascots, shape customizer, scaler, settings, shortcuts, and every protocol v3 message |
 | [DICTATION.md](DICTATION.md) | `parakeet-c` speech to text: flags, stdio protocol, microphone selection, `PARAKEET_MODEL`, streaming partials |
 | [TESTING.md](TESTING.md) | every suite and how to run it |
-| [ROADMAP.md](ROADMAP.md) | the fidelity roadmap and what comes next |
+| [ROADMAP.md](ROADMAP.md) | the fidelity roadmap, the signed-format build-out lanes, and what comes next |
+| [../CHANGELOG.md](../CHANGELOG.md) | what changed, by date |
 
 ## Specifications and references
 
 | Document | Covers |
 |---|---|
 | [../API-REFERENCE.md](../API-REFERENCE.md) | the tool command lines |
+| [PLUS-ONE-FORMATS.md, section 3](PLUS-ONE-FORMATS.md#3-byte-layout-and-container) | the plus-one container (.nq2 v3, flags 16), byte by byte |
+| [../tools/plusone/README.md](../tools/plusone/README.md) | the plus-one tools and their exact numerics |
 | [../littlenemo/PROTOCOL.md](../littlenemo/PROTOCOL.md) | the engine line protocol v2 and v3 |
 | [../littlenemo/BLOCK-MATH-SPEC.md](../littlenemo/BLOCK-MATH-SPEC.md) | the exact Nemotron-H block math |
 | [../littlenemo/gui/ICONS.md](../littlenemo/gui/ICONS.md), [THEMES.md](../littlenemo/gui/THEMES.md) | icon pack and theme formats |

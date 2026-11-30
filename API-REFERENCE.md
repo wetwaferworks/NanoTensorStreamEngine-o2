@@ -244,6 +244,34 @@ wall clock, thread timing, or lane availability. A gated
 run reproduces bit-exactly on re-run: same pack, same
 prompt, same posture, same tokens.
 
+## Plus-one pack tools (tools/plusone/)
+
+Built by the root build into build/plusone/. Format strings:
+S5:1/4, S5:3/8, S5:1/2 (likewise S7 and S9c), and the uniform
+controls U5, U7, U9. Packs are .nq2 v3 with flags 16; see
+docs/PLUS-ONE-FORMATS.md.
+
+- nq2_plusone --ckpt DIR --out-dir DIR --formats LIST [--name N]
+  [--threads T] [--stats-only] [--tsv FILE] [--max-tensors N] :
+  writes every listed format from one read of a bf16 checkpoint
+  and reports weight relative L2 per tensor class. Never
+  overwrites an existing pack.
+- pk_dtc --pack FILE [--threads T] [--tensor i] [--max-tensors N] :
+  the decomposed, full and sign-sum DTC lanes with parity against
+  fp64 and a dense control; prints each lane's output hash and
+  real-world apply time.
+- pk_check FILE.nq2 [...] : deep validation, generation hash
+  recomputed; exits nonzero if any file is refused.
+- pk_diag CKPT TENSOR FMT_A FMT_B : one tensor's weight error in
+  two formats, split by magnitude band, with exact zeros and the
+  bf16 low-mantissa histogram.
+- pk_mk OUT FORMAT : a small synthetic pack.
+- pk_test [TEMP_DIR] : unit and damaged-pack tests.
+- u_dtc_sgn --pack U.nq2 [--threads T] [--tensor i]
+  [--max-tensors N] and mk_u OUT 4|6|8 : the sign-sum lane on a
+  U4 / U6 / U8 pack (read-only) and its synthetic test pack;
+  both need the U-series header u_pack.h.
+
 ## Little Nemo engine (littlenemo/)
 
 The Nemotron-Nano-9B-v2 engine speaks a line protocol

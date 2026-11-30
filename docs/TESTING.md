@@ -6,7 +6,8 @@ Every suite in the tree, what it needs, and how to run it. Suites exit nonzero o
 
 | Script | Builds |
 |---|---|
-| `build.bat` / `build.sh` (repo root) | all 24 tools in `tools/`, the tool tests `test-handshake` and `test-merge-refine`, and Little Nemo with its suites; the threaded tools need a POSIX-thread MinGW on Windows |
+| `build.bat` / `build.sh` (repo root) | all 24 tools in `tools/`, the tool tests `test-handshake` and `test-merge-refine`, Little Nemo with its suites, and the plus-one tools with `pk_test` (into `build/plusone/`); the threaded tools need a POSIX-thread MinGW on Windows |
+| `tools/plusone/build-plusone.bat` / `build-plusone.sh` | the plus-one tools alone; give the folder holding the U-series header `u_pack.h` (not in this repository yet) as the first argument or in `NTSE_UPACK_DIR` to add `u_dtc_sgn`, `mk_u` and `pk_test`'s U4 / U6 / U8 cross-check |
 | `build-all.bat` / `build-all.sh` | the one-click name for the same build |
 | `build-experiments.bat` / `build-experiments.sh` | the research-tool subset |
 | `littlenemo/build.bat` / `build.sh` | `nemo-engine`, `nemo-inspect`, 13 suites and the fixture builder `mk_fixtures` into `littlenemo/bin/` |
@@ -62,6 +63,9 @@ bin\test_loader.exe <checkpoint_dir>
 | `tools/test-streamtest-truncation.sh` | `sh tools/test-streamtest-truncation.sh` | `nq2-streamtest` treats an incomplete pack as a hard failure and never publishes an accumulator for it (sequential and one pipelined configuration) |
 | `test-handshake` | `test-handshake [nworkers] [rounds]` (built by `build.bat`) | the zero-mutex compute pool and claim words; the reduced-output hash matches the serial reference at every worker count |
 | `test-merge-refine` | `test-merge-refine [path-to-nq2-merge-refine]` (built by `build.bat`; run from the repo root) | `nq2-merge-refine` builds a reproducible expanded pack from two synthetic packs, and refuses without touching anything when any output or staging file already exists |
+| `pk_test` | `build\plusone\pk_test.exe <temp-dir>` (`build/plusone/pk_test` on Linux) | the plus-one formats: the three ratio shapes value for value, r = 1/4 equal to the uniform midpoint grid, nearest rounding and its tie rules, block packing, refusal rules, output identical at any thread count, and damaged or truncated packs refused; with `u_pack.h` it also checks the generic U code against the U4 / U6 / U8 header. Ends `pk_test: N PASS, 0 FAIL` |
+| `pk_dtc` and `pk_check` smoke | `pk_mk <out.nq2> S5:1/4`, then `pk_check <out.nq2>` and `pk_dtc --pack <out.nq2> --threads T` at several T | a synthetic pack validates, every DTC lane passes parity against fp64, and each lane's output hash is the same at every thread count |
+| `u_dtc_sgn` smoke | `mk_u <out.nq2> 4|6|8`, then `u_dtc_sgn --pack <out.nq2> --threads T` (needs `u_pack.h`) | the sign-sum lane on a U pack with short groups and partial blocks: parity and thread-independent hashes |
 | `littlenemo/tests/retention/test_retention_grade.py` | `python littlenemo/tests/retention/test_retention_grade.py` | every gold answer in the retention battery passes its own grader, abstentions and instruction rules behave, and turn-end items keep their escaped newline for the probe |
 | pinned anchors | see [INFERENCE-TOOLS.md](INFERENCE-TOOLS.md#pinned-anchors) | the engines' reference outputs on the frozen baseline pack |
 
