@@ -1,13 +1,15 @@
 #!/bin/sh
 # NanoQuatTwo build, Linux. Run from the repo root.
-# Builds everything: all 23 tools in tools/ and the Little Nemo
-# engine with its test suites (littlenemo/bin/).
+# Builds everything: all 24 tools in tools/, the tool tests
+# test-handshake and test-merge-refine, and the Little Nemo engine
+# with its test suites (littlenemo/bin/).
 set -e
+cd "$(dirname "$0")"
 CC=${CC:-cc}
 FLAGS="-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64"
 for t in quantize run audit frameprobe errprobe tensorstat entries \
          hadamard pq additive framed fused correct rpq \
-         dc dc-adv logitcmp; do
+         dc dc-adv logitcmp merge-refine; do
     $CC $FLAGS -o nq2-$t tools/nq2-$t.c -lm
 done
 # rsqrtbench is a benchmark: its AVX2/AVX-512 sections are guarded
@@ -17,5 +19,9 @@ $CC -O3 -march=native -std=c99 -Wall -Wextra -o nq2-rsqrtbench tools/nq2-rsqrtbe
 for t in infer infer-lab infer-triforce infer-triforce-dbg streamtest; do
     $CC $FLAGS -pthread -o nq2-$t tools/nq2-$t.c -lm
 done
+# tool tests: the zero-mutex handshake pool, and merge-refine's
+# no-overwrite publish (run ./test-merge-refine from the repo root)
+$CC $FLAGS -pthread -I tools -o test-handshake tools/test-handshake.c
+$CC $FLAGS -o test-merge-refine tools/test-merge-refine.c
 (cd littlenemo && sh ./build.sh)
-echo "built all 23 nq2 tools and Little Nemo (littlenemo/bin/)"
+echo "built all 24 nq2 tools, test-handshake, test-merge-refine and Little Nemo (littlenemo/bin/)"

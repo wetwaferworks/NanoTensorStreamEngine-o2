@@ -3,6 +3,8 @@ bin/
 build/
 obj/
 *.exe
+/test-handshake
+/test-merge-refine
 *.dll
 *.o
 __pycache__/

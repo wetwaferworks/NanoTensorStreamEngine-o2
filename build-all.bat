@@ -5,7 +5,7 @@ rem from the repo root:
 rem
 rem     build-all.bat
 rem
-rem build.bat already builds all 23 tools and Little Nemo, so
+rem build.bat already builds all 24 tools and Little Nemo, so
 rem this script is just the one-click name for it. (It used to
 rem run build-experiments.bat afterwards as well, which
 rem recompiled the research tools a second time for no
@@ -17,4 +17,4 @@ rem are needed. The inference engines need a POSIX-thread MinGW
 rem (winpthreads) for their thread pools.
 call build.bat
 if %errorlevel% neq 0 exit /b %errorlevel%
-echo build-all: done (23 tools + Little Nemo)
+echo build-all: done (24 tools + Little Nemo)

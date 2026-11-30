@@ -6,7 +6,7 @@ Every suite in the tree, what it needs, and how to run it. Suites exit nonzero o
 
 | Script | Builds |
 |---|---|
-| `build.bat` / `build.sh` (repo root) | all 23 tools in `tools/` and Little Nemo with its suites; the threaded tools need a POSIX-thread MinGW on Windows |
+| `build.bat` / `build.sh` (repo root) | all 24 tools in `tools/`, the tool tests `test-handshake` and `test-merge-refine`, and Little Nemo with its suites; the threaded tools need a POSIX-thread MinGW on Windows |
 | `build-all.bat` / `build-all.sh` | the one-click name for the same build |
 | `build-experiments.bat` / `build-experiments.sh` | the research-tool subset |
 | `littlenemo/build.bat` / `build.sh` | `nemo-engine`, `nemo-inspect`, 13 suites and the fixture builder `mk_fixtures` into `littlenemo/bin/` |
@@ -60,6 +60,9 @@ bin\test_loader.exe <checkpoint_dir>
 | `nq2-dc-adv` | `nq2-dc-adv` (no arguments; built by `build.bat`) | the dictionary-compute adversarial suite: 23 HOLD, 0 BREAK, with FNV anchors; ends `suite done.` |
 | `tools/test-dc-hardening.sh` | `sh tools/test-dc-hardening.sh` | `nq2-dc` refuses a NaN book, a shard whose span contradicts its shape, and other malformed input with a nonzero exit and a named reason |
 | `tools/test-streamtest-truncation.sh` | `sh tools/test-streamtest-truncation.sh` | `nq2-streamtest` treats an incomplete pack as a hard failure and never publishes an accumulator for it (sequential and one pipelined configuration) |
+| `test-handshake` | `test-handshake [nworkers] [rounds]` (built by `build.bat`) | the zero-mutex compute pool and claim words; the reduced-output hash matches the serial reference at every worker count |
+| `test-merge-refine` | `test-merge-refine [path-to-nq2-merge-refine]` (built by `build.bat`; run from the repo root) | `nq2-merge-refine` builds a reproducible expanded pack from two synthetic packs, and refuses without touching anything when any output or staging file already exists |
+| `littlenemo/tests/retention/test_retention_grade.py` | `python littlenemo/tests/retention/test_retention_grade.py` | every gold answer in the retention battery passes its own grader, abstentions and instruction rules behave, and turn-end items keep their escaped newline for the probe |
 | pinned anchors | see [INFERENCE-TOOLS.md](INFERENCE-TOOLS.md#pinned-anchors) | the engines' reference outputs on the frozen baseline pack |
 
 ## Accel suites (`accel/bin/`)

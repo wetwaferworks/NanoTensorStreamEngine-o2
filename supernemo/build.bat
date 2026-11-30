@@ -1,6 +1,8 @@
 @echo off
-rem SuperNemo pieces (pure C99, no locks). Run from this folder.
+rem SuperNemo pieces (pure C99, no locks). Builds from this folder
+rem wherever it is called from; setlocal puts the caller's directory back.
 setlocal
+cd /d "%~dp0"
 set F=-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -ffp-contract=off
 set L=..\littlenemo\src
 gcc %F% -o test_sn_moe.exe tests\test_sn_moe.c src\sn_moe.c -lm || exit /b 1
