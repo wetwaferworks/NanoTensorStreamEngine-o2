@@ -5,8 +5,8 @@
 # generating, so poll_command adopts it as pending_cmd; a second long PROMPT
 # then goes through getline again. Before the fix the loop kept the old
 # capacity for the smaller adopted buffer (heap-buffer-overflow in getline)
-# and leaked the old line. test_sn_cmdloop.c checks a copy of the loop; this
-# one drives the engine itself, so a regression in sn_engine.c is caught.
+# and leaked the old line. test_sn_cmdloop.c runs sn_cmd_loop directly; this
+# one drives the whole engine process through its stdin.
 # Found in Archie's round 7 review.
 #
 # Usage (from the repository root, Linux, gcc with ASan):

@@ -1,54 +1,63 @@
-/* test_sn_cmdloop.c - pending-command buffer in the SuperNemo engine loop.
+/* test_sn_cmdloop.c - the REAL sn-engine command loop (sn_cmd_loop in supernemo/src/sn_engine.c).
  *
- * A long PROMPT grows the getline buffer. A short command is then adopted
- * from a fresh 128-byte allocation (as poll_command does during generation).
- * The next getline must not trust a stale capacity, or it will overflow the
- * heap. This test walks that sequence with the same free/reset as
- * supernemo/src/sn_engine.c (and littlenemo/src/engine.c).
+ * A long PROMPT grows the getline buffer. While that "turn" runs, a short command is queued in a fresh
+ * buffer, exactly as poll_command does during generation. The loop adopts it, then reads another long
+ * line. Before the fix the loop kept the long line's capacity for the small adopted buffer, so that
+ * getline wrote past the end of the heap block, and the long line itself leaked. The handler checks
+ * every line against its allocation size, which catches the overflow without a sanitizer; under
+ * AddressSanitizer the overflow and the leak are reported directly.
  *
- * Found in Archie's round 7 review.
- * Pure C99, no locks.
- */
+ * Links sn_engine.c built with -DSN_ENGINE_NO_MAIN (see build.bat). Found in Archie's round 7 review;
+ * the test links the real loop per Cortana's design call of 2026-11-30.
+ * Pure C99, no locks. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../src/sn_engine.h"
 
 #if defined(_WIN32)
 #  include <malloc.h>
 #  define ALLOC_SIZE(p) _msize(p)
 #else
 #  include <malloc.h>
+#  include <unistd.h>
 #  define ALLOC_SIZE(p) malloc_usable_size(p)
+#  define getpid_compat() getpid()
 #endif
 
 static int passes, fails;
 
-static long eng_getline(char **lineptr, size_t *n, FILE *stream)
+typedef struct {
+    FILE *in;
+    char **pending;
+    int n_prompt, n_reset, n_quit, small_alloc;
+} loop_ctx;
+
+/* poll_command's queueing: a fresh buffer (cap 0) read from the same input. */
+static char *queue_from(FILE *in)
 {
-    if (!lineptr || !n) return -1;
-    if (!*lineptr || *n == 0) { *n = 128; *lineptr = (char *)realloc(*lineptr, *n); if (!*lineptr) return -1; }
-    size_t len = 0; int c;
-    while ((c = fgetc(stream)) != EOF) {
-        if (len + 2 > *n) { *n *= 2; char *nb = (char *)realloc(*lineptr, *n); if (!nb) return -1; *lineptr = nb; }
-        (*lineptr)[len++] = (char)c;
-        if (c == '\n') break;
-    }
-    if (len == 0) return -1;
-    (*lineptr)[len] = '\0';
-    return (long)len;
+    size_t pc = 128, len = 0; int c;
+    char *pl = (char *)malloc(pc); if (!pl) return NULL;   /* the first allocation getline makes for cap 0 */
+    while ((c = fgetc(in)) != EOF) { if (len + 2 > pc) break; pl[len++] = (char)c; if (c == '\n') break; }
+    if (len == 0) { free(pl); return NULL; }
+    pl[len] = 0;
+    return pl;
 }
 
-static long checked_getline(char **lineptr, size_t *n, FILE *stream)
+static int handle(void *u, char *line, size_t len)
 {
-    if (*lineptr) {
-        size_t have = ALLOC_SIZE(*lineptr);
-        if (*n > have) {
-            printf("FAIL getline cap %zu is larger than the allocation %zu\n", *n, have);
-            fails++;
-            return -1;
-        }
+    loop_ctx *c = (loop_ctx *)u;
+    if (ALLOC_SIZE(line) < len + 1) {
+        c->small_alloc++;
+        printf("FAIL line of %zu bytes sits in a %zu-byte allocation (heap overflow)\n", len, (size_t)ALLOC_SIZE(line));
     }
-    return eng_getline(lineptr, n, stream);
+    if (!strncmp(line, "QUIT", 4)) { c->n_quit++; return 1; }
+    if (!strncmp(line, "RESET", 5)) c->n_reset++;
+    else if (!strncmp(line, "PROMPT ", 7)) {
+        c->n_prompt++;
+        if (c->n_prompt == 1 && !*c->pending) *c->pending = queue_from(c->in);
+    }
+    return 0;
 }
 
 static FILE *write_script(void)
@@ -57,73 +66,37 @@ static FILE *write_script(void)
 #if defined(_WIN32)
     snprintf(path, sizeof path, "%s\\ntse-r7-cmdloop.txt", getenv("TEMP") ? getenv("TEMP") : ".");
 #else
-    snprintf(path, sizeof path, "/tmp/ntse-r7-cmdloop.txt");
+    snprintf(path, sizeof path, "/tmp/ntse-r7-cmdloop-%ld.txt", (long)getpid_compat());
 #endif
     FILE *f = fopen(path, "wb");
     if (!f) return NULL;
-    /* 1. A long PROMPT, long enough to grow cap past the 128-byte first alloc. */
-    fputs("PROMPT ", f);
-    for (int i = 0; i < 4000; i++) fputc('A', f);
-    fputc('\n', f);
-    /* 2. A short command that poll_command would queue during generation. */
-    fputs("RESET\n", f);
-    /* 3. Another long line: this is the getline that overflowed the heap. */
-    fputs("PROMPT ", f);
-    for (int i = 0; i < 2000; i++) fputc('B', f);
-    fputc('\n', f);
+    fputs("PROMPT ", f); for (int i = 0; i < 4000; i++) fputc('A', f); fputc('\n', f);   /* grows cap */
+    fputs("RESET\n", f);                                                                 /* queued mid-turn */
+    fputs("PROMPT ", f); for (int i = 0; i < 2000; i++) fputc('B', f); fputc('\n', f);   /* the getline that overflowed */
     fputs("QUIT\n", f);
     fclose(f);
-    return fopen(path, "rb");
+    FILE *r = fopen(path, "rb");
+    remove(path);   /* POSIX keeps the open file; on Windows the remove fails harmlessly and TEMP keeps it */
+    return r;
 }
 
 int main(void)
 {
     FILE *in = write_script();
     if (!in) { printf("FAIL could not write the command script\n"); return 1; }
-
-    char *line = NULL; size_t cap = 0;
-    char *pending_cmd = NULL;
-    int adopted = 0, n_prompt = 0, n_reset = 0, saw_quit = 0;
-
-    for (;;) {
-        if (pending_cmd) {
-            line = pending_cmd;
-            pending_cmd = NULL;
-            adopted++;
-        } else {
-            if (checked_getline(&line, &cap, in) < 0) break;
-        }
-        size_t L = strlen(line);
-        while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = 0;
-        if (!strncmp(line, "QUIT", 4)) { saw_quit = 1; break; }
-        else if (!strncmp(line, "RESET", 5)) n_reset++;
-        else if (!strncmp(line, "PROMPT ", 7)) {
-            n_prompt++;
-            /* Queue one short command during the first generation, matching
-             * poll_command() in sn_engine.c (fresh buffer, cap = 0). */
-            if (!pending_cmd && n_prompt == 1) {
-                char *pl = NULL; size_t pc = 0;
-                if (checked_getline(&pl, &pc, in) >= 0)
-                    pending_cmd = pl;
-            }
-        }
-        free(line);
-        line = NULL;
-        cap = 0;
-    }
-    free(line);
-    free(pending_cmd);
+    char *pending = NULL;
+    loop_ctx c = { in, &pending, 0, 0, 0, 0 };
+    sn_cmd_loop(in, &pending, handle, &c);
+    free(pending);
     fclose(in);
 
-    if (n_prompt == 2) { passes++; printf("PASS two PROMPT lines were processed\n"); }
-    else { fails++; printf("FAIL expected 2 PROMPT lines, got %d\n", n_prompt); }
-    if (n_reset == 1) { passes++; printf("PASS the short RESET was adopted between them\n"); }
-    else { fails++; printf("FAIL expected 1 RESET, got %d\n", n_reset); }
-    if (adopted == 1) { passes++; printf("PASS pending_cmd was adopted once with a fresh buffer\n"); }
-    else { fails++; printf("FAIL pending_cmd adopted %d times\n", adopted); }
-    if (saw_quit) { passes++; printf("PASS QUIT ended the loop after the second getline\n"); }
+    if (c.small_alloc == 0) { passes++; printf("PASS every line fit its allocation\n"); } else fails++;
+    if (c.n_prompt == 2) { passes++; printf("PASS two PROMPT lines were processed\n"); }
+    else { fails++; printf("FAIL expected 2 PROMPT lines, got %d\n", c.n_prompt); }
+    if (c.n_reset == 1) { passes++; printf("PASS the queued RESET was adopted between them\n"); }
+    else { fails++; printf("FAIL expected 1 RESET, got %d\n", c.n_reset); }
+    if (c.n_quit == 1) { passes++; printf("PASS QUIT ended the loop\n"); }
     else { fails++; printf("FAIL QUIT was not reached\n"); }
-
     printf("%d PASS / %d FAIL\n", passes, fails);
     return fails ? 1 : 0;
 }

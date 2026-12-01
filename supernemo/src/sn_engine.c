@@ -32,6 +32,7 @@
 #include "sn_model.h"
 #include "sn_vision.h"
 #include "sn_image.h"
+#include "sn_engine.h"
 #include "../../littlenemo/src/pool.h"
 #include "../../littlenemo/src/tokenizer.h"
 
@@ -417,6 +418,42 @@ static void read_ini(const char *path, int *dtc, long *cache_mb, long *gpu_cache
     fclose(f);
 }
 
+/* One protocol command for main's loop. Returns 1 on QUIT. */
+static int engine_cmd(void *ctx, char *line, size_t L)
+{
+    engine *e = (engine *)ctx;
+    if (!strncmp(line, "QUIT", 4)) return 1;
+    else if (!strncmp(line, "RESET", 5)) { engine_reset(e); printf("DONE\n"); fflush(stdout); }
+    else if (!strncmp(line, "STOP", 4)) { /* nothing running */ }
+    else if (!strncmp(line, "MEDIA", 5)) handle_media(e, line);
+    else if (!strncmp(line, "FRAME", 5)) { /* ignored */ }
+    else if (!strncmp(line, "PROMPT ", 7)) { unescape(line + 7); run_turn(e, line + 7); }
+    else if (L > 0) { printf("ERROR unknown command\n"); fflush(stdout); }
+    return 0;
+}
+
+/* The command loop (sn_engine.h). The line buffer is freed and its capacity reset after every command, so a
+ * command adopted from *pending never inherits a stale capacity (Archie's round 7 review). */
+int sn_cmd_loop(FILE *in, char **pending, sn_cmd_fn handle, void *ctx)
+{
+    char *line = NULL; size_t cap = 0;
+    for (;;) {
+        if (*pending) { line = *pending; *pending = NULL; }
+        else {
+            if (getline(&line, &cap, in) < 0) break;
+        }
+        size_t L = strlen(line); while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = 0;
+        int stop = handle(ctx, line, L);
+        free(line);
+        line = NULL;
+        cap = 0;
+        if (stop) break;
+    }
+    free(line);
+    return 0;
+}
+
+#ifndef SN_ENGINE_NO_MAIN
 int main(int argc, char **argv)
 {
     const char *pack = NULL, *shapes = NULL, *config = NULL, *tokf = NULL, *ask = NULL;
@@ -529,27 +566,10 @@ int main(int argc, char **argv)
     printf("HW cores=%d threads=%d accel=%s\n", cores, sn_model_threads(e.m), sn_model_accel(e.m));
     fflush(stdout);
     if (ask) { run_turn(&e, ask); return 0; }
-    char *line = NULL; size_t cap = 0;
-    for (;;) {
-        if (e.pending_cmd) { line = e.pending_cmd; e.pending_cmd = NULL; }
-        else {
-            if (getline(&line, &cap, stdin) < 0) break;
-        }
-        size_t L = strlen(line); while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = 0;
-        if (!strncmp(line, "QUIT", 4)) break;
-        else if (!strncmp(line, "RESET", 5)) { engine_reset(&e); printf("DONE\n"); fflush(stdout); }
-        else if (!strncmp(line, "STOP", 4)) { /* nothing running */ }
-        else if (!strncmp(line, "MEDIA", 5)) handle_media(&e, line);
-        else if (!strncmp(line, "FRAME", 5)) { /* ignored */ }
-        else if (!strncmp(line, "PROMPT ", 7)) { unescape(line + 7); run_turn(&e, line + 7); }
-        else if (L > 0) { printf("ERROR unknown command\n"); fflush(stdout); }
-        free(line);
-        line = NULL;
-        cap = 0;
-    }
-    free(line);
+    sn_cmd_loop(stdin, &e.pending_cmd, engine_cmd, &e);
     media_clear(&e);
     sn_vision_close(e.vis);
     sn_model_close(e.m);
     return 0;
 }
+#endif /* SN_ENGINE_NO_MAIN */
