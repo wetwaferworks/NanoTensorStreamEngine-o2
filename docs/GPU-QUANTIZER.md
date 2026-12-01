@@ -2,7 +2,7 @@
 
 `nq2-quantize` can run its nearest-code search on an NVIDIA GPU. The output is byte-identical to the CPU path: the same `.nq2`, `.nq2book`, `.nq2manifest` and report, for any thread count. The host side is pure C, and the CUDA kernels are compiled at run time by NVRTC, the same pattern the engine's CUDA lane uses ([ACCEL-CUDA.md](ACCEL-CUDA.md)). Implementation: Cortana, on Elfie's quantizer, at JD's direction.
 
-**Status:** landed on 2026-11-27 in the scratch tree. The GPU lane is off by default and only exists in the GPU build.
+**Status:** landed on 2026-11-27 and is in this tree (`tools/nq2-quantize.c`). The GPU lane is off by default and only exists in the GPU build.
 
 ## Why the GPU
 

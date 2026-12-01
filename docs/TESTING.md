@@ -100,9 +100,9 @@ Run each from `littlenemo/tests`, for example `python test_gui_protocol.py`. The
 | `test_gui_stats.py` | the stats model and the thinking-line headline |
 | `test_gui_settings.py` | INI read and write, comment preservation, validation, the CUDA options (blank passes no flag, flags reach only a `cuda` engine) |
 | `test_gui_about.py` | the About and credits text, and that it agrees with the README and `docs/CREDITS.md` (order and wording) |
-| `test_gui_icons.py` | icon packs, manifests, mascots and theme packs; **needs the C scaler built** (it fails with `KeyError: 32` in "pack assets resolve" otherwise) |
+| `test_gui_icons.py` | icon packs, manifests, mascots and theme packs; **needs the C scaler built** (otherwise it stops with `KeyError: 32` at the `theme-strip:pixel` check) |
 | `test_gui_scale.py` | the ctypes scaler front end |
-| `test_gui_ui_smoke.py` | the Tk window, driven through `--demo smoke`, `unavailable`, `resize` and `sizes` (needs a display) |
+| `test_gui_ui_smoke.py` | the Tk window, driven through `--demo smoke`, `unavailable`, `resize` and `sizes`, plus `--demo live` against a fixture engine (needs a display) |
 
 `python gui/nemo_chat.py --demo sizes --shots DIR` opens the window at several sizes (minimum, 1003x701, 1280x720, 1366x768, 1600x900, maximized, and 1000x700 and 900x600 forced below the minimum) with the stats panel open and a three-line message, and checks that the composer stays clear of the stats panel and the window edge and that the send button is whole; it writes `30-size-*.png`.
 
@@ -115,10 +115,11 @@ python test_gui_icons.py
 
 `littlenemo/gui/native/test_nemo_scale` is the C test for the scaler (`ALL PASS`).
 
-## Quantize dialog (Python, `tools/`)
+## Console tools (Python, `tools/`)
 
 | Suite | Run | Checks |
 |---|---|---|
+| `tools/test_nq2_chat.py` | `python tools/test_nq2_chat.py` | the "Chat with SuperNemo..." logic: pack prefix and checkpoint lookup, the engine command line (CPU lane by default, GPU lane only when asked), refusals in plain language; no weights needed |
 | `tools/test_nq2_gui.py` | `python tools/test_nq2_gui.py` | the option rules and command line, progress parsing, the job runner (a fake converter: success, failure, Stop, missing exe), settings kept outside the repo; **with a built `nq2-quantize`** (beside the script, in the repo root, on PATH or in `NQ2_QUANTIZE`) it also quantizes a small synthetic safetensors at 1, 6 and 12 threads in three recipes and requires the `.nq2`, `.nq2book` and `.nq2manifest` to be hash-identical, then drives the dialog through one run (needs a display) |
 
 ## Parakeet suites
@@ -131,7 +132,7 @@ python test_gui_icons.py
 
 ## SuperNemo suites (`supernemo/`, built by `supernemo\build.bat`)
 
-The suites run on tiny random-weight packs written by `sn_mktiny` and `nq2-quantize` (no checkpoint is needed or shipped);
+The suites run on tiny random-weight packs written by `sn_mktiny DIR` (add `--mtp` for the MTP head) and `nq2-quantize` with the recipe in [supernemo/README.md](../supernemo/README.md#build-and-test) (no checkpoint is needed or shipped);
 `test_sn_pqk` and `test_sn_cuda` also take a few real-shaped tensors written by `nq2-quantize` from any checkpoint.
 
 | Suite | Checks |
@@ -140,7 +141,7 @@ The suites run on tiny random-weight packs written by `sn_mktiny` and `nq2-quant
 | `test_sn_pqk PREFIX SHAPES` | the packed matrix kernels: multi-vector direct equals single-vector bit for bit, DTC independent of vector count, row split and file or RAM source, DTC within float noise of direct |
 | `test_sn_cuda PREFIX SHAPES` | the GPU DTC kernels are bit-identical to the CPU DTC; the VRAM cache tier uploads and drops cleanly |
 | `test_sn_model PREFIX SHAPES CONFIG` | the forward pass: deterministic, reset-reproducible, identical at 1 to 12 lanes |
-| `test_sn_spec PREFIX SHAPES CONFIG` | DTC bounds (3e-2 per layer, 5e-2 on logits, argmax equal), fused steps equal single steps, rollback, speculative output token-identical to greedy |
+| `test_sn_spec PREFIX SHAPES CONFIG` | on the tiny MTP pack (`sn_mktiny DIR --mtp`): DTC bounds (3e-2 per layer, 5e-2 on logits, argmax equal), fused steps equal single steps, rollback, speculative output token-identical to greedy |
 | `test_sn_cache PREFIX SHAPES CONFIG` | the logits hash is identical with the expert cache off, roomy, evicting, single-lane and with the VRAM tier |
 | `test_sn_vision PREFIX SHAPES CONFIG` | the RADIO tower against a double-precision reference |
 | `test_sn_r32 PREFIX SHAPES CONFIG` | the read options (pinning, whole-prompt prefill, unbuffered reads, fp32 router) alone and together at 1, 4 and 8 lanes: every logit hash equal to the default path; the byte counters show each option doing its job; the pinning memory check at its edges; whole-prompt prefill on by default |
@@ -148,7 +149,24 @@ The suites run on tiny random-weight packs written by `sn_mktiny` and `nq2-quant
 | `test_sn_cmdloop` | the engine's real command loop: every line fits its allocation, a RESET queued mid-turn is adopted (Round 7 review regression) |
 | `test_sn_cuda_close [budget_mb]` | GPU only: closing the CUDA lane releases the primary context and unloads NVRTC; SKIP and exit 0 without a GPU |
 | `tests/test_sn_engine_pending.sh`, `tests/test_sn_build_bat.sh`, `tools/test-quantize-warnings.sh` | Linux: the real `sn-engine` loop under ASan for the pending-command overflow (SKIP without `testdata/tiny/tiny.nq2`); `build.bat` stops on a failed compile; `nq2-quantize.c` has no unused functions |
-| `sn_packcheck`, `sn_preflight` | a finished pack: every block readable and in range; geometry and tensor coverage against the checkpoint |
+| `sn_packcheck`, `sn_preflight` | a finished real pack: every block readable and in range; geometry and tensor coverage against the real model (so `sn_preflight` reports `LANGUAGE PATH NOT WHOLE` on a tiny pack) |
+| `test_sn_pack_manifest [PREFIX]` | hostile manifests (unknown kind, wrong block size, no trailing `end`) are refused; optional gate lines are accepted (tiny pack) |
+
+## Known issues and test notes
+
+Checked on 2026-12-01 at the head of the local tree, on an Intel Core i5-12450H (Windows, MSYS2 gcc) and under WSL (Linux).
+
+| item | what happens | status |
+|---|---|---|
+| `test_sn_spec` on the plain tiny pack | 8 of 234 checks fail: the pack has no MTP head, so there is nothing to draft with | test setup, not an engine issue: on the tiny MTP pack (`sn_mktiny DIR --mtp`) it passes 234 of 234 |
+| `sn_preflight` on a tiny pack | `LANGUAGE PATH NOT WHOLE` | by design: it checks the real model's geometry; use it on a real pack |
+| `test_gui_icons.py` without the C scaler | stops with `KeyError: 32` at the `theme-strip:pixel` check | needs `littlenemo/gui/native` built first; with the scaler built it is ALL PASS |
+| `tests/test_sn_engine_pending.sh` | prints SKIP | needs a tiny pack at `testdata/tiny/tiny.nq2` |
+| `test_sn_xstream`, `test_sn_cuda`, `test_sn_cuda_close` | not run since the 2026-12-01 changes | **pending**: they need the GPU, which was busy with other work; `test_sn_cuda_close` has never been run on a GPU |
+| `SN_XS_BIGREAD`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP` | off by default | **no test of their own yet** |
+| whole-prompt prefill above 295 prompt tokens | not measured | **pending** |
+
+Results at that head: SuperNemo build 0 warnings; `test_sn_r32` 251 checks, 0 failed; `test_sn_dread` 119,283,247 checks, 0 failures; `test_sn_spec` 234 / 0 on the MTP pack; `test_sn_model` 43 / 0; `test_sn_cache` 14 / 0; `test_sn_cmdloop` 4 / 0; `test_sn_pack_manifest` 19 / 0; `test_sn_moe` 15 / 0; the GUI suites and `tools/test_nq2_chat.py` all pass (with the scaler built); on Linux `pk_test` 1,354 / 0, `test_sn_build_bat.sh` and `test-quantize-warnings.sh` ALL PASS.
 
 ## Little Nemo tokenizer-based eval
 

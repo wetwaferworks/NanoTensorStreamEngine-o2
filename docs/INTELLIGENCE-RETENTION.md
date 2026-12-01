@@ -136,6 +136,7 @@ SuperNemo is a mixture of 512 experts per layer. Its engine, expert cache and ea
 | essays, 2 | 2/2 | earlier round, not rerun after the latest build |
 | 10-question mixed subset (earlier build) | 7/10 | misses: one arithmetic answer (220 for 260) and two made-up-entity items answered "I don not know." instead of the exact phrase |
 | decode speed, 17-token runs, dense lane | 0.16 to 0.19 tok/s median | see the table in SUPERNEMO.md |
+| decode speed, CPU lane, 2026-12-01 | 0.18 to 0.24 tok/s unpinned, 0.25 to 0.32 with the non-expert weights pinned | same tokens as the unpinned path (token SHA-256); real-world, Intel Core i5-12450H, 8 threads; [performance history](SUPERNEMO.md#performance-history) |
 | against the raw model | pending | the raw checkpoint is far beyond this machine |
 | relative weight error of the pack | about 0.30 | at the recipe used |
 
@@ -147,7 +148,7 @@ JD's call: about 0.1 to 0.3 tokens per second (dense lane) is realistic for Supe
 |---|---|
 | Little Nemo at least 10 tok/s on the 4 GB card | met by median: 12.6 to 13.9 tok/s, shared machine; 16.2 on a quieter morning (pooled decode, questions). Individual items dipped lower: the slowest ran at 8.848 tok/s (packed) and 8.86 (x2) |
 | Little Nemo 30+ tok/s on 8 GB cards | not measured (only a 4 GB card here) |
-| SuperNemo | 0.1 to 0.3 tok/s on the 4 GB card (dense lane), 0.025 to 0.035 stream-only, as agreed |
+| SuperNemo | 0.1 to 0.3 tok/s on the 4 GB card (dense lane), 0.025 to 0.035 stream-only, as agreed; the CPU lane with pinned non-expert weights 0.25 to 0.32 (2026-12-01) |
 
 ## Next: give the Mamba projections more bits
 

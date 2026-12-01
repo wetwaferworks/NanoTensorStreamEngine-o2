@@ -2,21 +2,30 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](UPDATE-NOTES-2026-11-24.md).
 
-## 2026-12-01: SuperNemo CPU-lane read options, chat from the console (not yet released)
+## 2026-12-01: SuperNemo CPU-lane read options, chat from the console, documentation pass (unreleased)
 
-Release version 0.2.0, build counter 0002 and tag v0.2.0 are unchanged by this entry.
+Not yet released. Release version 0.2.0, build counter 0002 (Build 0002) and tag v0.2.0 are unchanged by this entry; under [VERSION.txt](VERSION.txt) the counter moves when a build ships.
 
-**Changed (on by default, each with an off switch; output bit-identical)**
-- **Pinned non-expert weights on the CPU lane** (`SN_XS_PIN`, `=0` off): the 282 matrices that are not routed experts (2.87 GB) stay in RAM. Decode +27 to +31% on an Intel Core i5-12450H (0.2304 -> 0.300 tok/s at 16 new tokens), decode disk per token -58 to -60%. Skipped automatically when Available memory at load is below the pinned size + the RAM expert cache + 4,800 MB (`SN_XS_PIN_MARGIN_MB`), and when the CUDA lane is planned.
-- **Whole-prompt prefill on the CPU lane** (`SN_XS_PFX_WHOLE`, `=0` off): one expert-major pass over the prompt instead of 128-token chunks. Prefill of a 295-token prompt 1.386 -> 2.117 tok/s, prefill disk per prompt token 0.307 -> 0.136 GB; no change on short prompts. Measured up to 295 tokens; workspace about 320 KB per prompt token, capped at 2,048 tokens (`SN_XS_PFX_MAX`).
+**Changed (on by default on the CPU lane, each with an off switch; the same tokens as before)**
+- **Pinned non-expert weights** (`SN_XS_PIN`, `=0` turns it off): the 282 matrices that are not routed experts (2,865.6 MB on the real pack) are held in RAM. Decode +26 to +37% across the recorded pairs (for example 0.2304 to 0.300 tok/s, and 0.213 to 0.2695 on a 17-token reply), decode disk traffic per token -58 to -61%. It pins only when Available memory at load covers the pinned size + the RAM expert cache + 4,800 MB (`SN_XS_PIN_MARGIN_MB`), and stays off when the CUDA lane is planned. With the default 4,096 MB expert cache that rule needs about 11.8 GB Available, so on a 16 GB machine it usually falls back, at no cost to accuracy.
+- **Whole-prompt prefill** (`SN_XS_PFX_WHOLE`, `=0` turns it off): one expert-major pass over the prompt (up to `SN_XS_PFX_MAX`, 2,048 tokens) instead of 128-token chunks. Prefill of a 295-token prompt 1.386 to 2.117 tok/s, prefill disk traffic per prompt token 0.307 to 0.136 GB; no change on prompts of 128 tokens or fewer. Measured up to 295 tokens; its workspace is about 320 KB per prompt token (computed from the code's buffer sizes).
+- All timings are real-world, on an Intel Core i5-12450H with 16 GB RAM, 8 threads, CPU lane (the RTX 3050 Ti 4 GB not used).
 
 **Added**
-- Opt-in read switches, off by default because they did not help or are not measured end to end: `SN_XS_BIGREAD`, `SN_XS_SEQSCAN`, `SN_XS_DIRECT` (with `SN_XS_DIRECT_QD`, `SN_XS_DIRECT_PF`), `SN_XS_ROUTER32`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP`, and the `SN_XS_IOSTATS` byte counters. See [docs/SUPERNEMO.md](docs/SUPERNEMO.md#cpu-lane-read-options-real-world).
+- Opt-in options, off by default: `SN_XS_SEQSCAN` (no gain), `SN_XS_DIRECT` with `SN_XS_DIRECT_QD` and `SN_XS_DIRECT_PF` (slower), `SN_XS_ROUTER32` (1.5x on the router loop alone, not measured end to end), `SN_XS_BIGREAD`, and the GPU-stream staging options `SN_XS_READAHEAD` and `SN_XS_OVERLAP` (not measured, no test of their own), plus the `SN_XS_IOSTATS` byte counters. See [docs/SUPERNEMO.md](docs/SUPERNEMO.md#runtime-options).
 - Chat with SuperNemo from the NanoQuatTwo console ("Chat with SuperNemo..."), with `tools/nq2_chat.py` for the command line; CPU lane by default, GPU lane opt-in. Tests: `tools/test_nq2_chat.py` and a live-demo fixture run in `test_gui_ui_smoke.py`.
-- Tests: `test_sn_r32` (251 checks), `test_sn_dread`, `test_sn_cmdloop` on the engine's real command loop, `test_sn_cuda_close` (GPU only), and Linux regression tests for three Round 7 review fixes by Archie (Google Argon): the pending-command overflow under ASan, `build.bat` stopping on a failed compile, and `nq2-quantize.c` building without unused functions.
+- Tests: `test_sn_r32` (251 checks), `test_sn_dread`, `test_sn_cmdloop` on the engine's real command loop, `test_sn_cuda_close` (GPU only, not yet run on a GPU), and Linux regression tests for Round 7 review findings by Archie (Google Argon): the pending-command overflow under AddressSanitizer, `build.bat` stopping on a failed compile, and `nq2-quantize.c` building without unused functions.
 
 **Fixed**
 - `sn-engine` frees the logits and the tokenizer on exit, on both the protocol and `--ask` paths.
+
+**Documentation**
+- [docs/SUPERNEMO.md](docs/SUPERNEMO.md): every runtime option with its default, off switch, fallback and measured effect; the CPU-lane measurements with machine and settings; a performance history from the first GPU-stream runs through Round 7 to the pinned CPU lane; known issues. `--pack` is documented as the pack's prefix, as the engine reads it.
+- [API-REFERENCE.md](API-REFERENCE.md): a SuperNemo section (`sn-engine` switches, environment options, `tools/nq2_chat.py`); the Precision Gate section now points at `tools/nq2-infer-triforce.c`, where it has been since 2026-11-27.
+- [docs/TESTING.md](docs/TESTING.md): the new suites and a known-issues table. `test_sn_spec` needs the tiny MTP pack (`sn_mktiny DIR --mtp`; 234 of 234 there), `sn_preflight` is for real packs, and `test_gui_icons` needs the C scaler built.
+- [README.md](README.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/GUI.md](docs/GUI.md), [docs/INTELLIGENCE-RETENTION.md](docs/INTELLIGENCE-RETENTION.md), [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md), the docs index and the SuperNemo guides brought up to date. The GUI guide no longer says the GPU lane is faster than the CPU lane, because that has not been shown.
+- [docs/CREDITS.md](docs/CREDITS.md): the Round 7 regression tests under Archie's name, and the benchmarks and methods the docs cite (WikiText-2, GSM8K, MMLU, ARC, GPTQ, AQLM, Shifter Quantization) and llama.cpp, with their authors.
+
 ## 2026-11-30: release 0.2.0, build 0002 (the U-series header and the discoveries)
 
 **Release identity:** release version 0.1.0 → 0.2.0, rolling build counter 0001 → 0002 (Build 0002), tag v0.1.0 → v0.2.0. The 0.2.0 release covers everything below back to the Round 8 fixes.
@@ -35,6 +44,7 @@ Release version 0.2.0, build counter 0002 and tag v0.2.0 are unchanged by this e
 **Changed**
 - The U8 sign-sum result reads "10–13% less time (ratio 0.87–0.89)" everywhere in the docs.
 - `build-plusone.bat` / `.sh` no longer take a header folder or `NTSE_UPACK_DIR`; the header sits beside the tools.
+
 ## 2026-11-30: the plus-one formats
 
 **Added**

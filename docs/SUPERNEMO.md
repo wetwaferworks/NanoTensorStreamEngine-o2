@@ -13,10 +13,10 @@ SuperNemo is NVIDIA's Nemotron 3.5 Super VL (120B-A12B): a hybrid Mamba, attenti
 | GPU expert stream | missing experts go to the card in their compressed form (about 1.9 MB each), are expanded and computed there, and their slots are reused by the next token | on when `--gpu-mb` is above 0 |
 | MTP speculative decoding | the checkpoint's own multi-token head drafts 3 tokens, and the main pass checks them in one go; output is identical to plain greedy decoding. In the one run that measured it, 12 of 15 drafts (about 80 percent) were accepted; that rests on only 5 cycles, so read it as a rough figure | on (`--no-spec` turns it off) |
 | Early expert fetch (EEF) | while the card works on one layer, the next layer's router is run early and its likely experts are sent ahead | on, mode 4 |
-| Pinned non-expert weights (CPU lane) | the 282 matrices that are not routed experts (2.87 GB) stay in RAM instead of being read from the pack every token. Skipped automatically when Available memory at load is below their size + the RAM expert cache + a 4,800 MB margin, and when the CUDA lane holds them | on (`SN_XS_PIN=0` turns it off) |
-| Whole-prompt prefill (CPU lane) | the whole prompt (up to 2,048 tokens) goes through each layer in one expert-major pass, so each routed expert is read once per layer instead of once per 128-token chunk | on (`SN_XS_PFX_WHOLE=0` turns it off) |
+| Pinned non-expert weights (CPU lane) | the 282 matrices that are not routed experts (2,865.6 MB on the real pack) stay in RAM instead of being read from the pack every token. Skipped automatically when Available memory at load is below their size + the RAM expert cache + a 4,800 MB margin, and when the CUDA lane holds them | on (`SN_XS_PIN=0` turns it off) |
+| Whole-prompt prefill (CPU lane) | the whole prompt (up to 2,048 tokens per pass) goes through each layer in one expert-major pass, so each routed expert is read once per layer instead of once per 128-token chunk | on (`SN_XS_PFX_WHOLE=0` turns it off) |
 
-JD's rule: a speed feature that is verified to give identical results is on by default, and each one has an off switch.
+JD's rule: a speed feature that is verified to give identical results is on by default, and each one has an off switch. The full list of options, with their fallbacks and measurements, is under [Runtime options](#runtime-options).
 
 ## Early expert fetch modes
 
@@ -33,7 +33,7 @@ The first version made decoding slower than no early fetch at all, because it re
 
 ## Two lanes, two hashes
 
-SuperNemo runs in two lanes on this card, and the numbers for one do not describe the other.
+Without `--gpu-mb` the engine runs on the CPU lane, the reference path the card is checked against. On the card SuperNemo runs in two lanes, and the numbers for one do not describe the other.
 
 | lane | how to run it | decode speed | against the CPU |
 |---|---|---|---|
@@ -44,7 +44,7 @@ The 0.1 to 0.3 tok/s figures and the 5 of 5 quiz come from the dense lane. The b
 
 ## Speed, real-world (dense lane, `--gpu-mb 3000`)
 
-Median decode speed over 17 generated tokens, MTP on, `--gpu-mb 3000`, 8 threads at below-normal priority, same prompt for every run. Other jobs were using the CPU and the card, and one configuration moved by up to 60 percent from load alone (0.150 to 0.251 tok/s for early fetch off), so read the ratios.
+Round 7 (2026-11-28), on an Intel Core i5-12450H with an RTX 3050 Ti 4 GB and 16 GB RAM: median decode speed over 17 generated tokens, MTP on, `--gpu-mb 3000`, 8 threads at below-normal priority, same prompt for every run. Other jobs were using the CPU and the card, and one configuration moved by up to 60 percent from load alone (0.150 to 0.251 tok/s for early fetch off), so read the ratios.
 
 | early fetch | runs | median decode tok/s | RAM cache hits | pack reads | early sends (wrong) |
 |---|---|---|---|---|---|
@@ -66,6 +66,8 @@ About 0.1 to 0.3 tokens per second is what the dense lane gives on this card, an
 | dense 3000 MB lane, with and without the stream | `5dacc350426a9506` with and without the stream; this differs from the CPU hash by design (its own float kernels, known and unchanged) |
 | tiny test packs, all four early fetch modes, 3-slot and 5-slot runs that force eviction | identical hashes across 1, 4 and 8 threads (116 and 166 checks, 0 failed) |
 | quiz subset: square root, capital of Australia, helium symbol, 1776, largest planet | 5 of 5 on the final build, run on the dense lane (so not under the CPU-identical hash) |
+| CPU-lane read options on the real pack (pinning, whole-prompt prefill, the sequential-scan hint, unbuffered reads and their prefill windows; margin and fallback paths) | every run's tokens identical to the default path for the same prompt and length (token SHA-256), 0 mismatches |
+| the same options on the tiny packs (`test_sn_r32` at 1, 4 and 8 lanes, and `test_sn_dread`) | every logits hash equal to the default path (251 checks and 119,283,247 checks, 0 failed) |
 
 The hash comparison shows that the speed features do not change the model's output in the stream-only lane; the dense lane has its own float noise and a different hash. It compares the pack with itself on another path; it does not compare against the raw checkpoint.
 
@@ -73,17 +75,19 @@ The hash comparison shows that the speed features do not change the model's outp
 
 ```
 supernemo\build.bat
-sn-engine.exe --pack <pack-dir> --config <checkpoint>\config.json --tokenizer <checkpoint>\tokenizer.json ^
-    --gpu-mb 3000 --below-normal --ask "your question"
+sn-engine.exe --pack <pack-dir>\nemotron-3.5-super-vl --config <checkpoint>\config.json --tokenizer <checkpoint>\tokenizer.json ^
+    --threads 8 --below-normal --ask "your question"
 ```
 
-Without `--ask` it speaks chat protocol v3 on stdin and stdout. Useful switches: `--no-spec`, `--no-prefetch`, `--no-pinned-cache`, `--no-gpu-experts`, `--cache-mb N`, `--draft-len K`.
+`--pack` takes the pack's prefix: the path of the `.nq2` file without its extension. The shapes file defaults to `<prefix>.shapes.tsv` (`--shapes` overrides it). Without `--gpu-mb` the engine runs on the CPU lane, where pinning and whole-prompt prefill are on by default. Add `--gpu-mb 3000` for the dense GPU lane, or `--gpu-mb 0 --gpu-experts` for the stream-only lane.
+
+Without `--ask` it speaks chat protocol v3 on stdin and stdout. Useful switches: `--no-spec`, `--no-prefetch`, `--no-pinned-cache`, `--no-gpu-experts`, `--cache-mb N`, `--draft-len K`. Every switch and environment option is listed under [Runtime options](#runtime-options).
 
 ## Chat in the GUI
 
-The NTSE chat window talks to `sn-engine` over protocol v3 and streams its tokens as they arrive; see [GUI.md](GUI.md#chatting-with-supernemo) for how to start it (the NanoQuatTwo console's **Chat with SuperNemo...** button, or `python tools/nq2_chat.py`).
+The NTSE chat window talks to `sn-engine` over protocol v3 and streams its tokens as they arrive; see [GUI.md](GUI.md#chatting-with-supernemo) for how to start it (the NanoQuatTwo console's **Chat with SuperNemo...** button, or `python tools/nq2_chat.py`). The chat runs on the CPU lane by default, so it gets the CPU-lane read options below.
 
-One real exchange, measured on 2026-11-30 on an Intel Core i5-12450H machine (12 threads, 16 GB RAM, Windows; RTX 3050 Ti not used; CPU lane, 8 threads, below-normal, RAM expert cache 4096 MB, MTP on; other jobs were running on the machine, so read the numbers as real-world, not best case). Prompt: "Name the three primary colors of light, separated by commas." Reply: `red, green, blue` (5 tokens).
+One real exchange, measured on 2026-11-30 on an Intel Core i5-12450H machine (12 threads, 16 GB RAM, Windows; RTX 3050 Ti not used; CPU lane, 8 threads, below-normal, RAM expert cache 4096 MB, MTP on; other jobs were running on the machine, so read the numbers as real-world, not best case). This was measured before pinning and whole-prompt prefill became the default. Prompt: "Name the three primary colors of light, separated by commas." Reply: `red, green, blue` (5 tokens).
 
 | path | threads | prefill (29 prompt tokens) | decode | wall |
 |---|---|---|---|---|
@@ -91,34 +95,110 @@ One real exchange, measured on 2026-11-30 on an Intel Core i5-12450H machine (12
 | `sn-engine --ask` | 4 | 53.3 s (0.54 tok/s) | 5 tokens at 0.122 tok/s (8.17 s per token) | 96.0 s |
 | through the chat window | 8 | 43.5 s to the first token | 5 tokens at 0.143 tok/s (6.98 s per token) | 79.9 s from send to done |
 
-The tokens (`red`, `,`, ` green`, `,`, ` blue`) are identical in all three runs, and the engine's speculation and cache counters match between the 4- and 8-thread runs. This is one prompt and five tokens, so the speeds carry the usual load noise; the stream-only and dense lane figures above are the better guide.
+The tokens (`red`, `,`, ` green`, `,`, ` blue`) are identical in all three runs, and the engine's speculation and cache counters match between the 4- and 8-thread runs. This is one prompt and five tokens, so the speeds carry the usual load noise; the lane tables in this guide are the better guide.
+
+## Runtime options
+
+Every option below is meant to be exact: it changes where bytes come from or how work is ordered, never the arithmetic. `test_sn_r32` (pinning, whole-prompt prefill, unbuffered reads and their prefill windows, the fp32 router) and `test_sn_dread` (unbuffered reads, the sequential-scan hint) check that on the tiny packs, and every option measured on the real pack gave the same tokens there (token SHA-256). `SN_XS_BIGREAD`, `SN_XS_READAHEAD` and `SN_XS_OVERLAP` have no test of their own yet. Following JD's rule, an option that is verified to give identical results and is measured to be faster is on by default with an off switch; everything else is opt-in.
+
+Command-line switches are in the [engine guide](../supernemo/README.md#speed-features-dtc-hot-expert-cache-gpu-expert-stream-speculative-decoding) and the [GPU expert stream guide](../supernemo/GPU-EXPERT-STREAM.md#switches). The environment options are these. An option set to `1` means the variable's value is exactly `1`.
+
+### On by default (CPU lane)
+
+| option | default | to turn it off | what it does | when it falls back | measured effect (real-world, see below) |
+|---|---|---|---|---|---|
+| `SN_XS_PIN` | `1` on the CPU lane; off when the CUDA lane is planned (`--gpu-mb` above 0 or `--gpu-experts`), since the card already holds these tensors | `SN_XS_PIN=0` | Loads the 282 matrices that are not routed experts (lm_head and the layers' Mamba, attention, latent and shared-expert projections; 2,865.6 MB on the real pack, as the engine counts MB) into RAM once at load, so decode stops re-reading them from the pack every token. `SN_XS_PIN=2` also pins the embedding table. `SN_XS_PIN=1` or `2` forces pinning on the GPU lane too. | At load the engine adds up the exact bytes it would pin and reads the machine's Available memory. It pins only if Available is at least the pinned size + the RAM expert cache (`--cache-mb`) + a margin (`SN_XS_PIN_MARGIN_MB`, default 4,800 MB). Otherwise it logs one line and runs unpinned, reading the same bytes from disk. The check also applies to an explicit `SN_XS_PIN=1` or `2`. | Decode +26 to +37% across the recorded pairs, decode disk traffic per token -58 to -61%; costs 2,865.6 MB of RAM |
+| `SN_XS_PFX_WHOLE` | `1` on the CPU lane; off when the CUDA lane is planned (not measured there) | `SN_XS_PFX_WHOLE=0` | Prefills the whole prompt in one expert-major pass per layer, up to `SN_XS_PFX_MAX` tokens (default 2,048), instead of 128-token chunks, so each routed expert is read once per layer for the whole prompt rather than once per chunk. Longer prompts run in passes of `SN_XS_PFX_MAX` tokens. `SN_XS_PFX_WHOLE=1` turns it on for the GPU lane. | It needs no fallback: prompts of 128 tokens or fewer already fit in one chunk, so for them the result and the cost are the same as before. | Prefill of a 295-token prompt +53 to +55%, prefill disk traffic per prompt token -56% |
+
+The margin of 4,800 MB is made of a 1.5 GB floor kept free for the rest of the machine, about 1.1 GB of engine buffers, and up to about 2.2 GB of system file cache that buffered pack reads take: in every measured run, Available fell 1.46 to 2.19 GB more than the engine's own working set grew. With the default `--cache-mb 4096` that means pinning needs about 11,762 MB Available at load (2,865.6 + 4,096 + 4,800); with `--cache-mb 1024` about 8,690 MB, and with `--cache-mb 512` about 8,178 MB. **On the 16 GB test machine, which had 7.2 to 8.2 GB Available when idle, the default rule therefore pins only on a quiet machine with a small expert cache, and with the default cache it falls back.** The pinned measurements below were taken before the memory check existed, or with the margin set to 0. A fallback gives the same speed and output as before pinning existed. `SN_XS_PIN_MARGIN_MB=N` sets a smaller margin on purpose, for unattended runs: with `1536`, pinning needs only about 4.9 GB Available at cache 512, but in runs with that margin Available dipped to about 1.0 GB. `0` leaves no margin at all (the pinned size and the cache must still fit). `SN_XS_PIN_AVAIL_MB` replaces the measured Available with a number and is for tests only.
+
+Whole-prompt prefill allocates its workspace for the whole pass: about 320 KB per prompt token on this model, computed from the buffer sizes in the code (about 41 MB for a 128-token chunk, about 94 MB at 295 tokens, about 650 MB at the 2,048-token cap). At 295 tokens the measured peak working set rose from 2,110 to 2,126 MB. **Prompts longer than 295 tokens have not been measured**, for speed or for memory; `SN_XS_PFX_MAX` lowers the cap if memory is short.
+
+### Opt-in (off by default)
+
+| option | what it does | lane | why it is off |
+|---|---|---|---|
+| `SN_XS_SEQSCAN=1` | opens the pack files with the Windows sequential-scan hint (`FILE_FLAG_SEQUENTIAL_SCAN`) and nothing else; no effect on other systems | any, Windows only | **no gain**: decode 0.1754 against 0.176 tok/s |
+| `SN_XS_DIRECT=1` | unbuffered pack reads (Windows `FILE_FLAG_NO_BUFFERING` with overlapped I/O, Linux `O_DIRECT`): each read is widened to whole sectors, split into 2 MiB chunks, and up to `SN_XS_DIRECT_QD` chunks (default 8, 1 to 16) are in flight at once from the calling thread, with no helper threads and no locks. The file cache does not grow | any | **slower**: decode 0.130 against 0.188 tok/s, prefill 0.37 against 0.826 |
+| `SN_XS_DIRECT_PF=1` | with `SN_XS_DIRECT`, each lane reads its packed rows for dense prefill in windows of up to 2 MiB in one batch of overlapped reads | any | helps only `SN_XS_DIRECT`: its prefill 0.37 to 0.714 tok/s, still below the default 0.826 |
+| `SN_XS_ROUTER32=1` | widens each router gate to fp32 once at load and scores four experts per pass; the scores are bit-identical | any | **not measured end to end**: a micro-benchmark of the router loop alone ran about 1.5x faster |
+| `SN_XS_BIGREAD=1` | opens the pack files for large sequential reads: a 2 MiB stdio buffer on every system, plus the sequential-scan hint on Windows | any | **not measured on its own** |
+| `SN_XS_READAHEAD=1` | on the GPU expert stream, reads the next expert for a lane ahead of time | GPU stream | **not measured** |
+| `SN_XS_OVERLAP=1` | on the GPU expert stream, issues the staging reads as one wave so pack reads overlap the card's compute | GPU stream | **not measured** |
+| `SN_XS_IOSTATS=1` | after each turn, prints an `IO` line with the bytes read from the pack and from pinned RAM, read calls, and disk bytes per prompt token and per generated token, split at the end of prefill | any | a diagnostic; it only counts |
+
+### Other environment options
+
+| option | what it does |
+|---|---|
+| `SN_XS_PFMODE=1..4` | how early expert fetch works on the GPU stream (default 4; see [Early expert fetch modes](#early-expert-fetch-modes)) |
+| `SN_XS_PREFETCH=0`, `SN_XS_PINNED=0`, `SN_XS_SLOTCAP=0` | turn off the three GPU-stream speed-ups for tests (the same as `--no-prefetch`, `--no-pinned-cache` and `--no-slot-cap`) |
+| `SN_XS_MAX_SLOTS=N` | caps the GPU stream's expert slots, so tests can force eviction |
+| `SN_XS_POLICY=hot` | keeps the most used experts in their card slots instead of the least recently used rule; more slot hits, no clear speed change, so not the default |
+| `SN_PROF=1` | prints `PROF` lines on stderr after each turn: time per kind of work, router predictability, stream stages, MTP drafts. It only measures |
+| `SN_NVRTC=PATH` | the NVRTC library to load (otherwise it is found under `CUDA_PATH`) |
+| `NEMO_CALIB_FILE=PATH` | the hardware calibration file the stream sizes itself from (default `%LOCALAPPDATA%\NemoChat\nemo-calib.txt`) |
 
 ## CPU-lane read options, real-world
 
-The CPU lane reads every routed expert it needs from the pack, so on a 16 GB machine its speed is mostly disk traffic. Two options cut that traffic and are on by default; the others are kept as opt-in switches because they did not help. Every run below produced the same tokens as the default path (token SHA-256 compared). Machine: Intel Core i5-12450H, 16 GB RAM, NVMe disk, CPU lane at 8 threads, below-normal priority, a fresh process per run.
+Machine: Intel Core i5-12450H (12 logical CPUs; every run on 8 threads), 16 GB RAM, RTX 3050 Ti 4 GB present but not used (CPU lane: no `--gpu-mb`, `--no-gpu-experts`), Windows, below-normal priority, release build (MSYS2 gcc 16.2.0, `-O2`), a fresh process per run, 2026-11-30 and 2026-12-01. Other work ran on the machine at times, so every timing is real-world. Prompts: a 35-token prompt and a 295-token prompt; with `--max-new 32` the model ends its reply after 17 tokens. Disk bytes come from the engine's own counters (`SN_XS_IOSTATS`), in GB of 10^9 bytes. Every run below produced exactly the same tokens as the default path for the same prompt and length (token SHA-256 compared).
 
 | option | what was measured | without | with |
 |---|---|---|---|
-| `SN_XS_PIN` (on) | decode, 35-token prompt, 16 new tokens, expert cache 512 MB | 0.2304 tok/s | 0.2999 / 0.3013 tok/s |
+| `SN_XS_PIN` (on) | decode, 35-token prompt, 16 new tokens, expert cache 512 MB | 0.2304 tok/s | 0.2999 / 0.3013 tok/s (two runs) |
 | | decode, 17-token reply, expert cache 512 MB | 0.2130 tok/s | 0.2695 tok/s |
-| | decode disk per token | 2.96 to 3.93 GB | 1.19 to 1.60 GB |
+| | decode, 35-token prompt, 4 new tokens, expert cache 1024 MB | 0.1884 tok/s | 0.2579 tok/s |
+| | decode, 35-token prompt, 16 new tokens, expert cache 1024 MB | 0.2403 tok/s | 0.3166 tok/s |
+| | decode disk per generated token | 2.89 to 3.93 GB | 1.12 to 1.60 GB |
+| | peak working set (cache 512 / 1024 MB) | 1,575 / 2,094 MB | 4,443 / 4,968 MB |
 | `SN_XS_PFX_WHOLE` (on) | prefill, 295-token prompt, expert cache 1024 MB | 1.386 / 1.371 tok/s | 2.117 / 2.130 tok/s |
 | | prefill disk per prompt token | 0.307 GB | 0.136 GB |
 | | prefill, 35-token prompt (already one chunk) | 0.826 tok/s | 0.818 tok/s |
-| both | 295-token prompt, 16 new tokens: prefill / decode | 1.371 / 0.153 tok/s | 2.165 / 0.195 tok/s |
-| `SN_XS_SEQSCAN` (opt-in) | decode, 4 new tokens, cache 1024 MB | 0.176 tok/s | 0.175 tok/s |
-| `SN_XS_DIRECT` (opt-in) | decode / prefill, 4 new tokens, cache 1024 MB | 0.188 / 0.826 tok/s | 0.130 / 0.37 tok/s |
-| `SN_XS_DIRECT_PF` with `SN_XS_DIRECT` (opt-in) | prefill, 35-token prompt | 0.37 tok/s (DIRECT alone) | 0.714 tok/s |
+| both | 295-token prompt, 16 new tokens, cache 1024 MB: prefill / decode | 1.371 / 0.1528 tok/s | 2.165 / 0.1954 tok/s |
+| `SN_XS_SEQSCAN` (opt-in) | decode, the Round 7 prompt, 4 new tokens, cache 1024 MB | 0.176 tok/s | 0.1754 tok/s |
+| `SN_XS_DIRECT` (opt-in) | decode / prefill, 35-token prompt, 4 new tokens, cache 1024 MB | 0.1884 / 0.826 tok/s | 0.1303 / 0.37 tok/s |
+| `SN_XS_DIRECT_PF` with `SN_XS_DIRECT` (opt-in) | prefill, 35-token prompt, 4 new tokens | 0.37 tok/s (DIRECT alone) | 0.714 tok/s |
 
-Costs and limits:
-- Pinning holds 2.87 GB of RAM; peak working set is the pinned size plus the expert cache plus about 1.1 GB. Buffered pack reads also take up to about 2.2 GB of system file cache, which is why the memory check keeps a 4,800 MB margin. On this machine that means pinning needs about 8.2 GB Available at load with a 512 MB expert cache; with other programs open it usually falls back to unpinned, which is the same speed as before. `SN_XS_PIN_MARGIN_MB` sets a smaller margin for unattended runs (0 removes the check); with the margin at 0 and 4 new tokens, decode was 0.2486 tok/s against 0.189 to 0.191 unpinned.
-- Whole-prompt prefill needs a workspace of about 320 KB per prompt token on this model (about 94 MB at 295 tokens, about 650 MB at the 2,048-token cap). Prompts longer than 295 tokens have not been measured; `SN_XS_PFX_MAX` lowers the cap.
-- Both options are measured on the CPU lane only. With the CUDA lane planned (`--gpu-mb` above 0 or `--gpu-experts`) both stay off unless set to 1.
-- Other switches, all off by default and all output-identical: `SN_XS_BIGREAD` (large stdio buffers), `SN_XS_ROUTER32` (fp32 router gate; 1.5x on the router loop alone, not measured end to end), `SN_XS_READAHEAD` and `SN_XS_OVERLAP` (staging options, not measured), and `SN_XS_IOSTATS` (prints disk and pinned bytes and read calls, split at the end of prefill).
+The memory check, on the same machine with the 35-token prompt, 4 new tokens and cache 512 MB, all four runs giving identical tokens:
+
+| run | what the engine decided | decode tok/s | disk per generated token |
+|---|---|---|---|
+| default | fell back: Available 7,681 MB was below 2,865.6 + 512 + 4,800 MB | 0.1890 | 3.93 GB |
+| `SN_XS_PIN_AVAIL_MB=1` (forced fallback) | fell back | 0.1908 | 3.93 GB |
+| `SN_XS_PIN=0` | off | 0.1911 | 3.93 GB |
+| `SN_XS_PIN_MARGIN_MB=0` | pinned (Available 7,834 MB) | 0.2486 | 1.60 GB |
+
+The fallback costs nothing: an unpinned run is as fast as before pinning existed. With the margin at 0 and `--max-new 32` (a 17-token reply), pinned decode was 0.2693 and 0.2720 tok/s at cache 512 MB and 0.2815 and 0.2829 tok/s at cache 1024 MB, all with identical tokens.
+
+## Performance history
+
+How SuperNemo's decode speed moved on this machine (Intel Core i5-12450H, 16 GB RAM, RTX 3050 Ti 4 GB), all real-world. The lanes use different parts of the machine, different prompts and different background load, so compare rows within a lane; across lanes, read the order of magnitude only.
+
+| date | lane and settings | decode tok/s | record |
+|---|---|---|---|
+| 2026-11-27 | dense GPU lane (`--gpu-mb 3000`), before and after the GPU expert stream, 12 threads, single runs | 0.092 to 0.154 before, 0.104 to 0.253 after | [GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md#speed-and-memory-on-this-machine) |
+| 2026-11-27 | stream-only lane (`--gpu-mb 0`): 1,684 slots, then capped at 300 | 0.030, then 0.054 to 0.060 | [GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md) |
+| 2026-11-28, Round 7 | dense GPU lane, MTP on, early fetch mode 4, 8 threads, 17-token reply | median 0.183 (early fetch off: 0.189); single runs of these two settings 0.150 to 0.352 | [round 7 receipts](../littlenemo/tests/quiz/receipts/2026-11-27/supernemo/GPUSTREAM-ROUND7.md) |
+| 2026-11-30 | CPU lane before the read options, 8 threads, short prompt, 4 new tokens, cache 1024 MB | 0.176 to 0.188 | [table above](#cpu-lane-read-options-real-world) |
+| 2026-12-01 | CPU lane unpinned (default fallback or `SN_XS_PIN=0`), same prompt, cache 512 MB | 0.189 to 0.191 | [table above](#cpu-lane-read-options-real-world) |
+| 2026-12-01 | CPU lane, 17-token reply, cache 512 MB | 0.213 unpinned, 0.2695 pinned; 0.269 and 0.272 pinned in a later pair (margin 0) | [table above](#cpu-lane-read-options-real-world) |
+| 2026-12-01 | CPU lane pinned (margin 0), 17-token reply, cache 1024 MB | 0.2815 and 0.2829 | [table above](#cpu-lane-read-options-real-world) |
+
+In round numbers: the Round 7 baseline was about 0.18 to 0.19 tok/s (dense GPU lane median), the CPU lane before pinning measured about the same, 0.18 to 0.21, and with pinning the CPU lane reaches 0.27 to 0.28 tok/s on the 17-token reply. The pinned CPU-lane runs and the Round 7 GPU-lane runs were not made in one session, so this does not show that the CPU lane is faster than the GPU lane.
+
+The GPU lane has not been re-measured with these changes in a published record. A newer GPU-lane run (expert cache 1024 MB, read options off) exists, but its receipts are not in this repository and how much of its change against Round 7 comes from the engine and how much from machine load has not been worked out yet, so no number from it is quoted here. That attribution is pending.
+
+## Known issues
+
+- **GPU tests pending.** `test_sn_xstream`, `test_sn_cuda` and the new `test_sn_cuda_close` have not been run since these changes, and pinning and whole-prompt prefill have not been measured on the GPU lanes (both stay off there unless set to 1).
+- **Long prompts.** Whole-prompt prefill is measured up to 295 tokens only.
+- **Pinning rarely engages with the defaults on a 16 GB machine.** With the default 4,096 MB expert cache it needs about 11.8 GB Available at load; lower `--cache-mb` or, for unattended runs, `SN_XS_PIN_MARGIN_MB` to get its gain (see [Runtime options](#on-by-default-cpu-lane)).
+- **Untested options.** `SN_XS_BIGREAD`, `SN_XS_READAHEAD` and `SN_XS_OVERLAP` are off by default and have no test of their own.
+- **Test packs.** `test_sn_spec` needs the tiny pack with an MTP head (`sn_mktiny DIR --mtp`); on the plain tiny pack 8 of its 234 checks fail because there is no head to draft with. `sn_preflight` checks the real model's geometry, so it reports `LANGUAGE PATH NOT WHOLE` on any tiny pack. Neither is an issue in the engine. Details: [TESTING.md](TESTING.md#known-issues-and-test-notes).
 
 ## Limits
 
-- Under 0.4 tokens per second on a 4 GB card. This is a correctness and residency demonstration, not a fast chat.
-- The disk is the bottleneck: reading experts from the pack is the slowest step.
+- Under 0.4 tokens per second on this machine, on every lane. This is a correctness and residency demonstration, not a fast chat.
+- The disk is the bottleneck: reading experts from the pack is the slowest step. Pinning removes the non-expert reads; the routed experts are still read from the pack.
 - Images work; video and audio are not built.
 - Intelligence against the raw checkpoint is pending (the raw model is far larger than this machine).

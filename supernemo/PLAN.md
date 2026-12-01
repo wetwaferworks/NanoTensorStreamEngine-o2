@@ -4,6 +4,9 @@ Goal (JD, 6:46 AM ET Nov 27): get Nemotron 3.5 Super VL 120B-A12B running in NTS
 for real from the NTSE chat window. Pure C, zero mutexes, no downloads, local commits only.
 Work lives in the NTSE repository under supernemo/.
 
+This is the plan as written on 2026-11-27, with its status table. Current results, options and measurements are in
+[docs/SUPERNEMO.md](../docs/SUPERNEMO.md); the notes marked "Since then" below point to them.
+
 ## The model, as the checkpoint says it is
 
 | Part | Facts (config.json and the 43,079 tensor headers) |
@@ -26,7 +29,7 @@ Work lives in the NTSE repository under supernemo/.
 | MoE block math (`src/sn_moe.*`) | Done, 15 fixture checks pass (routing rules, unbiased weights, ties, double-precision reference). The router tie and epsilon rules are from the published structure; the upstream reference is not on this machine, so confirm against a reference run |
 | Semantics check against upstream | The published transformers NemotronH source (read-only look at modeling_nemotron_h.py on GitHub, nothing downloaded to the repo) agrees with the driver: pre-norm RMSNorm residual blocks, Mamba-2 with gated group RMSNorm (group = inner / n_groups), no RoPE and causal full attention, latent MoE (sigmoid router, selection on score + e_score_correction_bias, weights from the raw sigmoid, normalised, times routed_scaling_factor; n_group = topk_group = 1 so group routing is a no-op), relu2 non-gated experts, shared expert on the un-latented input |
 | Mamba-2 and attention kernels | Exist in `littlenemo/src` (parameterised math: heads, head_dim, groups, state); the forward driver there is hard-coded to Nano dims |
-| Tokenizer, protocol, GUI | Exist (Little Nemo tokenizer reads tokenizer.json; protocol v3 already has `MOE` lines and `moe=` READY key; GUI shows "SuperNemo engine not available yet") |
+| Tokenizer, protocol, GUI | Exist (Little Nemo tokenizer reads tokenizer.json; protocol v3 already has `MOE` lines and `moe=` READY key; GUI shows "SuperNemo engine not available yet"). Since then (2026-11-30): the chat window talks to `sn-engine`, started from the NanoQuatTwo console's "Chat with SuperNemo..." button or `tools/nq2_chat.py` |
 | SuperNemo forward driver (`src/sn_model.*`) | Done: geometry from config.json, fused PQ matvec straight from the pack, experts per lane; 35 stack checks on a tiny model (lane-count bit-identical, dense reference, exact reset replay). Real-pack speed unmeasured until the quantize publishes |
 | Protocol v3 adapter (`src/sn_engine.c`, `supernemo.ini`) | Done: READY (`moe=512`, `media=image` when the pack has vision tensors), HW, PREFILL, LAYER/MOE/TICK telemetry, THINK/TOK split, STATS, MEM, STOP polling, `--below-normal`; chat template is the checkpoint's own ChatML (system block, `<think>` handling); images via MEDIA (stb_image decode, the processor's dynamic-resolution rule, torch-style antialiased bicubic) |
 | RADIO vision tower + projector (`src/sn_vision.*`, `src/sn_image.*`) | Done: 32 blocks, CPE position resample, pixel shuffle v2, mlp1; matches an independent double-precision reference to 1e-6 relative on a tiny pack (non-square grids included) and is bit-identical on 1 and 5 lanes. Video and audio are not built |
@@ -44,6 +47,8 @@ Work lives in the NTSE repository under supernemo/.
 3. **Vision** (done for images): RADIO blocks (LayerNorm, qkv, GELU MLP), CPE position embedding resample, pixel shuffle, mlp1; image tokens into
    the stream at `<image>` positions.
 4. **Speed**: CUDA expert kernels (PQ4 decode in registers as DTC does for dense), hot-expert residency, MTP speculative decode.
+   Since then: all three are done (2026-11-27 and 2026-11-28), and on 2026-12-01 the CPU lane gained pinned non-expert weights
+   and whole-prompt prefill, both on by default ([docs/SUPERNEMO.md](../docs/SUPERNEMO.md#runtime-options)).
 
 ## Expected speed and memory, honestly
 
@@ -51,6 +56,10 @@ Work lives in the NTSE repository under supernemo/.
 touches 22 experts in each of 40 MoE layers: 880 expert pairs, about 5.5 M weights each, plus the dense mixers. A rough bound is
 1 to 3 s per token on the CPU lane once warm; first-token latency is dominated by reading. This is a "talk to it for real" speed,
 not a fast one.
+
+Since then, measured (real-world, 8 threads): the CPU lane decodes at about 0.18 to 0.24 tok/s unpinned (about 4.2 to 5.6 s per token)
+and about 0.25 to 0.32 tok/s with the non-expert weights pinned (about 3.2 to 4.0 s per token), so the rough bound above was optimistic.
+Details: [docs/SUPERNEMO.md](../docs/SUPERNEMO.md#performance-history).
 
 ## Quality, honestly
 

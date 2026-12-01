@@ -85,6 +85,12 @@ JD's direction. What Cortana implemented, from the history of this repository:
   sign-sum lane on the existing U4 / U6 / U8 packs, the weight-error
   diagnostic, the battery runs and the record
   ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md)).
+- SuperNemo's CPU-lane read options of 2026-12-01: pinned non-expert
+  weights with the memory check, whole-prompt prefill, the unbuffered
+  and sequential-scan read paths, the fp32 router and the byte counters,
+  with their tests and measurements ([SUPERNEMO.md](SUPERNEMO.md#runtime-options));
+  the console's "Chat with SuperNemo..." button and `tools/nq2_chat.py`;
+  and the regression tests for Archie's Round 7 findings.
 
 ### Elfie (E.L.F.I.E., Muse Wonder): the converter and NTSE
 
@@ -133,7 +139,13 @@ went on:
   `supernemo/build.bat` that could mask a failed `test_sn_cache` link,
   full-path NVRTC loads and context release in `sn_cuda.c`, `sn_pack_open`
   manifest validation, and the unused `walk_blocks` helper in
-  `nq2-quantize.c`.
+  `nq2-quantize.c`. Regression tests for her Round 7 findings landed on
+  2026-12-01: the pending-command overflow driven through the real engine
+  loop under AddressSanitizer, `build.bat` stopping on a failed compile,
+  `nq2-quantize.c` building without unused functions, and a GPU-only check
+  that closing the CUDA lane releases its context and NVRTC. Each fails on
+  the code before her fix and passes now (the GPU check has not yet been
+  run on a GPU).
 - **Round 8, "Final Watch"** (2026-11-29), her final review, with four
   findings. The retention grader test failed all 50 turn-end items because
   their gold answer carries the escaped newline the probe teacher-forces
@@ -280,6 +292,35 @@ Structured State Space Duality", arXiv:2405.21060. Authors: Tri Dao, Albert Gu.
 The two-part-code accounting that `nq2-audit` applies: a size claim charges for
 the data bitstream and for the program that decodes it. It is the project's rule
 for every size claim.
+
+### Benchmarks and methods the documentation cites
+
+- **WikiText-2** (held-out perplexity): "Pointer Sentinel Mixture Models",
+  arXiv:1609.07843. Authors: Stephen Merity, Caiming Xiong, James Bradbury,
+  Richard Socher.
+- **GSM8K** (grade-school math): "Training Verifiers to Solve Math Word
+  Problems", arXiv:2110.14168. Authors: Karl Cobbe, Vineet Kosaraju, Mohammad
+  Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry
+  Tworek, Jacob Hilton, Reiichiro Nakano, Christopher Hesse, John Schulman.
+- **MMLU** (planned slices): "Measuring Massive Multitask Language
+  Understanding", arXiv:2009.03300. Authors: Dan Hendrycks, Collin Burns,
+  Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, Jacob Steinhardt.
+- **ARC** (planned slices): "Think you have Solved Question Answering? Try
+  ARC, the AI2 Reasoning Challenge", arXiv:1803.05457. Authors: Peter Clark,
+  Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa
+  Schoenick, Oyvind Tafjord.
+- **GPTQ** (the style of the roadmap's output-fitted codebooks): "GPTQ:
+  Accurate Post-Training Quantization for Generative Pre-trained
+  Transformers", arXiv:2210.17323. Authors: Elias Frantar, Saleh Ashkboos,
+  Torsten Hoefler, Dan Alistarh.
+- **AQLM** (likewise): "Extreme Compression of Large Language Models via
+  Additive Quantization", arXiv:2401.06118. Authors: Vage Egiazarian, Andrei
+  Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, Dan Alistarh.
+- **Shifter Quantization** (research to review, in the roadmap): "Shifter
+  Quantization: Compact Representations for Native Integer Computation",
+  arXiv:2611.33080. Author: Yufeng Huang.
+- **llama.cpp** (the comparison in [COMPARISON.md](COMPARISON.md)): Georgi
+  Gerganov and the project's contributors.
 
 ### Techniques with ancestors in the literature
 

@@ -62,8 +62,9 @@ python tools/nq2_chat.py --pack <pack-dir> [--checkpoint <checkpoint-dir>] [--th
 python tools/nq2_chat.py --pack <pack-dir> --print        # only show the engine command it would use
 ```
 
-- **CPU by default**, 8 threads at below-normal priority. The tokens are the same at any thread count (checked 4 and 8 threads on the real pack). `--gpu-mb 3000` (the dialog's GPU checkbox) uses the card's dense lane; it is faster, but its answers can differ from the CPU's (its hash differs, see [SUPERNEMO.md](SUPERNEMO.md#two-lanes-two-hashes)). Leave it off while the card is busy.
-- The engine and the checkpoint are found by `NTSE_SN_ENGINE` and `NTSE_SUPERNEMO_CHECKPOINT` when set, else next to the pack and in `supernemo/`.
+- **CPU by default**, 8 threads at below-normal priority. The tokens are the same at any thread count (checked 4 and 8 threads on the real pack). On the CPU lane the engine pins the non-expert weights in RAM when there is room and prefills the whole prompt at once; both are on by default and give the same tokens ([SUPERNEMO.md](SUPERNEMO.md#runtime-options)). The chat starts the engine with its default 4,096 MB expert cache, so on a 16 GB machine pinning usually falls back, which costs speed but not accuracy.
+- `--gpu-mb 3000` (the dialog's GPU checkbox) uses the card's dense lane. Its answers can differ from the CPU's (its hash differs, see [SUPERNEMO.md](SUPERNEMO.md#two-lanes-two-hashes)), and it is not clearly faster: its Round 7 median was 0.18 to 0.19 tok/s, about what the unpinned CPU lane measures, though the two were not measured in one session ([performance history](SUPERNEMO.md#performance-history)). Leave it off while the card is busy.
+- The engine is `NTSE_SN_ENGINE` when set, else `supernemo/sn-engine` in the repository. The checkpoint is `--checkpoint` (or the dialog's choice), else `NTSE_SUPERNEMO_CHECKPOINT`, else a folder named like the Super VL checkpoint next to the pack.
 - Speed is what SuperNemo gives on a 4 GB card: seconds per token, not tokens per second. Expect the first reply to start after about a minute. A real exchange, timings in [SUPERNEMO.md](SUPERNEMO.md#chat-in-the-gui).
 - By hand: `python littlenemo/gui/nemo_chat.py --model supernemo --supernemo-engine "<sn-engine command>"`, or `[supernemo] engine = ...` in the INI.
 
@@ -81,7 +82,7 @@ python tools/nq2_chat.py --pack <pack-dir> --print        # only show the engine
 | `--supernemo-host H` and `--supernemo-port P` | a remote SuperNemo engine |
 | `--theme ID` | theme for this session only (not saved): `pixel`, `lattice`, `stream`, `handshake`, `owl` |
 | `--show-console` | start the engine and helpers in a visible console window for this session (default hidden; see **Show console windows**) |
-| `--demo NAME` | scripted walk-through: `tour` (with screenshots), `smoke` (the same checks, no shots), `unavailable` (SuperNemo with no engine configured), `composer` (the input bar and dialogs, with screenshots) |
+| `--demo NAME` | scripted walk-through: `tour` (with screenshots), `smoke` (the same checks, no shots), `unavailable` (SuperNemo with no engine configured), `composer` (the input bar and dialogs, with screenshots), `resize` and `sizes` (layout at several window sizes), `live` (one real turn through the window, see above) |
 | `--shots DIR` | where `--demo tour` writes screenshots |
 
 Engine options (`--mode`, `--threads`, `--simd`, `--max-new`, `--max-pos`) are not GUI flags: set them in `[engine]` in the INI, or put them in your own `--engine` command line.

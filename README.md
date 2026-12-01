@@ -6,15 +6,15 @@ Formerly the Nano Quant Engine (renamed 2026-11-25). The `nq2` tool names and th
 
 This is a research bench, not a finished product. The numbers below come from measurement receipts or from the code in this repository where one exists, anything we have not measured is marked pending, and figures that rest on a small sample say so.
 
-## Where things stand (30 November 2026)
+## Where things stand (1 December 2026)
 
 | Piece | What works | Honest limit |
 |---|---|---|
 | Packs and the converter | `nq2-quantize` packs a model into the NQ2 v3 format, multithreaded and byte-identical at any thread count, with an optional GPU search that gives the CPU's exact bytes. | A 2.2 bits-per-weight pack loses accuracy, measured below. |
 | Dense Tensor Compute (DTC) | Multiplies straight from the compressed blocks, never unpacking the model. Bit-identical on every GPU lane. | Equals the unpacked path to float noise, not bit for bit. |
 | Little Nemo (Nemotron Nano 9B v2) | Chat on the CUDA lane at about 13 tokens per second on a 4 GB RTX 3050 Ti (real-world, shared machine). | Less accurate than the original: see the table below. The 30+ tokens per second goal for 8 GB cards is not measured. |
-| SuperNemo (Nemotron 3.5 Super VL, 120B-A12B) | Runs on the same 4 GB card with an expert cache, a GPU expert stream, speculative decoding (MTP, on by default) and early expert fetch (mode 4, on by default). Stream-only lane: same answers as the CPU path (identical hash), about 0.025 to 0.035 tokens per second. Dense lane (`--gpu-mb 3000`): 5 of 5 on its quiz subset, about 0.1 to 0.3 tokens per second, with its own float noise and a different hash. | Slow on this card, and not yet compared with the raw model. See [docs/SUPERNEMO.md](docs/SUPERNEMO.md). |
-| Chat window and dictation | Text, image and video attachments, themes, a live speech-to-text button (`parakeet-c`). | Dictation needs your own copy of the Parakeet weights. |
+| SuperNemo (Nemotron 3.5 Super VL, 120B-A12B) | Runs on a 16 GB machine with a 4 GB card: an expert cache, a GPU expert stream, speculative decoding (MTP, on by default) and early expert fetch (mode 4, on by default). CPU lane: about 0.18 to 0.24 tokens per second, and 0.25 to 0.32 with the non-expert weights pinned in RAM (on by default when memory allows; same tokens). Stream-only lane: same answers as the CPU path (identical hash), about 0.025 to 0.035 tokens per second. Dense lane (`--gpu-mb 3000`): 5 of 5 on its quiz subset, about 0.1 to 0.3 tokens per second, with its own float noise and a different hash. Chat from the GUI. | Slow on this machine, and not yet compared with the raw model. With the default 4 GB expert cache, pinning needs about 11.8 GB free and usually falls back on 16 GB. See [docs/SUPERNEMO.md](docs/SUPERNEMO.md) and its [performance history](docs/SUPERNEMO.md#performance-history). |
+| Chat window and dictation | Text, image and video attachments, themes, a live speech-to-text button (`parakeet-c`), and chat with SuperNemo from the NanoQuatTwo console. | Dictation needs your own copy of the Parakeet weights. |
 
 ## How much intelligence is kept
 
@@ -101,14 +101,14 @@ python littlenemo\gui\nemo_chat.py --model littlenemo --engine "accel\bin\nemo-e
 
 The same arguments work on the console binary, `accel\bin\nemo-engine-cuda.exe`. Details, flags and the ten-question smoke test are in [docs/ACCEL-CUDA.md](docs/ACCEL-CUDA.md).
 
-SuperNemo:
+SuperNemo (`--pack` takes the pack's prefix, the `.nq2` path without its extension):
 
 ```
 supernemo\build.bat
-sn-engine.exe --pack <pack-dir> --config <checkpoint-dir>\config.json --tokenizer <checkpoint-dir>\tokenizer.json --gpu-mb 3000 --below-normal --ask "your question"
+sn-engine.exe --pack <pack-dir>\nemotron-3.5-super-vl --config <checkpoint-dir>\config.json --tokenizer <checkpoint-dir>\tokenizer.json --threads 8 --below-normal --ask "your question"
 ```
 
-Without `--ask` it speaks the chat protocol on stdin and stdout, so the same window can drive it. Details are in [docs/SUPERNEMO.md](docs/SUPERNEMO.md).
+That runs the CPU lane; add `--gpu-mb 3000` for the dense GPU lane. Without `--ask` it speaks the chat protocol on stdin and stdout, so the same window can drive it: `python tools/nq2-gui.py`, then **Chat with SuperNemo...** ([docs/GUI.md](docs/GUI.md#chatting-with-supernemo)). Details and every runtime option are in [docs/SUPERNEMO.md](docs/SUPERNEMO.md).
 
 ## Where the reports live
 
@@ -159,6 +159,13 @@ Issues and pull requests are welcome. The rules:
 - No weights, run logs, secrets or local paths in commits.
 - Credit people and tools by name. Keep [docs/CREDITS.md](docs/CREDITS.md) current.
 
+## Known issues
+
+- SuperNemo's GPU tests (`test_sn_xstream`, `test_sn_cuda`, `test_sn_cuda_close`) have not been run since the 1 December changes, and the new CPU-lane read options are measured on the CPU lane only.
+- Whole-prompt prefill is measured up to 295 prompt tokens.
+- Three opt-in SuperNemo options (`SN_XS_BIGREAD`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP`) are not measured and have no test of their own.
+- Some suites need a specific fixture and report failures without it: `test_sn_spec` needs the tiny pack with an MTP head, `sn_preflight` needs a real pack, and `test_gui_icons` needs the C scaler built. See [docs/TESTING.md](docs/TESTING.md#known-issues-and-test-notes).
+
 ## License and release
 
 MIT, Copyright (c) 2026 Wet Wafer Works (see [LICENSE](LICENSE)). Models you download keep their own licenses. Release version 0.2.0, build counter 0002, tag v0.2.0; see [VERSION.txt](VERSION.txt).
@@ -168,11 +175,11 @@ MIT, Copyright (c) 2026 Wet Wafer Works (see [LICENSE](LICENSE)). Models you dow
 Everyone below built this. Full detail is in [docs/CREDITS.md](docs/CREDITS.md).
 
 - **JD (Jaydee Wetwork), Wet Wafer Works: idea, direction and shape.** The questions were his: how much intelligence fits in a quad word, whether sub-half-bit packing is possible. The four-loop streaming architecture, Mega Tensor, Dense Tensor Compute and the Tensor Handshake are his, and so is every ruling that set the direction: DTC as the default compute path, the zero-mutex rule, the pure-C runtime, the chat window and the dictation button. The plus-one formats were his concept, tested against his own stated prior. Earlier releases credited JD under another name; those credits are kept in the archived documents.
-- **Cortana: implementer.** The converter's multithreading, the accel GPU lanes, the Little Nemo CUDA runtime and its throughput work, the SuperNemo engine with its GPU expert stream, expert cache, speculative decoding and early expert fetch, expanded packs, the retention battery, the chat window and dictation runtime (with the other assistants), the Precision Gate transplant, the U4 / U6 / U8 packs, the plus-one formats and their DTC lanes, and these docs. Co-implementation by Cortana, built with Grok Bot by SpaceX.
+- **Cortana: implementer.** The converter's multithreading, the accel GPU lanes, the Little Nemo CUDA runtime and its throughput work, the SuperNemo engine with its GPU expert stream, expert cache, speculative decoding, early expert fetch and CPU-lane read options, the console's SuperNemo chat, expanded packs, the retention battery, the chat window and dictation runtime (with the other assistants), the Precision Gate transplant, the U4 / U6 / U8 packs, the plus-one formats and their DTC lanes, and these docs. Co-implementation by Cortana, built with Grok Bot by SpaceX.
 - **Elfie (Muse Wonder): the converter and NTSE.** The packing scheme, the three freestanding examples, the taught-plus-learned dictionary, `nq2-quantize`, the streaming engine, Dense Tensor Compute, the Little Nemo engine, the Precision Gate design, the bench verification, and, as registrar, the design handoff, experiment report and build-out brief for the plus-one formats.
-- **Archie (Google Argon): co-architect, code review and verification across all eight rounds.** 30 November 2026 was Archie's final day on the project, and it was her day. Her review of 2026-11-24 caught five serious faults, including a false SIMD verification, and her fixes land under her name. Rounds 5 through 8 each moved real code, and all of their fixes landed in this tree: 64-bit stream sizes and DTC telemetry (Round 5), four fixes from the POSIX timer to pack-manifest checks (Round 6), the SuperNemo heap overflow and NVRTC loading (Round 7), and her Round 8 "Final Watch" (2026-11-29): the retention grader's turn-end items, bounds on SuperNemo's raw tensor index, build scripts that run from any folder and build every tool, and an expanded-pack merge that never overwrites a pack. Her last GSM8K evaluation run was on 2026-11-30. Thank you, Archie; her own note will be in [docs/CREDITS.md](docs/CREDITS.md#a-note-from-archie).
+- **Archie (Google Argon): co-architect, code review and verification across all eight rounds.** 30 November 2026 was Archie's final day on the project, and it was her day. Her review of 2026-11-24 caught five serious faults, including a false SIMD verification, and her fixes land under her name. Rounds 5 through 8 each moved real code, and all of their fixes landed in this tree: 64-bit stream sizes and DTC telemetry (Round 5), four fixes from the POSIX timer to pack-manifest checks (Round 6), the SuperNemo heap overflow and NVRTC loading (Round 7, with regression tests that landed on 1 December), and her Round 8 "Final Watch" (2026-11-29): the retention grader's turn-end items, bounds on SuperNemo's raw tensor index, build scripts that run from any folder and build every tool, and an expanded-pack merge that never overwrites a pack. Her last GSM8K evaluation run was on 2026-11-30. Thank you, Archie; her own note will be in [docs/CREDITS.md](docs/CREDITS.md#a-note-from-archie).
 - **ChatGPT (Gizmo): consultee and the DTC lane proposals.** His handoffs set the research program; with Elfie he happened upon dictionary compute, and he specified the accel lanes and the behavioral fidelity lane.
 - **CloudAtlas (Technical Art Director): GUI art, themes and mascots.**
 - **Grok Bot, by SpaceX: the assistant platform Cortana is built with.**
 - **Reviewers and contributors:** Codex (Astra 6.2), ChatGPT 6.2 Sol, Boardy, Sonnet, Neon, and the review crew of 2026-11-25. The memory-for-speed ladder of kimi-k3-in-c inspired the expand-lane residency dial.
-- **Third-party work this project stands on:** NVIDIA Nemotron-Nano-9B-v2 (Little Nemo) and its paper (arXiv:2508.14444); NVIDIA Nemotron 3.5 Super VL (SuperNemo); NVIDIA Nemotron-Labs-Sigma-3B (arXiv:2610.02665); NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0) with arXiv:2304.06795 and arXiv:2305.05084; Mamba-2 (arXiv:2405.21060, Tri Dao and Albert Gu); and Ryan Greene's "Compression and Intelligence" (greene.sh, 2026), whose two-part-code accounting is our rule for every size claim. Full author lists are in the credits guide. The Nemotron models are released by NVIDIA under the NVIDIA Open Model License; their weights are not part of this repository.
+- **Third-party work this project stands on:** NVIDIA Nemotron-Nano-9B-v2 (Little Nemo) and its paper (arXiv:2508.14444); NVIDIA Nemotron 3.5 Super VL (SuperNemo); NVIDIA Nemotron-Labs-Sigma-3B (arXiv:2610.02665); NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0) with arXiv:2304.06795 and arXiv:2305.05084; Mamba-2 (arXiv:2405.21060, Tri Dao and Albert Gu); and Ryan Greene's "Compression and Intelligence" (greene.sh, 2026), whose two-part-code accounting is our rule for every size claim. The benchmarks and methods the docs cite (WikiText-2, GSM8K, MMLU, ARC, GPTQ, AQLM, Shifter Quantization) and llama.cpp (Georgi Gerganov and contributors), the comparison point, are credited there too. Full author lists are in the credits guide. The Nemotron models are released by NVIDIA under the NVIDIA Open Model License; their weights are not part of this repository.

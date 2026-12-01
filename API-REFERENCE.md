@@ -1,13 +1,11 @@
 # API Reference: NTSE-o2 command-line and format surface
 
 The documented surface of the Nano Tensor Stream Engine
-(NTSE-o2) as it stands in the sources on 2026-11-25. Every
-flag below was verified against the tool sources (tools/*.c)
-on that date; the Precision Gate section is verified against
-the gate implementation, which at the time of writing exists
-in a scratch build of the Triforce engine and has not yet
-been transplanted into the live tree. That section is marked
-where it applies.
+(NTSE-o2). The tool flags were verified against the tool
+sources (tools/*.c) on 2026-11-25; the Precision Gate flags
+against tools/nq2-infer-triforce.c, where the gate has lived
+since 2026-11-27; and the SuperNemo section against
+supernemo/src and tools/nq2_chat.py on 2026-12-01.
 
 Conventions: CLI flags override environment variables, which
 override device-derived defaults. The pipeline tools print
@@ -187,12 +185,13 @@ with identity verified where the format carries one.
   any of these changes the output bits and moves the
   campaign's FNV anchors.
 
-## The Precision Gate (scratch implementation, not yet in the live tree)
+## The Precision Gate (nq2-infer-triforce)
 
-Implemented in a scratch build of nq2-infer-triforce
-(scratch/pgate/impl/) on 2026-11-25; the surface below is
-verified against that source. It transplants into the live
-tree as its own gated step.
+Implemented in a scratch build of nq2-infer-triforce on
+2026-11-25 and moved into tools/nq2-infer-triforce.c on
+2026-11-27; the surface below is in that source. On Windows
+the fused worker accepts the flags but always expands
+(docs/PRECISION-GATE.md).
 
 Postures (DTC is the engine's default compute path by JD's
 2026-11-25 ruling; the posture decides when expansion is
@@ -284,6 +283,96 @@ GUI reads littlenemo.ini for the engine, checkpoint, and
 tokenizer paths plus the compute mode; arguments override
 the file. The engine prints READY only for a checkpoint
 that passes whole-geometry validation.
+
+## SuperNemo engine (supernemo/)
+
+sn-engine runs Nemotron 3.5 Super VL 120B-A12B from an NQ2
+pack and speaks chat protocol v3 (littlenemo/PROTOCOL.md);
+with --ask it answers one question, prints the measured
+speed and exits.
+
+    --pack PREFIX        the pack's .nq2 path without the
+                         extension (required)
+    --config FILE        the checkpoint's config.json (required)
+    --tokenizer FILE     the checkpoint's tokenizer.json
+                         (required)
+    --shapes TSV         tensor shapes (default PREFIX.shapes.tsv)
+    --threads N          lanes (default: all logical CPUs)
+    --max-pos N          context length (default 4096)
+    --max-new N          new tokens per turn (default 256)
+    --think              thinking on by default
+    --below-normal       below-normal priority (Windows)
+    --ask TEXT           one question, then exit
+    --max-patches N      image size cap (default 1024 patches)
+    --no-vision          skip the vision tower
+    --gpu-mb N           dense tensors resident on the card
+                         (default 0: CPU lane)
+    --gpu-experts, --no-gpu-experts
+                         GPU expert stream on or off (default
+                         on when --gpu-mb is above 0)
+    --no-dtc, --dtc-force
+                         Dense Tensor Compute off or forced
+                         (default auto)
+    --cache-mb N         RAM expert cache (default 4096)
+    --gpu-cache-mb N     VRAM expert tier (default 0)
+    --spec, --no-spec    MTP speculative decoding (default on)
+    --draft-len K        draft length 1 to 7 (default 3)
+    --no-prefetch, --no-pinned-cache, --no-slot-cap
+                         turn off the three GPU-stream
+                         speed-ups (and --prefetch,
+                         --pinned-cache, --slot-cap turn them
+                         back on)
+    --ini FILE           read [supernemo-tuning]; flags win
+    --chat, --serve-stdio
+                         accepted for GUI parity
+
+Environment options (read at load; CPU lane means no
+--gpu-mb and no --gpu-experts):
+
+    SN_XS_PIN=0|1|2      pin the non-expert matrices in RAM;
+                         default 1 on the CPU lane, off when
+                         the CUDA lane is planned; 2 adds the
+                         embedding table
+    SN_XS_PIN_MARGIN_MB=N
+                         the free-memory margin of the pinning
+                         check (default 4800)
+    SN_XS_PIN_AVAIL_MB=N replaces measured Available (tests)
+    SN_XS_PFX_WHOLE=0|1  whole-prompt prefill; default 1 on
+                         the CPU lane, off when the CUDA lane
+                         is planned
+    SN_XS_PFX_MAX=N      tokens per whole-prompt pass (default
+                         2048, 1 to 65536)
+    SN_XS_SEQSCAN=1, SN_XS_BIGREAD=1, SN_XS_DIRECT=1,
+    SN_XS_DIRECT_QD=N (default 8, 1 to 16), SN_XS_DIRECT_PF=1,
+    SN_XS_ROUTER32=1, SN_XS_READAHEAD=1, SN_XS_OVERLAP=1
+                         opt-in read paths, default off
+    SN_XS_IOSTATS=1      an IO byte-counter line after each turn
+    SN_XS_PFMODE=1..4    early expert fetch mode (default 4)
+    SN_XS_PREFETCH=0, SN_XS_PINNED=0, SN_XS_SLOTCAP=0,
+    SN_XS_MAX_SLOTS=N, SN_XS_POLICY=hot
+                         GPU-stream test knobs
+    SN_PROF=1            per-turn profile lines on stderr
+    SN_NVRTC=PATH        the NVRTC library to load
+    NEMO_CALIB_FILE=PATH the hardware calibration file
+
+Defaults, fallbacks and measurements:
+docs/SUPERNEMO.md, section "Runtime options".
+
+tools/nq2_chat.py builds the sn-engine command line from a
+pack and starts the chat window on it:
+
+    --pack PATH          the pack: prefix, .nq2 / .nq2book
+                         file, or folder (required)
+    --checkpoint DIR     folder with config.json and
+                         tokenizer.json (default:
+                         NTSE_SUPERNEMO_CHECKPOINT, else a
+                         *super*vl* folder next to the pack)
+    --threads N          default 8 (fewer on a smaller machine)
+    --gpu-mb N           default 0 (CPU lane)
+    --max-new N          default 256
+    --engine PATH        sn-engine (default NTSE_SN_ENGINE,
+                         else supernemo/sn-engine in the repo)
+    --print              show the engine command only
 
 ## Release identity (kept separate, always labeled)
 
