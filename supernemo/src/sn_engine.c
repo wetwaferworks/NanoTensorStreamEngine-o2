@@ -565,11 +565,13 @@ int main(int argc, char **argv)
            g->n_layers, cores, sn_model_threads(e.m), sn_model_accel(e.m), think, g->moe_experts, e.vis ? " media=image" : "");
     printf("HW cores=%d threads=%d accel=%s\n", cores, sn_model_threads(e.m), sn_model_accel(e.m));
     fflush(stdout);
-    if (ask) { run_turn(&e, ask); return 0; }
-    sn_cmd_loop(stdin, &e.pending_cmd, engine_cmd, &e);
+    if (ask) run_turn(&e, ask);
+    else sn_cmd_loop(stdin, &e.pending_cmd, engine_cmd, &e);
     media_clear(&e);
     sn_vision_close(e.vis);
     sn_model_close(e.m);
+    free(e.logits);
+    nemo_tokenizer_free(e.tk);
     return 0;
 }
 #endif /* SN_ENGINE_NO_MAIN */
