@@ -61,6 +61,11 @@ recomputes it.
 | `pk_test.c` | Unit and damaged-pack tests. |
 | `pk_mk.c` | Small synthetic pack for smoke tests. |
 | `u_pack.h` | The U-series pack header: the U4 / U6 / U8 recipe (`s = absmax / qmax`, f16 scale per 128 weights, offset-binary codes), byte packing, and the `.nq2` flags-8 reader. Header only. |
+| `u_conv.h` | The Ozaki II conversion candidates for U4 / U6 / U8 ([docs/OZAKI-II-CONVERSION.md](../../docs/OZAKI-II-CONVERSION.md)): an exhaustive f16 scale search per group (`search`, or `noclip` that never clips the largest weight), scales fitted to the group's occupied bf16 lattice (`lattice`), and the opt-in extra level -(qmax + 1) (`neg`, refused at U8). Same pack format; all options off is `up_quant_row` byte for byte. Also the occupied-lattice measurement. Header only. |
+| `nq2_uconv.c` | Writes Little Nemo U4 / U6 / U8 packs with a recipe (`--recipe`) or a best-in-pool choice per tensor (`--pool`, `--min-gain`); `--recipe absmax` (the default) is byte-identical to the U packs on record. Reports per tensor (`--tsv`), the occupied lattice (`--lattice-tsv`) and a mixed-width costing (`--price-mixed`); `--verify-against` compares with existing packs; `--stats-only` writes nothing. |
+| `u_conv_test.c` | Unit tests for `u_conv.h` and `u_crt.h`: bytes equal to `up_quant_row` with options off, no member worse than the baseline in any group, lattice groups exact, `neg` refused at U8, identical hashes at 1 to 12 threads, CRT against 128-bit sums. |
+| `u_crt.h` / `u_crt_audit.c` | An exact reference for a packed dot product by residues and the CRT, with the paper's window condition. Audit only, never in the inference path: it measures the fp32 lanes and the fp64 reference against the true value and checks the stated error bound row by row. |
+| `u_kmax.c` | Accumulator certificates for the DTC lanes (largest term, terms per accumulator, exact range, K_max, what happens past it) and checks of the hardware behaviours the integer lanes rely on, on the machine it runs on. |
 | `build-plusone.bat` / `build-plusone.sh` | Build everything, `u_dtc_sgn`, `mk_u` and the `pk_test` U cross-check included, into `build/plusone/`. The root build calls them. |
 
 Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX.

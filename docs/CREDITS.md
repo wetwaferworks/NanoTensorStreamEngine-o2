@@ -322,6 +322,19 @@ for every size claim.
 - **llama.cpp** (the comparison in [COMPARISON.md](COMPARISON.md)): Georgi
   Gerganov and the project's contributors.
 
+### Mazumder, Calotoiu and Hoefler, "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have" (ETH Zurich, 2026)
+
+arXiv:2609.37693. Authors: Pratyai Mazumder, Alexandru Calotoiu, Torsten
+Hoefler. Their Ozaki II work poses scheme choice as an exact search over a
+stated candidate pool with certified bounds. The December 2026 conversion
+work borrows that method and nothing else
+([OZAKI-II-CONVERSION.md](OZAKI-II-CONVERSION.md)): the best-in-pool scale
+search for U4 / U6 / U8, the occupied-lattice measurement, the
+accumulator certificates in the style of their K_max, the hardware-assumption
+ledger modelled on their Section VIII-D, and the residue and CRT audit
+reference with their window condition. None of their GPU speedups are
+claimed for NTSE, and their FP4 (E2M1) results say nothing about U4.
+
 ### Techniques with ancestors in the literature
 
 Codebook (vector) quantization, k-means, product quantization, residual

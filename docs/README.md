@@ -7,6 +7,7 @@ Start with the [project README](../README.md): the credits, an honest status tab
 | Guide | Covers |
 |---|---|
 | [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md) | the uniform U4 / U6 / U8 packs: the format, where they came from, every test result with its reference named, the CUDA speed work, and what is next |
+| [OZAKI-II-CONVERSION.md](OZAKI-II-CONVERSION.md) | the Ozaki II conversion options for U4 / U6 / U8 (scale search, lattice fit, best in pool), the accumulator certificates, the exact CRT audit and the hardware ledger; credit Mazumder, Calotoiu and Hoefler |
 | [PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md) | the plus-one formats S5 / S7 / S9c: construction, the three ratio shapes, byte layout and container, the decomposed and sign-sum DTC lanes, Gates 1 to 5 with the verdict, and the sign-sum lane on U4 / U6 / U8 |
 | [INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md) | how much intelligence the compressed models keep, with speed beside accuracy for every configuration, and every table behind it |
 | [COMPARISON.md](COMPARISON.md) | how NTSE is similar to llama.cpp, and what is different |

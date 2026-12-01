@@ -2,6 +2,25 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-01: Ozaki II conversion options for U4 / U6 / U8 (unreleased)
+
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. Method credit: Mazumder, Calotoiu and Hoefler (ETH Zurich, arXiv:2609.37693). Details and every figure below: [docs/OZAKI-II-CONVERSION.md](docs/OZAKI-II-CONVERSION.md).
+
+**Added (all opt-in; nothing changes by default)**
+- `tools/plusone/nq2_uconv.c`, a U4 / U6 / U8 converter for Little Nemo with a pool of scale choices per 128-weight group: `search`, `noclip`, `lattice` and their combinations, plus `neg` (code 0, a contract change, refused at U8). `--pool` picks the best member per tensor with a minimum gain (`--min-gain`, 1% by default). The pack format is unchanged, so every reader and kernel reads the new packs as they are.
+- With every option off it is the old writer byte for byte: all 120 Little Nemo tensors at U4, U6 and U8 match the packs on record, and the fixture packs hash the same on Linux and Windows.
+- Weight error on Little Nemo, estimated on a sample of every fourth tensor: `search+lattice` lowers squared weight error by about 21% at U4, 15% at U6 and 54% at U8; adding `neg` at U4 takes it to about 28%. The first two layers in full show 19%, 6% and 8%, so the U8 figure in particular waits on the whole-model measurement. These are weight-space figures only. The battery decides any default.
+- Occupied-lattice measurement (`--lattice-tsv`): about two thirds of Little Nemo's weights have their low 3 bf16 mantissa bits zero.
+- Mixed-width costing (`--price-mixed`): a price ladder only, since a mixed pack is a format change.
+- `tools/plusone/u_kmax.c`: accumulator certificates per DTC lane, and checks of the AVX2 and fp32 behaviours they rely on. All checks passed on the i5-12450H and on the Linux build box.
+- `tools/plusone/u_crt.h` and `u_crt_audit.c`: an exact dot-product reference by residues and the CRT, for audits only. On 960 rows of each real pack, every fp32 result is inside its stated bound and the int8 orders agree exactly. A plain fp64 sum was often not correctly rounded.
+- `tools/plusone/u_conv_test.c`: 65,739 checks, 0 failed, on both platforms, including identical results at 1, 2, 4, 8 and 12 threads.
+- All timings are real-world, on an Intel Core i5-12450H (TheWorkstation), 6 threads, below-normal priority.
+
+**Documentation**
+- [docs/OZAKI-II-CONVERSION.md](docs/OZAKI-II-CONVERSION.md): the pool, the lattice measurement, the certificates, the hardware ledger (what we checked and what we took on faith) and what does not carry over from the paper.
+- [docs/CREDITS.md](docs/CREDITS.md): the paper and its authors. [tools/plusone/README.md](tools/plusone/README.md): the new tools.
+
 ## 2026-12-01: SuperNemo CPU-lane read options, chat from the console, documentation pass (unreleased)
 
 Not yet released. Release version 0.2.0, build counter 0002 (Build 0002) and tag v0.2.0 are unchanged by this entry; under [VERSION.txt](VERSION.txt) the counter moves when a build ships.
