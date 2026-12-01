@@ -2,7 +2,9 @@
  *
  *   test_sn_r32 PREFIX SHAPES CONFIG
  *
- * SN_XS_PIN (1: non-expert matrices in RAM, 2: plus the embedding table), SN_XS_ROUTER32 (fp32 router gate) and
+ * SN_XS_PIN (1: non-expert matrices in RAM, 2: plus the embedding table; r33: on by default, 0 = off, falls back to
+ * unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB (default 4800), off by default when the CUDA lane is
+ * planned; the GPU case is only a flag here, no GPU code runs), SN_XS_ROUTER32 (fp32 router gate) and
  * SN_XS_PFX_WHOLE (whole-prompt expert-major prefill) are each run alone, together, with SN_XS_DIRECT and with the
  * hot-expert cache, at 1, 4 and 8 lanes, against flags-off. The stream: a 300-token prompt (more than one 128-token
  * prefill chunk), 24 decode steps, 6 fused verify steps with rollback; every logit is hashed. The engine byte counters
@@ -127,7 +129,7 @@ int main(int argc, char **argv)
     uint64_t ref = 0; iost io_off[3], io[3];
     iost io_pin = { 0 }, io_whole = { 0 }, io_dir = { 0 }, io_dpf = { 0 };
     for (int c = 0; c < NC; c++) {
-        env_set("SN_XS_PIN", C[c].pin); env_set("SN_XS_ROUTER32", C[c].r32); env_set("SN_XS_PFX_WHOLE", C[c].whole); env_set("SN_XS_DIRECT", C[c].direct); env_set("SN_XS_DIRECT_PF", C[c].dpf);
+        env_set("SN_XS_PIN", C[c].pin ? C[c].pin : "0"); env_set("SN_XS_PIN_AVAIL_MB", C[c].pin ? "1000000" : NULL); env_set("SN_XS_ROUTER32", C[c].r32); env_set("SN_XS_PFX_WHOLE", C[c].whole); env_set("SN_XS_DIRECT", C[c].direct); env_set("SN_XS_DIRECT_PF", C[c].dpf);
         uint64_t h[3];
         for (int k = 0; k < 3; k++) {
             memset(&io[k], 0, sizeof io[k]);
@@ -146,7 +148,7 @@ int main(int argc, char **argv)
         if (c == 11) io_dpf = io[1];
         CHECK(io[1].disk_all > 0 || C[c].pin, "%s: the byte counter saw no disk reads", C[c].name);
     }
-    env_set("SN_XS_PIN", NULL); env_set("SN_XS_ROUTER32", NULL); env_set("SN_XS_PFX_WHOLE", NULL); env_set("SN_XS_DIRECT", NULL); env_set("SN_XS_DIRECT_PF", NULL);
+    env_set("SN_XS_PIN", NULL); env_set("SN_XS_PIN_AVAIL_MB", NULL); env_set("SN_XS_ROUTER32", NULL); env_set("SN_XS_PFX_WHOLE", NULL); env_set("SN_XS_DIRECT", NULL); env_set("SN_XS_DIRECT_PF", NULL);
     CHECK(io_dpf.ops_pf < io_dir.ops_pf, "DIRECT_PF: fewer prefill read calls than DIRECT (%llu vs %llu)", io_dpf.ops_pf, io_dir.ops_pf);
     printf("  prefill read calls, 4 lanes: DIRECT %llu, DIRECT+DIRECT_PF %llu; prefill disk bytes %.2f vs %.2f MB\n", io_dir.ops_pf, io_dpf.ops_pf, io_dir.disk_pf / 1048576.0, io_dpf.disk_pf / 1048576.0);
     CHECK(io_off[1].pin_all == 0 && io_off[1].pinned == 0, "flags off: nothing pinned");
@@ -158,6 +160,58 @@ int main(int argc, char **argv)
            (io_pin.disk_all - io_pin.disk_pf) / 1048576.0, 100.0 * (io_pin.disk_all - io_pin.disk_pf) / (double)(io_off[1].disk_all - io_off[1].disk_pf));
     printf("  prefill disk bytes (300 tokens), 4 lanes: 128-token chunks %.2f MB, whole prompt %.2f MB (%.1f%%)\n", io_off[1].disk_pf / 1048576.0,
            io_whole.disk_pf / 1048576.0, 100.0 * io_whole.disk_pf / (double)io_off[1].disk_pf);
+    /* PIN on by default for lane=cpu, SN_XS_PIN=0 off, off by default with the CUDA lane,
+     * fallback to unpinned when Available at load < pin + cache + SN_XS_PIN_MARGIN_MB (default 4800).
+     * avail: a number = that many MB; "+N" / "-N" = the PIN=1 size (rounded up to whole MB) plus / minus N MB. */
+    {
+        const struct { const char *name, *pin, *avail, *margin; int want_pin; } D[] = {
+            { "default, Available ample",              NULL, "1000000", NULL,   1 },
+            { "default, Available 1 MB",               NULL, "1",       NULL,   0 },
+            { "default, real Available",               NULL, NULL,      NULL,   -1 },
+            { "PIN=1, Available 1 MB",                 "1",  "1",       NULL,   0 },
+            { "PIN=0, Available ample",                "0",  "1000000", NULL,   0 },
+            { "PIN=2, Available ample",                "2",  "1000000", NULL,   1 },
+            { "default, margin 0, avail = pin",        NULL, "+0",      "0",    1 },
+            { "default, margin 0, avail < pin",        NULL, "-2",      "0",    0 },
+            { "default, avail = pin + 4798 MB",        NULL, "+4798",   NULL,   0 },
+            { "default, avail = pin + 4800 MB",        NULL, "+4800",   NULL,   1 },
+            { "default, avail = pin + 1536 MB",        NULL, "+1536",   NULL,   0 },
+            { "default, cache 100, avail = pin+4900",  NULL, "+4900",   NULL,   1 },
+            { "default, cache 100, avail = pin+4898",  NULL, "+4898",   NULL,   0 },
+            { "default, cache 100, avail = pin+4800",  NULL, "+4800",   NULL,   0 },
+            { "override margin 1536, avail = pin+1536",NULL, "+1536",   "1536", 1 },
+            { "override margin 1536, avail = pin+1534",NULL, "+1534",   "1536", 0 },
+            { "PIN=0, override margin 0, ample",       "0",  "1000000", "0",    0 },
+            { "PIN=1, avail = pin + 4798 MB",          "1",  "+4798",   NULL,   0 },
+            { "default, GPU lane planned",             NULL, "1000000", NULL,   0 },
+            { "PIN=1, GPU lane planned",               "1",  "1000000", NULL,   1 },
+            { "PIN=2, GPU lane planned",               "2",  "1000000", NULL,   1 },
+            { "PIN=0, GPU lane planned",               "0",  "1000000", NULL,   0 },
+        };
+        unsigned long long pmb = (io_pin.pinned + 1048575ull) / 1048576ull;   /* PIN=1 size, rounded up to whole MB */
+        printf("  r33 default PIN: PIN=1 holds %llu bytes (%llu MB rounded up)\n", io_pin.pinned, pmb);
+        for (size_t c = 0; c < sizeof D / sizeof D[0]; c++) {
+            const char *av = D[c].avail; char avb[32];
+            if (av && (av[0] == '+' || av[0] == '-')) {
+                long long d = atoll(av + 1), v = av[0] == '+' ? (long long)pmb + d : (long long)pmb - d;
+                snprintf(avb, sizeof avb, "%lld", v < 0 ? 0 : v); av = avb;
+            }
+            sn_model_pin_plan(strstr(D[c].name, "cache 100") ? 100ll << 20 : 0, strstr(D[c].name, "GPU lane") != NULL);   /* flag only: no GPU code runs */
+            env_set("SN_XS_PIN", D[c].pin); env_set("SN_XS_PIN_AVAIL_MB", av); env_set("SN_XS_PIN_MARGIN_MB", D[c].margin);
+            uint64_t h[3];
+            for (int k = 0; k < 3; k++) {
+                memset(&io[k], 0, sizeof io[k]);
+                h[k] = run(argv[1], argv[2], argv[3], TH[k], 0, &io[k]);
+                CHECK(h[k] == ref, "r33 %s at %d lanes: hash %016llx differs from flags-off %016llx", D[c].name, TH[k], (unsigned long long)h[k], (unsigned long long)ref);
+                if (D[c].want_pin == 1) CHECK(io[k].pinned > 0 && io[k].pin_all > 0, "r33 %s at %d lanes: expected pinned, got %llu bytes", D[c].name, TH[k], io[k].pinned);
+                if (D[c].want_pin == 0) CHECK(io[k].pinned == 0 && io[k].pin_all == 0, "r33 %s at %d lanes: expected unpinned, got %llu bytes", D[c].name, TH[k], io[k].pinned);
+                if (D[c].want_pin == 1 && !(D[c].pin && !strcmp(D[c].pin, "2"))) CHECK(io[k].pinned == io_pin.pinned, "r33 %s: pinned %llu != PIN=1 %llu", D[c].name, io[k].pinned, io_pin.pinned);
+                if (D[c].want_pin == 0) CHECK(io[k].disk_all == io_off[k].disk_all, "r33 %s at %d lanes: unpinned disk bytes %llu != flags-off %llu", D[c].name, TH[k], io[k].disk_all, io_off[k].disk_all);
+            }
+            printf("  r33 %-40s hash %016llx %016llx %016llx | pinned %.2f MB\n", D[c].name, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2], io[1].pinned / 1048576.0);
+        }
+        env_set("SN_XS_PIN", NULL); env_set("SN_XS_PIN_AVAIL_MB", NULL); env_set("SN_XS_PIN_MARGIN_MB", NULL); sn_model_pin_plan(0, 0);
+    }
     router_bench(512, 4096);
     router_bench(512, 2688);
     printf("%d checks, %d failed\n", checks, fails);

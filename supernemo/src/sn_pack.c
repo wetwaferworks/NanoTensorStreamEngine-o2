@@ -450,6 +450,28 @@ int sn_pin_raw(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, u
     return 1;
 }
 
+uint64_t sn_pack_pin_size(const sn_pack *p, const sn_tensor *t)
+{
+    if (!t || t < p->t || t >= p->t + p->n || sn_pin_of(p, t)) return 0;
+    if (t->raw) return t->count * 2;
+    return t->nblocks * (p->nsub + 4ull) + p->book_floats * 4;
+}
+
+uint64_t sn_avail_phys(void)
+{
+#ifdef _WIN32
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+    return GlobalMemoryStatusEx(&ms) ? (uint64_t)ms.ullAvailPhys : 0;
+#else
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[256]; unsigned long long kb = 0; int got = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) { got = 1; break; }
+    fclose(f);
+    return got ? (uint64_t)kb * 1024 : 0;
+#endif
+}
+
 int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t)
 {
     if (!t || t < p->t || t >= p->t + p->n) return -1;

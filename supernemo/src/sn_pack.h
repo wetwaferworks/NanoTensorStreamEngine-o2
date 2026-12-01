@@ -62,9 +62,14 @@ const sn_tensor *sn_pack_find(const sn_pack *p, const char *name);
 int sn_rd_open(const sn_pack *p, sn_rd *r);
 void sn_rd_close(sn_rd *r);
 
-/* SN_XS_PIN (default off): keep tensor t's bytes in RAM; later reads of t through any sn_rd are served from that copy
+/* SN_XS_PIN: keep tensor t's bytes in RAM; later reads of t through any sn_rd are served from that copy
  * (bit-identical: same bytes). Call before readers run (not thread-safe while building). 0 / -1. */
 int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t);
+/* r33: the RAM sn_pack_pin(p, ., t) would hold, in bytes (0 if t is not in p or is already pinned). */
+uint64_t sn_pack_pin_size(const sn_pack *p, const sn_tensor *t);
+/* r33: physical memory available right now, in bytes (Windows: GlobalMemoryStatusEx ullAvailPhys, the same figure as
+ * the "Available MBytes" counter; Linux: MemAvailable from /proc/meminfo); 0 if unknown. */
+uint64_t sn_avail_phys(void);
 const sn_pin *sn_pin_of(const sn_pack *p, const sn_tensor *t);   /* NULL if t is not pinned */
 /* Serve a packed range (nb blocks from global block g0; book may be NULL) or a raw range from the pin; 1 = served. */
 int sn_pin_pq(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,

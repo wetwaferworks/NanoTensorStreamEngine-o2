@@ -523,6 +523,8 @@ int main(int argc, char **argv)
     e.eos_a = nemo_tokenizer_special(e.tk, "<|im_end|>");
     e.eos_b = nemo_tokenizer_special(e.tk, "</s>");
     if (e.eos_b < 0) e.eos_b = e.eos_a;
+    /* r33: the PIN default counts the RAM expert cache, and is off when the CUDA lane is planned */
+    sn_model_pin_plan(cache_mb > 0 ? (long long)cache_mb << 20 : 0, gpu_mb > 0 || gpu_experts == 1);
     e.m = sn_model_open(pack, shapes, config, max_pos, threads);
     if (!e.m) return 1;
     const sn_geom *g = sn_model_geom(e.m);

@@ -195,13 +195,13 @@ struct sn_model {
     sn_rd prd; int prd_ok; int apf_n, apf_pend, *apf_ex, *apf_pb, *apf_ok; sn_pq_res *apf_res; double xs_apf_wait; uint64_t xs_apf_ok, xs_apf_fail;   /* mode 4: guesses read on the prep thread */   /* early fetch for the next MoE layer */
     uint64_t xs_direct, xs_pf_sent, xs_pf_right, xs_pf_pack, xs_pf_pack_bad, xs_pf_adm, xs_pf_dma, xs_pf_dma_bad;
     struct sn_prof *prof; int prof_state;   /* optional profile (env SN_PROF=1); measurement only */
-    /* r32 flags, all default off and bit-identical to off:
-     *   SN_XS_PIN=1      every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
+    /* r32 flags, all bit-identical to off (all default off except SN_XS_PIN, on by default in the r33 proposal):
+     *   SN_XS_PIN=1      (default; =0 off; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
      *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
      *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
      *   SN_XS_PFX_WHOLE=1 prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
      *                    chunk instead of 128-token chunks, so each needed expert is read once per layer per prompt. */
-    int pin_on, rt32, pf_whole, pf_max; int pin_n;
+    int pin_on, rt32, pf_whole, pf_max; int pin_n, pin_fallback;
 };
 
 /* ------------------------------------------------------------------ profile
@@ -510,6 +510,9 @@ void sn_model_close(sn_model *m)
     free(m);
 }
 
+static uint64_t g_pin_reserve = 0; static int g_pin_gpu = 0;   /* r33: sn_model_pin_plan */
+void sn_model_pin_plan(long long reserve_bytes, int gpu_lane) { g_pin_reserve = reserve_bytes > 0 ? (uint64_t)reserve_bytes : 0; g_pin_gpu = gpu_lane != 0; }
+
 sn_model *sn_model_open(const char *prefix, const char *shapes, const char *config, int max_pos, int nthreads)
 {
     sn_model *m = (sn_model *)calloc(1, sizeof(*m));
@@ -639,23 +642,58 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
     if (bad) { sn_model_close(m); return NULL; }
     {   /* r32 flags (default off) */
         const char *v;
-        if ((v = getenv("SN_XS_PIN")) && (!strcmp(v, "1") || !strcmp(v, "2"))) m->pin_on = atoi(v);
+        /* r33 proposal: PIN is on by default (=1); SN_XS_PIN=0 turns it off, =2 also pins the embedding table */
+        /* (lane=cpu only: with the CUDA lane planned the non-expert tensors are already CUDA-resident, so PIN would only
+         * cost host RAM; an explicit SN_XS_PIN=1 or 2 still pins there) */
+        int pin_explicit = 0;
+        m->pin_on = 1;
+        if ((v = getenv("SN_XS_PIN"))) { if (!strcmp(v, "0")) m->pin_on = 0; else if (!strcmp(v, "2")) { m->pin_on = 2; pin_explicit = 1; } else if (!strcmp(v, "1")) pin_explicit = 1; }
+        if (m->pin_on && !pin_explicit && g_pin_gpu) {
+            fprintf(stderr, "sn_model: SN_XS_PIN default off: the CUDA lane is planned (--gpu-mb / --gpu-experts) and holds the non-expert tensors; SN_XS_PIN=1 forces pinning\n");
+            m->pin_on = 0;
+        }
         if ((v = getenv("SN_XS_ROUTER32")) && !strcmp(v, "1")) m->rt32 = 1;
         if ((v = getenv("SN_XS_PFX_WHOLE")) && !strcmp(v, "1")) m->pf_whole = 1;
         m->pf_max = 2048;
         if ((v = getenv("SN_XS_PFX_MAX")) && atoi(v) >= 1 && atoi(v) <= 65536) m->pf_max = atoi(v);
     }
     if (m->pin_on) {
-        const sn_tensor *list[16]; int nl, failed = 0;
-        nl = 0; list[nl++] = m->head; if (m->pin_on == 2) list[nl++] = m->emb;
-        for (int k = 0; k < nl; k++) { if (sn_pack_pin(&m->pack, &m->main_rd, list[k]) == 0) m->pin_n++; else failed++; }
-        for (int i = 0; i < m->n_all; i++) {
-            const layer_t *l = &m->L[i];
-            const sn_tensor *ts[] = { l->in_proj, l->out_proj, l->q, l->k, l->v, l->o, l->fc1, l->fc2, l->sh_up, l->sh_dn, l->eh };
-            for (size_t k = 0; k < sizeof ts / sizeof ts[0]; k++) if (ts[k]) { if (sn_pack_pin(&m->pack, &m->main_rd, ts[k]) == 0) m->pin_n++; else failed++; }
+        /* the list of tensors to pin: lm_head (+ embeddings at =2), then every layer's non-expert matrices */
+        int cap = 2 + m->n_all * 11, nl = 0, failed = 0;
+        const char *v;
+        const sn_tensor **list = (const sn_tensor **)malloc((size_t)cap * sizeof *list);
+        if (!list) m->pin_on = 0;
+        else {
+            list[nl++] = m->head; if (m->pin_on == 2) list[nl++] = m->emb;
+            for (int i = 0; i < m->n_all; i++) {
+                const layer_t *l = &m->L[i];
+                const sn_tensor *ts[] = { l->in_proj, l->out_proj, l->q, l->k, l->v, l->o, l->fc1, l->fc2, l->sh_up, l->sh_dn, l->eh };
+                for (size_t k = 0; k < sizeof ts / sizeof ts[0]; k++) if (ts[k]) list[nl++] = ts[k];
+            }
+            /* r33 fallback: pin only if Available at load >= pin size + the caller's reserve (sn_model_pin_plan: the
+             * expert cache budget, allocated after open) + margin (SN_XS_PIN_MARGIN_MB, default 4800: the 1.5 GB floor
+             * + ~1.1 GB engine buffers + up to ~2.2 GB system file cache from buffered pack reads, measured on an
+             * i5-12450H with 16 GB; SN_XS_PIN_MARGIN_MB is the deliberate override, e.g. 1536 for unattended runs).
+             * Otherwise run unpinned: the same bytes come from disk, output unchanged.
+             * SN_XS_PIN_AVAIL_MB overrides the measured Available (tests only). */
+            uint64_t need = 0, margin = 4800ull << 20, avail = sn_avail_phys();
+            for (int k = 0; k < nl; k++) {
+                int dup = 0; for (int j = 0; j < k && !dup; j++) dup = list[j] == list[k];
+                if (!dup) need += sn_pack_pin_size(&m->pack, list[k]);
+            }
+            if ((v = getenv("SN_XS_PIN_MARGIN_MB")) && *v && atoll(v) >= 0) margin = (uint64_t)atoll(v) << 20;
+            if ((v = getenv("SN_XS_PIN_AVAIL_MB")) && *v && atoll(v) >= 0) avail = (uint64_t)atoll(v) << 20;
+            if (avail < need + g_pin_reserve + margin) {
+                fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; running unpinned (output unchanged)\n",
+                        m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0);
+                m->pin_on = 0; m->pin_fallback = 1;
+            } else {
+                for (int k = 0; k < nl; k++) { if (sn_pack_pin(&m->pack, &m->main_rd, list[k]) == 0) m->pin_n++; else failed++; }
+                fprintf(stderr, "sn_model: SN_XS_PIN=%d: %d non-expert tensors pinned in RAM, %.1f MB (Available at load %.0f MB >= pin + cache %.0f MB + margin %.0f MB)%s\n", m->pin_on, m->pin_n,
+                        m->pack.pin_bytes / 1048576.0, avail / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
+            }
+            free(list);
         }
-        fprintf(stderr, "sn_model: SN_XS_PIN=%d: %d non-expert tensors pinned in RAM, %.1f MB%s\n", m->pin_on, m->pin_n,
-                m->pack.pin_bytes / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
     }
     if (m->rt32) {
         int E = g->moe_experts; size_t eh = (size_t)E * (size_t)H; double mb = 0;
