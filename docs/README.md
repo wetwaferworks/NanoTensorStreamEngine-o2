@@ -43,6 +43,8 @@ Start with the [project README](../README.md): the credits, an honest status tab
 | [../tools/plusone/README.md](../tools/plusone/README.md) | the plus-one tools and their exact numerics |
 | [../supernemo/README.md](../supernemo/README.md) | the SuperNemo engine: build, tests, run, every command-line switch |
 | [../supernemo/GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md) | the GPU expert stream in detail, with its profile and every run |
+| [../accel/int8/README.md](../accel/int8/README.md) | exact int8 sums on CUDA, Vulkan and C: the overflow certificate, the lanes, the switches and the tests |
+| [../accel/int8/RESULTS.md](../accel/int8/RESULTS.md) | measured correctness and throughput for the int8 sums, labelled real-world |
 | [../littlenemo/PROTOCOL.md](../littlenemo/PROTOCOL.md) | the engine line protocol v2 and v3 |
 | [../littlenemo/BLOCK-MATH-SPEC.md](../littlenemo/BLOCK-MATH-SPEC.md) | the exact Nemotron-H block math |
 | [../littlenemo/gui/ICONS.md](../littlenemo/gui/ICONS.md), [THEMES.md](../littlenemo/gui/THEMES.md) | icon pack and theme formats |

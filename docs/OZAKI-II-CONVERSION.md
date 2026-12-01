@@ -145,8 +145,7 @@ there the cost is only the contract change.
 
 ### Measured on Little Nemo, weight error only
 
-The table gives squared weight error against absmax. Real-world, measured on
-TheWorkstation (i5-12450H). These are weight-space numbers: they do not say
+The table gives squared weight error against absmax. Real-world, measured on an Intel Core i5-12450H. These are weight-space numbers: they do not say
 whether the 139-item battery flips go away, and nothing ships on them alone.
 
 Every fourth tensor (30 of 120), 256 evenly spaced rows each
@@ -181,7 +180,7 @@ Notes on those figures:
 2. The pool runs every member per tensor, so here it ends up on
    `search+lattice+neg`, the lowest error; a pool without `neg` is
    `--pool noclip,search,lattice,noclip+lattice,search+lattice`.
-3. Conversion time, real-world on TheWorkstation (i5-12450H, 6 threads,
+3. Conversion time, real-world on an Intel Core i5-12450H, 6 threads,
    below-normal priority), measured on four real tensors: `search+lattice`
    takes about 14 min for the whole model at U4, about 6 min at U6 and
    about 4 min at U8; `noclip+lattice` about 5, 3 and 2 min. Absmax at all
@@ -192,7 +191,7 @@ Notes on those figures:
 bf16 has 7 stored mantissa bits, so a group can only hold values on a coarse
 grid. `--lattice-tsv` measures how much of that grid the weights really use.
 
-Little Nemo, all 120 tensors (real-world, TheWorkstation):
+Little Nemo, all 120 tensors (real-world, Intel Core i5-12450H):
 
 | Measure | Little Nemo | Uniform random bits |
 |---|---|---|
@@ -276,7 +275,7 @@ with Garner, and rounds once. The paper's window condition, P > 2 Σ|T|, is
 checked before every result; a row that fails it is refused, not guessed.
 
 On the real packs, 8 rows of every tensor with one activation vector
-(real-world, TheWorkstation):
+(real-world, Intel Core i5-12450H):
 
 | Pack | Rows | fp32 full lane: bound use (max) | Sign-sum lane: bound use (max) | Over bound | fp64 not correctly rounded | int8 orders differ | int32 overflow |
 |---|---|---|---|---|---|---|---|
@@ -297,7 +296,7 @@ work, and the CRT reference is the one to use in audits.
 
 | # | Assumption | Status | Where |
 |---|---|---|---|
-| 1 | fp32 holds integers exactly up to 2^24 and not beyond | checked | box Xeon, TheWorkstation i5-12450H (`u_kmax`) |
+| 1 | fp32 holds integers exactly up to 2^24 and not beyond | checked | a Xeon and an Intel Core i5-12450H (`u_kmax`) |
 | 2 | `vpmaddubsw` adds pairs into a saturating int16 (32767) | checked | both |
 | 3 | The U8 sign trick's worst pair, 32258, is exact (509 below the limit) | checked | both |
 | 4 | The U6 offset-code worst pair, -16002, is exact | checked | both |

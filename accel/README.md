@@ -28,6 +28,13 @@ robust" bar. OpenCL takes source text, both ICDs are installed (Intel
 A Vulkan backend can slot into the same ops vtable later if a shader
 compiler becomes available.
 
+The exact int8 sums in [`int8/`](int8/README.md) are a separate lane, not one of
+the three above. They use their own CUDA (NVRTC) and Vulkan (embedded SPIR-V)
+backends plus a C reference, and they accumulate in exact int64. The SPIR-V was
+compiled offline and checked byte-identical on a second machine, so that lane
+does not need a shader compiler at build time. See [int8/RESULTS.md](int8/RESULTS.md).
+
+
 **About "NVIDIA cards without CUDA cores".** Every NVIDIA GPU since
 2006 (G80) has CUDA cores, so that card does not exist in practice. The
 real cases are (a) no NVRTC/CUDA toolkit DLL on the machine, (b) a

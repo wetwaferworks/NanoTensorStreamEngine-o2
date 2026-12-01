@@ -80,6 +80,17 @@ bin\test_loader.exe <checkpoint_dir>
 | `test_accel_linear` | `test_accel_linear [--lane L]` | the bf16 projection kernel Little Nemo routes to |
 | `test_accel_plan` | `test_accel_plan [--lane L]` | the prepared stream plan: every (op, slots 1 to 4, batch 1 and 3, pinned and pageable) run bit-identical to the resident path and the CPU |
 | `test_nemo_forward_accel <checkpoint-dir> [--lane L]` | a checkpoint dir | Little Nemo's truncated forward with projections on a lane, against the CPU run and the frozen anchor |
+
+## Exact int8 sums (`accel/int8/`)
+
+Build with `accel/int8/build-int8.bat` or `build-int8.sh`. The CPU path is the reference; GPU lanes load at run time.
+
+| Test | Command | What it checks |
+|---|---|---|
+| `test_i8` | `test_i8 [--threads N] [--quick]` | every result against a naive int64 oracle, hashed; C at 1 and 4 threads, and every present GPU lane with the fast kernels on and off. The full suite hash is `67f3cca710082c0eef6fd1dd17d058f7f81e7af56e70a0ceca13d29a1df0a745` (47 cases); `--quick` is `5cb980f559b0e29403c2fdc76333e3e80b94762a50b53513bce6daffa952e931` (46 cases) |
+| `test_i8_cudasrc` | `test_i8_cudasrc` | NVRTC compiles the CUDA source for several SMs, and the PTX uses `dp4a` |
+| `test_i8_vkdecl` | `test_i8_vkdecl` | the hand-written Vulkan declarations match `vulkan.h` (needs the Vulkan headers) |
+
 | `test_nemo_gpu_layers <ckpt> <pack.nq2> [tokens] [layers] [dtc\|full\|all]` | CUDA, an unpacked checkpoint of the pack and the pack | per-layer residuals and logits of each CUDA lane against the CPU reference, with the argmax: DTC under 3e-2, FULL under 1e-3, logits under 5e-2 (reasoning in the source); `NEMO_GPU_GEMV_FULL=exact` runs the exact FULL path |
 | `test_nemo_prefill <ckpt> <pack.nq2> [tokens]` | CUDA, checkpoint and pack | batched prefill equals stepped decode bit for bit, DTC and FULL |
 | `test_nemo_hostsplit <ckpt> <pack.nq2> [steps]` | CUDA, checkpoint and pack | the host lanes (`--host-threads`) give bit-identical confidence at 1 to 8 lanes |
@@ -165,7 +176,7 @@ Checked on 2026-12-01 at the head of the local tree, on an Intel Core i5-12450H 
 | `test_sn_xstream`, `test_sn_cuda`, `test_sn_cuda_close` | not run since the 2026-12-01 changes | **pending**: they need the GPU, which was busy with other work; `test_sn_cuda_close` has never been run on a GPU |
 | `SN_XS_BIGREAD`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP` | off by default | **no test of their own yet** |
 | whole-prompt prefill above 295 prompt tokens | not measured | **pending** |
-| the 1,024 MB expert cache default and its step to 512 MB on the real pack | checked on the tiny packs only | **pending**: the machine was in use on 1 December |
+| the 1,024 MB expert cache default on the real pack | 06c81aed matched at 1,024 MB (1, 4 and 8 threads) and at 512 MB (4 and 8 threads); abbdad97 matched at both cache sizes (8 threads) and on the GPU lane at 1,024 MB. Pinning fell back (4.2 to 6.2 GB free). Decode 0.2406 tok/s unpinned at the default, 8 threads, 17-token reply, real-world on an Intel Core i5-12450H. The 32-token run was not repeated at 1 and 4 threads. | done 1 December |
 
 Results at that head: SuperNemo build 0 warnings; `test_sn_r32` 251 checks, 0 failed; `test_sn_dread` 119,283,247 checks, 0 failures; `test_sn_spec` 234 / 0 on the MTP pack; `test_sn_model` 43 / 0; `test_sn_cache` 14 / 0; `test_sn_cmdloop` 4 / 0; `test_sn_pack_manifest` 19 / 0; `test_sn_moe` 15 / 0; the GUI suites and `tools/test_nq2_chat.py` all pass (with the scaler built); on Linux `pk_test` 1,354 / 0, `test_sn_build_bat.sh` and `test-quantize-warnings.sh` ALL PASS.
 

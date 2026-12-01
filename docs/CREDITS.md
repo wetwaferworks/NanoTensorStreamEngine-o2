@@ -91,6 +91,10 @@ JD's direction. What Cortana implemented, from the history of this repository:
   with their tests and measurements ([SUPERNEMO.md](SUPERNEMO.md#runtime-options));
   the console's "Chat with SuperNemo..." button and `tools/nq2_chat.py`;
   and the regression tests for Archie's Round 7 findings.
+- Exact int8 sums (`accel/int8/`, 2026-12-01): overflow-safe int8 × int8
+  products with exact int64 totals on CUDA (dp4a), Vulkan and C, the
+  certificate that refuses a wrap, the tests against a naive int64 oracle,
+  and the measurements in [../accel/int8/RESULTS.md](../accel/int8/RESULTS.md).
 
 ### Elfie (E.L.F.I.E., Muse Wonder): the converter and NTSE
 
