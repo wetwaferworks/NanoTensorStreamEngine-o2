@@ -8,6 +8,7 @@
  *   4. code 0 (level -(qmax + 1)) appears only with neg, and neg is refused at U8;
  *   5. the converted tensor hashes the same at 1, 2, 4, 8 and 12 threads;
  *   6. the CRT reference equals an independent 128-bit integer sum wherever that sum fits, and rounds correctly.
+ *   7. the clip bound: search clips at most 1 weight per group (its largest), by at most 1/4 step, and only for >= 10% gain.
  * Build: gcc -O2 -std=gnu11 -o u_conv_test u_conv_test.c -lm -pthread   (the plus-one build makes it)
  * Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX. */
 #include <stdio.h>
@@ -94,6 +95,39 @@ int main(void) {
             uint64_t h = up_fnv(up_fnv(UP_FNV0, cd, (size_t)R * NG * GB), sc, (size_t)R * NG * 2); if (t == 0) h1 = h; CHECK(h == h1, "U%d hash differs at %d threads", b, tv[t]); free(cd); free(sc); }
         printf("U%d %s hash %016llx at 1, 2, 4, 8 and 12 threads\n", b, b == 8 ? "search+lattice" : "search+lattice+neg", (unsigned long long)h1); }
       free(w); }
+    /* 7. the clip bound: in every group search clips at most 1 weight (the largest), by at most 1/4 step beyond its end
+     *    level, and only when that lowers the group's error by at least 10% against the best scale that clips
+     *    nothing (which is exactly what the noclip recipe picks) */
+    { const char *pr[3][2] = {{"search", "noclip"}, {"search+lattice", "noclip+lattice"}, {"search+lattice+neg", "noclip+lattice+neg"}};
+      long gclip = 0, gall = 0, wclip = 0; float mxs = 0.f;
+      for (int bi = 0; bi < 3; bi++) for (int ci = 0; ci < 4; ci++) for (int kind = 0; kind < 3; kind++) for (int rep = 0; rep < 4; rep++) for (int pi = 0; pi < 3; pi++) {
+          int b = bitsv[bi], C = colsv[ci], NG = (C + 127) / 128, GB = up_gbytes(b), qm = up_qmax(b); if (pi == 2 && b == 8) continue;
+          float *w = malloc(C * 4), *ds = malloc(C * 4), *dn = malloc(C * 4); make_row(w, C, kind);
+          if (rep == 3) for (int g = 0; g < NG; g++) { int k = g * 128 + (int)(rnd() % 64); if (k < C) w[k] = bf16(w[k] * 3.f); }   /* one strong outlier per group */
+          uint8_t *cs = malloc(NG * GB), *cn = malloc(NG * GB); uint16_t *ss = malloc(NG * 2), *sn = malloc(NG * 2); uc_opts os, on; uc_stats st = {0};
+          uc_parse(&os, b, pr[pi][0], why, sizeof why); uc_parse(&on, b, pr[pi][1], why, sizeof why);
+          CHECK(os.clip_max_count == 1 && os.clip_max_steps == 0.25f && os.clip_min_gain == 0.10f && on.clip_max_count == 0, "clip bound defaults");
+          uc_quant_row(&os, w, C, cs, ss, &st); uc_quant_row(&on, w, C, cn, sn, NULL); up_decode_row(cs, ss, C, b, ds); up_decode_row(cn, sn, C, b, dn);
+          long gc = 0;
+          for (int g = 0; g < NG; g++) {
+              int n = g * 128 + 128 <= C ? 128 : C - g * 128; float sd = up_h2f(ss[g]); double es = grp_sse(w + g * 128, ds + g * 128, n), en = grp_sse(w + g * 128, dn + g * 128, n);
+              int c = 0; float mx = 0.f;
+              if (sd > 0.f) for (int k = 0; k < n; k++) { float x = fabsf(w[g * 128 + k] - ds[g * 128 + k]) / sd; if (x > 0.5f * 1.0001f) { c++; if (x - 0.5f > mx) mx = x - 0.5f; } }
+              CHECK(c <= os.clip_max_count, "%s U%d: %d weights clipped in a group (bound %d)", pr[pi][0], b, c, os.clip_max_count);
+              CHECK(mx <= os.clip_max_steps + 1e-3f, "%s U%d: a weight clipped by %.4f steps (bound %.2f)", pr[pi][0], b, mx, os.clip_max_steps);
+              CHECK(es == en || es <= (1.0 - os.clip_min_gain) * en * (1 + 1e-12), "%s U%d group %d: clipped for %.4f%% (needs %.0f%%)", pr[pi][0], b, g, 100.0 * (1 - es / en), 100.0 * os.clip_min_gain);
+              if (c) { int kp = 0, kn = 0; for (int k = 0; k < n; k++) { if (w[g * 128 + k] > w[g * 128 + kp]) kp = k; if (w[g * 128 + k] < w[g * 128 + kn]) kn = k; }
+                  float xp = fabsf(w[g * 128 + kp] - ds[g * 128 + kp]) / sd, xn = fabsf(w[g * 128 + kn] - ds[g * 128 + kn]) / sd;
+                  CHECK(xp > 0.5f * 1.0001f || xn > 0.5f * 1.0001f, "%s U%d: clipped a weight that is not the group's largest on its side", pr[pi][0], b); }
+              if (c) { gc++; wclip += c; if (mx > mxs) mxs = mx; } gall++;
+              (void)qm;
+          }
+          CHECK((uint64_t)gc == st.clip_groups, "%s U%d: clip_groups %llu, decoded %ld", pr[pi][0], b, (unsigned long long)st.clip_groups, gc);
+          CHECK(st.clip_steps_max <= os.clip_max_steps, "%s U%d: reported clip %.4f over the bound", pr[pi][0], b, st.clip_steps_max);
+          gclip += gc; free(w); free(ds); free(dn); free(cs); free(cn); free(ss); free(sn);
+      }
+      CHECK(gclip > 0, "the clip bound was never exercised");
+      printf("clip bound: %ld of %ld groups clipped (%ld weights), largest clip %.3f steps (bound: 1 per group, 1/4 step, 10%% gain)\n", gclip, gall, wclip, mxs); }
     /* 6. CRT exact reference */
     { int bad = 0;
       for (int it = 0; it < 3000; it++) {

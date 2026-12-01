@@ -28,8 +28,8 @@ synthetic fixture the packs hash the same on Linux (gcc 14.2) and on Windows
 (MSYS2 UCRT64, gcc 16.2).
 
 The one exception is `neg` (section 3), which uses code 0, the one code the
-format so far never writes. That is a change to the contract, so it is opt-in
-and the decision is JD's.
+format so far never wrote. That is a change to the contract. JD allowed it at
+U4 and U6 on 1 Dec 2026 (12:26 PM ET); it stays refused at U8.
 
 ## 2. Tools
 
@@ -39,7 +39,8 @@ and the decision is JD's.
 | `tools/plusone/nq2_uconv.c` | The converter. `--recipe` for one recipe on every tensor, `--pool` for the best member per tensor, `--stats-only` to measure without writing. |
 | `tools/plusone/u_crt.h`, `u_crt_audit.c` | An exact dot-product reference by residues and the CRT. Audit only; never in the inference path. |
 | `tools/plusone/u_kmax.c` | Accumulator certificates per DTC lane and checks of the hardware behaviours they rely on. |
-| `tools/plusone/u_conv_test.c` | 65,739 checks, 0 failed, on Linux and on Windows. |
+| `tools/plusone/u_conv_test.c` | 72,108 checks, 0 failed, on Linux and on Windows, including the clip bound (test 7). |
+| `tools/plusone/o2mid/pk_mconv.c` | The same bounded scale search for the plus-one family packs (U4M / U6M midpoint grids and the S5 / S7 / S9c signed-correction packs), for the mixed-width lane. `--recipe absmax` is byte-identical to `nq2_plusone`. It builds against the lane D `pk1.h` (`tools/plusone/mid/`), so it lives in the scratch tree until that header lands. |
 
 All of them build with `build-plusone.sh` / `build-plusone.bat`.
 
@@ -49,9 +50,9 @@ All of them build with `build-plusone.sh` / `build-plusone.bat`.
 |---|---|---|---|---|
 | `absmax` | `absmax / qmax`, rounded to f16 (the recipe on record) | never | none | yes |
 | `noclip` | the f16 scale with the lowest squared error among those that never clip the largest weight | never | none | opt-in |
-| `search` | the f16 scale with the lowest squared error in a window below and above absmax (U4 0.70 to 1.02, U6 0.86 to 1.02, U8 0.93 to 1.02; `--window` changes it) | may clip the largest weight | none | opt-in |
+| `search` | the f16 scale with the lowest squared error in a window below and above absmax (U4 0.70 to 1.02, U6 0.86 to 1.02, U8 0.93 to 1.02; `--window` changes it) | only inside the clip bound (section 3.1) | none | opt-in |
 | `lattice` | power-of-two and `d * n` scales fitted to the bf16 values the group actually holds (section 4), so many weights land on the grid exactly | never | none | opt-in |
-| `neg` | lets a group use level `-(qmax + 1)`, which is code 0 | n/a | none in the CPU lanes; refused at U8 | opt-in, JD's call |
+| `neg` | lets a group use level `-(qmax + 1)`, which is code 0 | n/a | none in the CPU lanes; refused at U8 | opt-in; allowed at U4 and U6 (JD, 1 Dec) |
 
 Recipes combine members with `+` (`search+lattice`, `noclip+lattice`). In
 every group a combined recipe takes the best candidate, ties going to
@@ -62,6 +63,48 @@ that in every group.
 moves off it only if another member lowers its squared error by at least
 `--min-gain` (default 1%). The chosen recipe per tensor goes to a
 `<pack>.recipe.tsv` sidecar.
+
+### 3.1 The clip bound
+
+JD's rule (1 Dec 2026, 12:26 and 12:39 PM ET): clipping is avoided, allowed
+only when it lowers the error, and then bounded, and every clip is logged.
+Over-clipping costs accuracy, so the bound is tight. A weight counts as
+clipped when it lands more than half a step from its level. A scale that
+clips is used only if:
+
+1. at most N weights of the 128 in the group clip;
+2. none of them clips by more than STEPS steps beyond the end level;
+3. it lowers the group's squared error by at least GAIN against the best
+   scale that clips nothing.
+
+Otherwise the best scale that clips nothing is kept. The default is
+`--clip-bound 1:0.25:0.10`: one weight per group (0.78%), a quarter step (so
+the clipped weight's error stays under 3/4 step), and at least 10% less
+error. `noclip` sets N to 0. With `neg` the grid is asymmetric, so the
+clipped weight is the largest on its own side of the grid. The search window
+starts no lower than the bound allows.
+
+Every clip is logged per tensor:
+- the `.recipe.tsv` sidecar has `groups`, `clip_groups`, `clip_weights`,
+  `clip_steps_max` and `clip_rel_max` (the largest clip as a fraction of the
+  weight);
+- `--tsv` repeats them per member;
+- the run summary prints the totals.
+
+How often it fires, on the test fixture (311,160 weights in the real tensor
+shapes), squared error against absmax:
+
+| Bound | U4 `search+lattice+neg` | U6 `search+lattice+neg` | U8 `search+lattice` |
+|---|---|---|---|
+| none (before 1 Dec) | 77% of groups clip, up to 2.45 steps | | |
+| 1:0.5:0.05 | -23.3%, 35.5% of groups | -5.91%, 3.8% | -5.00%, 1.4% |
+| **1:0.25:0.10 (default)** | **-20.25%, 2.7% (79 weights, at most 0.25 step, 9.7% of the weight)** | **-5.82%, 0.14%** | **-4.97%, 0.55%** |
+| never clip (`noclip+lattice+neg`) | -20.16% | | |
+
+The tight bound keeps almost all of the gain of never clipping, and clips
+only in the few groups where it clearly pays. The weight-error figures in
+the next section were measured before the bound; tonight's whole-model run
+gives the bounded ones.
 
 Why `neg` is refused at U8: the AVX2 sign trick computes `|w|` with
 `vpsignb`, and `vpsignb(-128)` is -128, not +128 (checked on both machines,
@@ -255,8 +298,21 @@ Rows 8 to 10 are the open part of the ledger.
 
 ## 10. What happens next
 
-The weight-error gains above are a proxy. A recipe becomes a default only if
-the reconverted packs pass the full battery: the 139-item retention set and
-the term set with no new flips against bf16, the same hashes at every
-thread count, perplexity and GSM8K no worse, and GPU parity. Until then
-every new option stays opt-in, and `absmax` stays the default.
+The weight-error gains above are a proxy. JD's rule (1 Dec 2026): a recipe
+that passes the battery becomes the default, with an off switch.
+`--recipe absmax` is that switch, and it writes the pack on record byte for
+byte. Passing means the 139-item retention set and the term set graded
+against bf16 and the baseline, the same hashes at every thread count, U4
+perplexity below 12.33, and GPU parity. Until then every new option stays
+opt-in, and `absmax` stays the default.
+
+The first overnight run tests two things against each other (JD, 12:27 PM ET):
+
+1. **(a)** the new U4 recipe alone (`search+lattice+neg`, bounded);
+2. **(b)** the mixed-width lane on the same conversion work:
+   - U4M on out_proj, up_proj, down_proj and attention plus S5:1/4 on Mamba
+     in_proj, both with the bounded search (`pk_mconv`);
+   - and the same S5:1/4 in_proj on top of the (a) U4 pack.
+
+The mixed-width lane itself is unchanged; only its packs get the new scale
+choice. Whichever grades better on the same battery is kept.

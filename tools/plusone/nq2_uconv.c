@@ -8,6 +8,10 @@
  *                            another member lowers its squared weight error by at least --min-gain (default 0.01 = 1%).
  * One read of the checkpoint feeds every width in --bits. Outputs are written as NAME.tmp and renamed at the end; the
  * writer refuses when NAME or NAME.tmp exists. Rows with NaN or Inf are refused.
+ * --clip-bound N:STEPS:GAIN sets the clip bound of search (u_conv.h, uc_try): at most N clipped weights per 128-weight
+ *                          group, none by more than STEPS steps beyond its end level, and only for at least GAIN less
+ *                          squared error than the best scale that clips nothing (default 1:0.25:0.10; noclip clips nothing).
+ *                          Clipping is counted per width and member on stdout and in --tsv.
  * Reports: --tsv (per tensor and width: recipe, error against bf16, gain over absmax, groups changed),
  *          --lattice-tsv (per tensor: occupied mantissa values, low-bit zero fractions, groups whose lattice fits each grid),
  *          --price-mixed (what a per-tensor width choice would buy: a costing table only, not a pack; memo 2.7).
@@ -16,7 +20,7 @@
  * --tensor-stride S and --row-sample N (stats only) take every S-th tensor and N evenly spaced rows of each, for cheap
  * pool statistics; the error ratios they print are estimates over that sample, and say so.
  * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name nemo9b] [--recipe R | --pool LIST]
- *                  [--min-gain G] [--window LO:HI] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F]
+ *                  [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F]
  *                  [--max-tensors N] [--verify-against DIR]
  * Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX. */
 #include <stdio.h>
@@ -62,7 +66,7 @@ typedef struct { uc_lat *L; const float *w; int C; } ljob;
 static void run_lat(void *p, long lo, long hi) { ljob *J = p; for (long r = lo; r < hi; r++) uc_lat_row(&J->L[r], J->w + (size_t)r * J->C, J->C); }
 
 int main(int argc, char **argv) {
-    const char *ckpt = NULL, *odir = NULL, *bl = "4,6,8", *nm = "nemo9b", *recipe = "absmax", *pool = NULL, *tsv = NULL, *ltsv = NULL, *ptsv = NULL, *vdir = NULL, *win = NULL;
+    const char *ckpt = NULL, *odir = NULL, *bl = "4,6,8", *nm = "nemo9b", *recipe = "absmax", *pool = NULL, *tsv = NULL, *ltsv = NULL, *ptsv = NULL, *vdir = NULL, *win = NULL, *clip = NULL;
     int nt = 4, stats = 0, maxt = 1 << 30, tstride = 1, rsample = 0; double min_gain = 0.01;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -70,12 +74,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--bits") && v) { bl = v; i++; } else if (!strcmp(a, "--name") && v) { nm = v; i++; }
         else if (!strcmp(a, "--recipe") && v) { recipe = v; i++; } else if (!strcmp(a, "--pool") && v) { pool = v; i++; }
         else if (!strcmp(a, "--min-gain") && v) { min_gain = atof(v); i++; } else if (!strcmp(a, "--window") && v) { win = v; i++; }
+        else if (!strcmp(a, "--clip-bound") && v) { clip = v; i++; }
         else if (!strcmp(a, "--threads") && v) { nt = atoi(v); i++; } else if (!strcmp(a, "--tsv") && v) { tsv = v; i++; }
         else if (!strcmp(a, "--lattice-tsv") && v) { ltsv = v; i++; } else if (!strcmp(a, "--price-mixed") && v) { ptsv = v; i++; }
         else if (!strcmp(a, "--max-tensors") && v) { maxt = atoi(v); i++; } else if (!strcmp(a, "--verify-against") && v) { vdir = v; i++; }
         else if (!strcmp(a, "--tensor-stride") && v) { tstride = atoi(v); i++; } else if (!strcmp(a, "--row-sample") && v) { rsample = atoi(v); i++; }
         else if (!strcmp(a, "--stats-only")) stats = 1;
-        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR]\n"); return 2; }
+        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR]\n"); return 2; }
     }
     if ((tstride > 1 || rsample > 0) && !stats) { fprintf(stderr, "--tensor-stride and --row-sample are for --stats-only (a pack must hold every row of every tensor)\n"); return 2; }
     if ((tstride > 1 || rsample > 0) && vdir) { fprintf(stderr, "--verify-against compares whole tensors; drop --tensor-stride / --row-sample\n"); return 2; }
@@ -90,6 +95,9 @@ int main(int argc, char **argv) {
     for (int b = 0; b < nb; b++) for (int e = 0; e < ne; e++) {
         eok[b][e] = uc_parse(&E[b][e], B[b], ename[e], why, sizeof why) == 0;
         if (eok[b][e] && win) { float lo = 0, hi = 0; if (sscanf(win, "%f:%f", &lo, &hi) != 2) { fprintf(stderr, "--window wants LO:HI\n"); return 2; } E[b][e].win_lo = lo; E[b][e].win_hi = hi;
+            if (uc_check(&E[b][e], why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; } }
+        if (eok[b][e] && clip && !E[b][e].noclip) { int cn = 0; float cs = 0, cg = 0; if (sscanf(clip, "%d:%f:%f", &cn, &cs, &cg) != 3) { fprintf(stderr, "--clip-bound wants COUNT:STEPS:GAIN, e.g. 1:0.25:0.10\n"); return 2; }
+            E[b][e].clip_max_count = cn; E[b][e].clip_max_steps = cs; E[b][e].clip_min_gain = cg;
             if (uc_check(&E[b][e], why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; } }
         if (!eok[b][e]) { if (!pool) { fprintf(stderr, "recipe %s at U%d: %s\n", ename[e], B[b], why); return 2; } fprintf(stderr, "note: pool member %s skipped at U%d (%s)\n", ename[e], B[b], why); }
     }
@@ -107,7 +115,7 @@ int main(int argc, char **argv) {
     uint64_t body = al(hdr), tw = 0, tg = 0;
     for (int i = 0; i < n; i++) { tw += (uint64_t)T[i].rows * T[i].cols; tg += (uint64_t)T[i].rows * ((T[i].cols + 127) / 128); }
     FILE *F[3] = {0}; uint64_t gen[3], pos[3]; static uint64_t cofs[3][MAXT], sofs[3][MAXT], cby[3][MAXT], sby[3][MAXT], cfnv[3][MAXT], sfnv[3][MAXT];
-    static int chosen[3][MAXT]; static double tsse[3][MAXT], tbytes[3][MAXT];
+    static int chosen[3][MAXT]; static double tsse[3][MAXT], tbytes[3][MAXT]; static uc_stats tst[3][MAXT];
     char path[3][1300], tmpp[3][1310], tag[3][80];
     for (int b = 0; b < nb; b++) {
         if (pool) snprintf(tag[b], sizeof tag[b], "-pool"); else if (!uc_any(&E[b][0])) tag[b][0] = 0; else { char r[64]; uc_name(&E[b][0], r, sizeof r); for (char *c = r; *c; c++) if (*c == '+') *c = '-'; snprintf(tag[b], sizeof tag[b], "-%s", r); }
@@ -123,7 +131,7 @@ int main(int argc, char **argv) {
     }
     FILE *TS = tsv ? fopen(tsv, "w") : NULL, *LT = ltsv ? fopen(ltsv, "w") : NULL;
     if ((tsv && !TS) || (ltsv && !LT)) { fprintf(stderr, "cannot write a report file\n"); return 1; }
-    if (TS) fprintf(TS, "tensor\tclass\trows\tcols\tbits\tmember\trel_l2\trel_l2_absmax\tgain\tgroups\tchanged\tby_search\tby_lattice\tneg_groups\texact_groups\tbest_so_far\n");
+    if (TS) fprintf(TS, "tensor\tclass\trows\tcols\tbits\tmember\trel_l2\trel_l2_absmax\tgain\tgroups\tchanged\tby_search\tby_lattice\tneg_groups\texact_groups\tclip_groups\tclip_weights\tclip_steps_max\tclip_rel_max\tbest_so_far\n");
     if (LT) fprintf(LT, "tensor\tclass\tweights\tzeros\toccupied_mantissas_of_128\tmantissa_entropy_bits\tlow1_zero\tlow2_zero\tlow3_zero\tlow4_zero\tgroups\tgroups_exact_on_U4\tgroups_exact_on_U6\tgroups_exact_on_U8\n");
     double l2n[3][5] = {{0}}, l2b[3][5] = {{0}}, l2d[5] = {0}; uint64_t cw[5] = {0}, ccb[3][5] = {{0}}, csb[3][5] = {{0}}; uc_stats tot[3][MAXE]; memset(tot, 0, sizeof tot);
     int vsame[3] = {0}, vdiff[3] = {0}, moved[3] = {0}; double t0 = now_s(); static const uint8_t zero[UP_ALIGN];
@@ -157,7 +165,8 @@ int main(int argc, char **argv) {
                 int take = be < 0 || (pool ? (S.sse < bsse && (base - S.sse) >= min_gain * base) : 0);
                 if (TS) fprintf(TS, "%s\t%s\t%d\t%d\t%d\t%s\t%.6f\t%.6f\t%.5f\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t", T[i].name, cls_name[T[i].cls], R, C, B[b], ename[e], sqrt(S.sse / (dn > 0 ? dn : 1)), sqrt(S.sse_base / (dn > 0 ? dn : 1)),
                     S.sse_base > 0 ? 1.0 - S.sse / S.sse_base : 0.0, (unsigned long long)S.groups, (unsigned long long)S.changed, (unsigned long long)S.by_search, (unsigned long long)S.by_lattice, (unsigned long long)S.neg_groups, (unsigned long long)S.exact_groups);
-                if (take) { free(bc); free(bs); bc = cd; bs = sc; bsse = S.sse; be = e; } else { free(cd); free(sc); }
+                if (TS) fprintf(TS, "%llu\t%llu\t%.4f\t%.5f\t", (unsigned long long)S.clip_groups, (unsigned long long)S.clip_weights, S.clip_steps_max, S.clip_rel_max);
+                if (take) { free(bc); free(bs); bc = cd; bs = sc; bsse = S.sse; be = e; tst[b][i] = S; } else { free(cd); free(sc); }
                 if (TS) fprintf(TS, "%s\n", take ? "yes" : "no");
             }
             chosen[b][i] = be; tsse[b][i] = bsse * rscale; tbytes[b][i] = (double)(cb + sb) * rscale; if (be > 0) moved[b]++;
@@ -209,8 +218,8 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < n; i++) fprintf(M, "tensor %d %s %d %d codes_fnv=%016llx scales_fnv=%016llx\n", i, T[i].name, T[i].rows, T[i].cols, (unsigned long long)cfnv[b][i], (unsigned long long)sfnv[b][i]);
                 fprintf(M, "end\n"); fclose(M); }
             if (uc_any(&E[b][0]) || pool) { snprintf(mp, sizeof mp, "%s.recipe.tsv", path[b]); FILE *Rf = fopen(mp, "w");
-                if (Rf) { fprintf(Rf, "# conversion recipe per tensor (nq2_uconv); the pack format is unchanged: flags 8, w' = (code - %d) * f16 scale\n# min_gain %.4f\ntensor\trecipe\n", up_off(B[b]), pool ? min_gain : 0.0);
-                    for (int i = 0; i < n; i++) fprintf(Rf, "%s\t%s\n", T[i].name, ename[chosen[b][i] < 0 ? 0 : chosen[b][i]]); fclose(Rf); } }
+                if (Rf) { fprintf(Rf, "# conversion recipe per tensor (nq2_uconv); the pack format is unchanged: flags 8, w' = (code - %d) * f16 scale\n# min_gain %.4f\n# clip log per tensor: groups that clip, weights clipped, largest clip in steps beyond the end level and as a fraction of the weight\ntensor\trecipe\tgroups\tclip_groups\tclip_weights\tclip_steps_max\tclip_rel_max\n", up_off(B[b]), pool ? min_gain : 0.0);
+                    for (int i = 0; i < n; i++) { const uc_stats *Q = &tst[b][i]; fprintf(Rf, "%s\t%s\t%llu\t%llu\t%llu\t%.4f\t%.5f\n", T[i].name, ename[chosen[b][i] < 0 ? 0 : chosen[b][i]], (unsigned long long)Q->groups, (unsigned long long)Q->clip_groups, (unsigned long long)Q->clip_weights, Q->clip_steps_max, Q->clip_rel_max); } fclose(Rf); } }
             printf("U%d pack %s\n  generation %016llx  file %llu B (%.3f GiB)\n", B[b], path[b], (unsigned long long)gen[b], (unsigned long long)fsz, fsz / 1073741824.0);
         } else printf("U%d (stats only)\n", B[b]);
         uint64_t Cb = 0, Sb = 0; double a = 0, ab = 0, d = 0; for (int c = 0; c < 5; c++) { Cb += ccb[b][c]; Sb += csb[b][c]; a += l2n[b][c]; ab += l2b[b][c]; d += l2d[c]; }
@@ -219,7 +228,10 @@ int main(int argc, char **argv) {
         for (int c = 0; c < 5; c++) if (cw[c]) printf("  %-18s weight rel L2 %.5f  (absmax %.5f)\n", cls_name[c], sqrt(l2n[b][c] / l2d[c]), sqrt(l2b[b][c] / l2d[c]));
         printf("  weight rel L2 (all) %.5f  (absmax %.5f, squared error %+.2f%%)\n", sqrt(a / d), sqrt(ab / d), ab > 0 ? 100.0 * (a / ab - 1.0) : 0.0);
         for (int e = 0; e < ne; e++) if (eok[b][e]) { uc_stats *S = &tot[b][e]; printf("  member %-22s squared error %+.2f%% vs absmax; groups changed %.2f%% (search %.2f%%, lattice %.2f%%), using level -(qmax+1) %.2f%%, exact %.4f%% (absmax %.4f%%)\n", ename[e],
-            S->sse_base > 0 ? 100.0 * (S->sse / S->sse_base - 1.0) : 0.0, 100.0 * S->changed / (S->groups ? S->groups : 1), 100.0 * S->by_search / (S->groups ? S->groups : 1), 100.0 * S->by_lattice / (S->groups ? S->groups : 1), 100.0 * S->neg_groups / (S->groups ? S->groups : 1), 100.0 * S->exact_groups / (S->groups ? S->groups : 1), 100.0 * S->exact_base / (S->groups ? S->groups : 1)); }
+            S->sse_base > 0 ? 100.0 * (S->sse / S->sse_base - 1.0) : 0.0, 100.0 * S->changed / (S->groups ? S->groups : 1), 100.0 * S->by_search / (S->groups ? S->groups : 1), 100.0 * S->by_lattice / (S->groups ? S->groups : 1), 100.0 * S->neg_groups / (S->groups ? S->groups : 1), 100.0 * S->exact_groups / (S->groups ? S->groups : 1), 100.0 * S->exact_base / (S->groups ? S->groups : 1));
+            if (E[b][e].search || E[b][e].lattice) printf("    clipping: %.4f%% of groups, %llu weights (%.5f%% of weights), largest clip %.3f steps (%.2f%% of the weight); bound %d per group, %.2f steps, %.0f%% gain%s\n",
+                100.0 * S->clip_groups / (S->groups ? S->groups : 1), (unsigned long long)S->clip_weights, 100.0 * S->clip_weights / ((double)(S->groups ? S->groups : 1) * UP_G), S->clip_steps_max, 100.0 * S->clip_rel_max,
+                E[b][e].clip_max_count, E[b][e].clip_max_steps, 100.0 * E[b][e].clip_min_gain, E[b][e].clip_max_count ? "" : " (never clips)"); }
         if (pool) printf("  pool: %d tensors moved off absmax (min gain %.2f%%)\n", moved[b], 100 * min_gain);
         if (tstride > 1 || rsample > 0) printf("  SAMPLED: every %d-th tensor, %s rows; the error figures above are estimates over that sample\n", tstride, rsample > 0 ? "evenly spaced sampled" : "all");
         if (vok[b]) { printf("  verify against %s: %d tensors byte-identical, %d differ\n", VP[b].path, vsame[b], vdiff[b]); if (vdiff[b] && !uc_any(&E[b][0]) && !pool) rc = 3; }

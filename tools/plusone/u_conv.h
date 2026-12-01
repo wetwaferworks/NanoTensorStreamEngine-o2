@@ -12,17 +12,18 @@
  *
  * Pool members (each one switched on by a field of uc_opts; all off = u_pack.h's up_quant_row, byte for byte):
  *   search   every f16 scale between win_lo and win_hi times absmax / qmax (an exhaustive scan of the binary16 values
- *            in that window; values below 1.0 clip the group's largest weight, which the error then has to pay for).
+ *            in that window). A scale that clips is used only inside the clip bound (uc_try): by default at most 1
+ *            weight of 128, by at most 1/4 step beyond the end level, and only for at least 10% less error than
+ *            the best scale that clips nothing.
  *   noclip   the same scan, but only over scales that keep the group's largest weight on the grid (win_lo =
  *            qmax / (qmax + 1/2)), so no weight is clipped: the outlier-safe variant of search.
  *   lattice  scales fitted to the group's occupied bf16 lattice: d = the largest power of two that divides every
  *            weight in the group (and, separately, every weight in the group's top octave), tried as d * n for the
  *            n nearest to absmax / (d * qmax), plus the power of two just above absmax / (qmax + 1/2). When the whole
  *            group sits on a lattice no finer than absmax / qmax, the group packs with zero error.
- *   neg      lets the grid use level -(qmax + 1), the offset-binary code 0 that the U recipe never writes (16 levels at
- *            U4, 64 at U6). The decode formula already covers it, but it changes the U-series contract ("code 0 is
- *            never written") and the accumulator budget of the integer lanes, so it is refused at U8 (the AVX2 sign
- *            trick in the int8 lanes cannot hold -128) and stays a JD decision before any pack ships with it.
+ *   neg      lets the grid use level -(qmax + 1), the offset-binary code 0 that the absmax recipe never writes (16
+ *            levels at U4, 64 at U6). The decode formula already covers it. JD allowed it at U4 and U6 on 2026-12-01;
+ *            it is refused at U8 (the AVX2 sign trick in the int8 lanes cannot hold -128).
  *
  * Determinism: rows are independent, every group is scanned in a fixed order, ties keep the earlier member, so the
  * output does not depend on the thread count. No mutexes, no shared writes. Pure C99 plus u_pack.h.
@@ -38,12 +39,17 @@ typedef struct {
     int neg;               /* 1: allow level -(qmax + 1); refused at 8 bits */
     int noclip;            /* 1: no member may clip the group's largest weight (scale >= absmax / (qmax + 1/2)) */
     float win_lo, win_hi;  /* scan window, as ratios of absmax / qmax */
+    int clip_max_count;    /* the clip bound (see uc_try): at most this many clipped weights per group, 0 = never clip */
+    float clip_max_steps;  /* and none clipped by more than this many steps beyond its end level */
+    float clip_min_gain;   /* and only when it lowers the group's squared error by at least this fraction */
 } uc_opts;
 
 /* per-row counters, summed by the caller in row order (so the totals do not depend on threads either) */
 typedef struct {
-    uint64_t groups, changed, by_search, by_lattice, neg_groups, exact_groups, exact_base;
+    uint64_t groups, changed, by_search, by_lattice, neg_groups, exact_groups, exact_base, clip_groups, clip_weights;
     double sse, sse_base;
+    float clip_steps_max;  /* largest clip, in steps beyond the end level */
+    float clip_rel_max;    /* largest clip as a fraction of the clipped weight, |w - w'| / |w| */
 } uc_stats;
 
 static inline void uc_defaults(uc_opts *o, int bits) {
@@ -52,12 +58,14 @@ static inline void uc_defaults(uc_opts *o, int bits) {
      * keep the scan cheap (U4 about 560 scales, U6 about 230, U8 about 110 per group, most cut short early) */
     o->win_lo = bits == 4 ? 0.70f : bits == 6 ? 0.86f : 0.93f;
     o->win_hi = 1.02f;
+    o->clip_max_count = 1; o->clip_max_steps = 0.25f; o->clip_min_gain = 0.10f;
 }
 static inline int uc_any(const uc_opts *o) { return o->search || o->lattice || o->neg; }
 /* 0 if the options are usable; why gets a plain-words reason otherwise */
 static inline int uc_check(const uc_opts *o, char *why, size_t wl) {
     if (o->bits != 4 && o->bits != 6 && o->bits != 8) { snprintf(why, wl, "bits must be 4, 6 or 8"); return -1; }
     if (o->neg && o->bits == 8) { snprintf(why, wl, "the extra negative level is refused at U8: the int8 DTC lanes' sign trick cannot hold -128"); return -1; }
+    if (o->clip_max_count < 0 || o->clip_max_count > UP_G || !(o->clip_max_steps >= 0.f) || !(o->clip_min_gain >= 0.f && o->clip_min_gain < 1.f)) { snprintf(why, wl, "clip bound must satisfy 0 <= count <= 128, steps >= 0, 0 <= gain < 1"); return -1; }
     if (o->search && !(o->win_lo > 0.f && o->win_lo <= 1.f && o->win_hi >= 1.f && o->win_hi <= 2.f)) { snprintf(why, wl, "window must satisfy 0 < lo <= 1 <= hi <= 2"); return -1; }
     return 0;
 }
@@ -68,7 +76,7 @@ static inline int uc_parse(uc_opts *o, int bits, const char *s, char *why, size_
         nx = strchr(t, '+'); if (nx) *nx++ = 0;
         if (!strcmp(t, "absmax")) {} else if (!strcmp(t, "search")) o->search = 1; else if (!strcmp(t, "lattice")) o->lattice = 1;
         else if (!strcmp(t, "neg")) o->neg = 1;
-        else if (!strcmp(t, "noclip")) { o->search = 1; o->noclip = 1; o->win_lo = (float)up_qmax(bits) / ((float)up_qmax(bits) + 0.5f); }
+        else if (!strcmp(t, "noclip")) { o->search = 1; o->noclip = 1; o->clip_max_count = 0; o->win_lo = (float)up_qmax(bits) / ((float)up_qmax(bits) + 0.5f); }
         else { snprintf(why, wl, "unknown recipe part '%s' (absmax, search, noclip, lattice, neg)", t); return -1; }
     }
     return uc_check(o, why, wl);
@@ -120,6 +128,40 @@ static inline void uc_put_group(int b, uint8_t *gp, const float *w, int n, float
 #define UC_SRC_BASE 0
 #define UC_SRC_SEARCH 1
 #define UC_SRC_LATTICE 2
+/* The clip bound. A weight is clipped when the clamp moves it: |w / sd - q| > 1/2 (an unclipped weight is always
+ * within half a step). A candidate scale that clips is allowed only if, in its group,
+ *   1. at most clip_max_count weights are clipped (default 1 of 128: the group's largest weight on that side
+ *      of the grid, which with neg is the largest positive or the most negative weight),
+ *   2. no weight is clipped by more than clip_max_steps steps beyond its end level (default 1/4, so the clipped
+ *      weight's error is at most 3/4 of a step, against at most 1/2 step for every other weight), and
+ *   3. it lowers the group's squared error by at least clip_min_gain (default 10%) against the best candidate
+ *      that clips nothing; otherwise the unclipped one is kept.
+ * The cap is deliberately tight (JD, 2026-12-01 12:39 PM ET: over-clipping can cost accuracy, so clip only when it
+ * clearly lowers the error, and cap the clipped magnitude and fraction).
+ * This is JD's rule of 2026-12-01: clipping the largest weight is avoided, allowed only when necessary, and bounded.
+ * noclip sets clip_max_count = 0. The counts land in uc_stats (groups, weights, largest clip in steps). */
+typedef struct { double enc, ec; uint16_t hnc, hc; int snc, sc, lnc, lc, cc; float cm, cr; } uc_best;
+static inline void uc_best_init(uc_best *B, uint16_t h0, double e0, int lo0) {
+    B->enc = e0; B->hnc = h0; B->snc = UC_SRC_BASE; B->lnc = lo0; B->ec = INFINITY; B->hc = 0; B->sc = UC_SRC_BASE; B->lc = lo0; B->cc = 0; B->cm = 0.f; B->cr = 0.f;
+}
+/* clipped weights of one group on scale sd (same rounding as the encode); returns the count, mx gets the largest clip */
+static inline int uc_clip_count(const float *w, int n, float sd, int lo, int hi, float *mx, float *rel) {
+    const float inv = 1.0f / sd; int c = 0; float m = 0.f, r = 0.f;
+    for (int k = 0; k < n; k++) { float x = w[k] * inv, q = uc_rclamp(x, (float)lo, (float)hi), d = fabsf(x - q);
+        if (d > 0.5f) { c++; if (d - 0.5f > m) m = d - 0.5f; float rr = d / fabsf(x); if (rr > r) r = rr; } }
+    *mx = m; *rel = r; return c;
+}
+static inline void uc_try(const uc_opts *o, const float *s0, int n, float sd, uint16_t h, int lo, int qmax, float pm, float nm, int srcv, uc_best *B) {
+    const float inv = 1.0f / sd; float xp = pm * inv, xn = nm * inv;
+    int clips = xp > (float)qmax + 0.5f || xn > (float)(-lo) + 0.5f;
+    if (!clips) { double e = uc_sse(s0, n, sd, lo, qmax, B->enc); if (e < B->enc) { B->enc = e; B->hnc = h; B->snc = srcv; B->lnc = lo; } return; }
+    if (o->clip_max_count <= 0) return;
+    if (xp - (float)qmax - 0.5f > o->clip_max_steps || xn - (float)(-lo) - 0.5f > o->clip_max_steps) return;
+    double e = uc_sse(s0, n, sd, lo, qmax, B->ec); if (!(e < B->ec)) return;
+    float mx, rel; int c = uc_clip_count(s0, n, sd, lo, qmax, &mx, &rel);
+    if (c > o->clip_max_count || mx > o->clip_max_steps) return;
+    B->ec = e; B->hc = h; B->sc = srcv; B->lc = lo; B->cc = c; B->cm = mx; B->cr = rel;
+}
 /* Quantize one row with the options' pool. Same arguments as up_quant_row; st may be NULL. */
 static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint8_t *codes, uint16_t *scales, uc_stats *st) {
     int b = o->bits, NG = (cols + UP_G - 1) / UP_G, qmax = up_qmax(b), GB = up_gbytes(b);
@@ -135,23 +177,26 @@ static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint
     memset(codes, 0, (size_t)NG * GB);
     int lo_n = o->neg ? -(qmax + 1) : -qmax;
     for (int gi = 0; gi < NG; gi++) {
-        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
-        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f, pm = 0.f, nm = 0.f;
+        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; if (s0[k] > pm) pm = s0[k]; if (-s0[k] > nm) nm = -s0[k]; }
         /* member 0: the baseline, exactly as up_quant_row */
         float s = m > 0.f ? m / (float)qmax : 1.f; uint16_t h0 = up_f2h(s); float sd0 = up_h2f(h0); int zs0 = !(sd0 > 0.f);
         uint8_t *gp = codes + (size_t)gi * GB;
         double e0 = 0; if (zs0) { for (int k = 0; k < n; k++) e0 += (double)s0[k] * s0[k]; } else e0 = uc_sse_div(s0, n, sd0, -qmax, qmax);
         if (st) { st->groups++; st->sse_base += e0; if (e0 == 0) st->exact_base++; }
         if (m == 0.f) { scales[gi] = h0; uc_put_group(b, gp, s0, n, sd0, -qmax, qmax, 0, 1); if (st) st->exact_groups++; continue; }
-        uint16_t hb = h0; double eb = e0; int src = UC_SRC_BASE, lob = -qmax;
+        uc_best B; uc_best_init(&B, h0, e0, -qmax);
         if (o->search) {
-            float slo = s * o->win_lo, shi = s * o->win_hi; uint16_t hl = up_f2h(slo), hh = up_f2h(shi);
+            float slo = s * o->win_lo, shi = s * o->win_hi;
+            if (o->clip_max_count > 0) {   /* no scale below this can stay inside the clip bound, so the scan starts there */
+                float L = fmaxf(pm / ((float)qmax + 0.5f + o->clip_max_steps), nm / ((float)(-lo_n) + 0.5f + o->clip_max_steps)) * 0.999f;
+                if (L > slo) slo = L;
+            } else slo = fmaxf(pm / ((float)qmax + 0.5f), nm / ((float)(-lo_n) + 0.5f)) * 0.999f;   /* noclip: every scale that clips nothing */
+            uint16_t hl = up_f2h(slo), hh = up_f2h(shi);
             if (hl < 1) hl = 1; if (hh > 0x7bffu) hh = 0x7bffu;
             for (uint32_t h = hl; h <= hh; h++) {
-                if (h == h0 && lo_n == -qmax) continue; float sd = up_h2f((uint16_t)h);
-                if (o->noclip && sd * ((float)qmax + 0.5f) < m) continue;
-                double e = uc_sse(s0, n, sd, lo_n, qmax, eb);
-                if (e < eb) { eb = e; hb = (uint16_t)h; src = UC_SRC_SEARCH; lob = lo_n; }
+                if (h == h0 && lo_n == -qmax) continue;
+                uc_try(o, s0, n, up_h2f((uint16_t)h), (uint16_t)h, lo_n, qmax, pm, nm, UC_SRC_SEARCH, &B);
             }
         }
         if (o->lattice) {
@@ -167,28 +212,30 @@ static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint
             }
             for (int c = 0; c < nc; c++) {
                 uint16_t h = up_f2h(cand[c]); float sd = up_h2f(h); if (!(sd > 0.f) || sd != cand[c] || h > 0x7bffu) continue;   /* only scales f16 holds exactly stay on the lattice */
-                if (o->noclip && sd * ((float)qmax + 0.5f) < m) continue;
-                double e = uc_sse(s0, n, sd, lo_n, qmax, eb);
-                if (e < eb) { eb = e; hb = h; src = UC_SRC_LATTICE; lob = lo_n; }
+                uc_try(o, s0, n, sd, h, lo_n, qmax, pm, nm, UC_SRC_LATTICE, &B);
             }
         }
         if (o->neg && !o->search) {   /* neg alone: the scale that puts the most negative weight on -(qmax + 1) */
-            float pm = 0.f, nm = 0.f; for (int k = 0; k < n; k++) { if (s0[k] > pm) pm = s0[k]; if (-s0[k] > nm) nm = -s0[k]; }
             float sn = fmaxf(pm / (float)qmax, nm / (float)(qmax + 1)); uint16_t h = up_f2h(sn); float sd = up_h2f(h);
-            if (sd > 0.f && h <= 0x7bffu && !(o->noclip && sd * ((float)qmax + 0.5f) < m)) { double e = uc_sse(s0, n, sd, lo_n, qmax, eb); if (e < eb) { eb = e; hb = h; src = UC_SRC_SEARCH; lob = lo_n; } }
+            if (sd > 0.f && h <= 0x7bffu) uc_try(o, s0, n, sd, h, lo_n, qmax, pm, nm, UC_SRC_SEARCH, &B);
         }
+        /* clipping only when necessary: a clipped candidate wins only if it beats the best unclipped one by clip_min_gain */
+        int useclip = B.ec < B.enc * (1.0 - (double)o->clip_min_gain);
+        uint16_t hb = useclip ? B.hc : B.hnc; int src = useclip ? B.sc : B.snc, lob = useclip ? B.lc : B.lnc; double eb = useclip ? B.ec : B.enc;
         if (src == UC_SRC_BASE) { scales[gi] = zs0 ? (uint16_t)0 : h0; uc_put_group(b, gp, s0, n, sd0, -qmax, qmax, zs0, 1); }
         else { scales[gi] = hb; uc_put_group(b, gp, s0, n, up_h2f(hb), lob, qmax, 0, 0); }
         if (st) {
             st->sse += eb; if (eb == 0) st->exact_groups++;
             if (src != UC_SRC_BASE) { st->changed++; if (src == UC_SRC_SEARCH) st->by_search++; else st->by_lattice++; }
             if (src != UC_SRC_BASE && lob < -qmax) { for (int k = 0; k < n; k++) if (up_get(b, gp, k) == 0u) { st->neg_groups++; break; } }
+            if (useclip) { st->clip_groups++; st->clip_weights += (uint64_t)B.cc; if (B.cm > st->clip_steps_max) st->clip_steps_max = B.cm; if (B.cr > st->clip_rel_max) st->clip_rel_max = B.cr; }
         }
     }
 }
 static inline void uc_stats_add(uc_stats *a, const uc_stats *b) {
     a->groups += b->groups; a->changed += b->changed; a->by_search += b->by_search; a->by_lattice += b->by_lattice; a->neg_groups += b->neg_groups;
     a->exact_groups += b->exact_groups; a->exact_base += b->exact_base; a->sse += b->sse; a->sse_base += b->sse_base;
+    a->clip_groups += b->clip_groups; a->clip_weights += b->clip_weights; if (b->clip_steps_max > a->clip_steps_max) a->clip_steps_max = b->clip_steps_max; if (b->clip_rel_max > a->clip_rel_max) a->clip_rel_max = b->clip_rel_max;
 }
 
 /* ---- occupied-lattice measurement (memo 2.6, question 5), per tensor ---- */

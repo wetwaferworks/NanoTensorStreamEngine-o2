@@ -41,7 +41,7 @@ A U-pack is an ordinary `.nq2` version 3 stream (magic `NQ2\0`, block 128) with 
 
 **The recipe, per group of 128 consecutive weights along a row:**
 - `m = max |w|`, `s = m / qmax`, and the stored scale is `s` rounded to binary16 (nearest-even);
-- `q = round(w / scale)`, clamped to ±`qmax`; the stored code is `q + 2^(b−1)` (offset binary), so code 0 is never written;
+- `q = round(w / scale)`, clamped to ±`qmax`; the stored code is `q + 2^(b−1)` (offset binary), so the absmax writer never writes code 0 (the opt-in `neg` recipe of `nq2_uconv` uses it at U4 and U6, allowed by JD on 1 Dec 2026, and never at U8; see [OZAKI-II-CONVERSION.md](OZAKI-II-CONVERSION.md));
 - the decode is `w' = (code − 2^(b−1)) × scale`.
 
 **Packing.**
