@@ -199,7 +199,7 @@ struct sn_model {
      *   SN_XS_PIN=1      (default; =0 off; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
      *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
      *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
-     *   SN_XS_PFX_WHOLE=1 prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
+     *   SN_XS_PFX_WHOLE  (default on for lane=cpu; =0 off; off with the CUDA lane unless =1) prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
      *                    chunk instead of 128-token chunks, so each needed expert is read once per layer per prompt. */
     int pin_on, rt32, pf_whole, pf_max; int pin_n, pin_fallback;
 };
@@ -640,7 +640,7 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
         else m->has_mtp = 1;
     }
     if (bad) { sn_model_close(m); return NULL; }
-    {   /* r32 flags (default off) */
+    {   /* read-path flags: PIN and PFX_WHOLE default on, the rest default off */
         const char *v;
         /* r33 proposal: PIN is on by default (=1); SN_XS_PIN=0 turns it off, =2 also pins the embedding table */
         /* (lane=cpu only: with the CUDA lane planned the non-expert tensors are already CUDA-resident, so PIN would only
@@ -653,7 +653,10 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
             m->pin_on = 0;
         }
         if ((v = getenv("SN_XS_ROUTER32")) && !strcmp(v, "1")) m->rt32 = 1;
-        if ((v = getenv("SN_XS_PFX_WHOLE")) && !strcmp(v, "1")) m->pf_whole = 1;
+        /* whole-prompt prefill is on by default for lane=cpu (measured there: same output, fewer prefill pack reads);
+         * SN_XS_PFX_WHOLE=0 turns it off. With the CUDA lane planned it stays off unless SN_XS_PFX_WHOLE=1 (not measured there). */
+        m->pf_whole = g_pin_gpu ? 0 : 1;
+        if ((v = getenv("SN_XS_PFX_WHOLE"))) { if (!strcmp(v, "0")) m->pf_whole = 0; else if (!strcmp(v, "1")) m->pf_whole = 1; }
         m->pf_max = 2048;
         if ((v = getenv("SN_XS_PFX_MAX")) && atoi(v) >= 1 && atoi(v) <= 65536) m->pf_max = atoi(v);
     }
@@ -707,7 +710,7 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
         }
         fprintf(stderr, "sn_model: SN_XS_ROUTER32=1: fp32 router gates, %.1f MB\n", mb);
     }
-    if (m->pf_whole) fprintf(stderr, "sn_model: SN_XS_PFX_WHOLE=1: whole-prompt expert-major prefill, up to %d tokens per pass\n", m->pf_max);
+    if (getenv("SN_XS_PFX_WHOLE")) fprintf(stderr, "sn_model: SN_XS_PFX_WHOLE=%d: %s\n", m->pf_whole, m->pf_whole ? "whole-prompt expert-major prefill" : "128-token prefill chunks");
     m->state_valid = 1;
     return m;
 }
