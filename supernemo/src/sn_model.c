@@ -195,7 +195,7 @@ struct sn_model {
     sn_rd prd; int prd_ok; int apf_n, apf_pend, *apf_ex, *apf_pb, *apf_ok; sn_pq_res *apf_res; double xs_apf_wait; uint64_t xs_apf_ok, xs_apf_fail;   /* mode 4: guesses read on the prep thread */   /* early fetch for the next MoE layer */
     uint64_t xs_direct, xs_pf_sent, xs_pf_right, xs_pf_pack, xs_pf_pack_bad, xs_pf_adm, xs_pf_dma, xs_pf_dma_bad;
     struct sn_prof *prof; int prof_state;   /* optional profile (env SN_PROF=1); measurement only */
-    /* r32 flags, all bit-identical to off (all default off except SN_XS_PIN, on by default in the r33 proposal):
+    /* Read-path flags, all bit-identical to off (all default off except SN_XS_PIN and SN_XS_PFX_WHOLE, on by default on the CPU lane):
      *   SN_XS_PIN=1      (default; =0 off; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
      *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
      *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
@@ -510,7 +510,7 @@ void sn_model_close(sn_model *m)
     free(m);
 }
 
-static uint64_t g_pin_reserve = 0; static int g_pin_gpu = 0;   /* r33: sn_model_pin_plan */
+static uint64_t g_pin_reserve = 0; static int g_pin_gpu = 0;   /* sn_model_pin_plan */
 void sn_model_pin_plan(long long reserve_bytes, int gpu_lane) { g_pin_reserve = reserve_bytes > 0 ? (uint64_t)reserve_bytes : 0; g_pin_gpu = gpu_lane != 0; }
 
 sn_model *sn_model_open(const char *prefix, const char *shapes, const char *config, int max_pos, int nthreads)
@@ -642,7 +642,7 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
     if (bad) { sn_model_close(m); return NULL; }
     {   /* read-path flags: PIN and PFX_WHOLE default on, the rest default off */
         const char *v;
-        /* r33 proposal: PIN is on by default (=1); SN_XS_PIN=0 turns it off, =2 also pins the embedding table */
+        /* PIN is on by default (=1); SN_XS_PIN=0 turns it off, =2 also pins the embedding table */
         /* (lane=cpu only: with the CUDA lane planned the non-expert tensors are already CUDA-resident, so PIN would only
          * cost host RAM; an explicit SN_XS_PIN=1 or 2 still pins there) */
         int pin_explicit = 0;
@@ -673,7 +673,7 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
                 const sn_tensor *ts[] = { l->in_proj, l->out_proj, l->q, l->k, l->v, l->o, l->fc1, l->fc2, l->sh_up, l->sh_dn, l->eh };
                 for (size_t k = 0; k < sizeof ts / sizeof ts[0]; k++) if (ts[k]) list[nl++] = ts[k];
             }
-            /* r33 fallback: pin only if Available at load >= pin size + the caller's reserve (sn_model_pin_plan: the
+            /* Fallback: pin only if Available at load >= pin size + the caller's reserve (sn_model_pin_plan: the
              * expert cache budget, allocated after open) + margin (SN_XS_PIN_MARGIN_MB, default 4800: the 1.5 GB floor
              * + ~1.1 GB engine buffers + up to ~2.2 GB system file cache from buffered pack reads, measured on an
              * i5-12450H with 16 GB; SN_XS_PIN_MARGIN_MB is the deliberate override, e.g. 1536 for unattended runs).

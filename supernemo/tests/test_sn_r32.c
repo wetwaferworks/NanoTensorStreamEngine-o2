@@ -1,8 +1,8 @@
-/* test_sn_r32.c - the r32 read-path flags must not change a single bit of output.
+/* test_sn_r32.c - the read-path flags must not change a single bit of output.
  *
  *   test_sn_r32 PREFIX SHAPES CONFIG
  *
- * SN_XS_PIN (1: non-expert matrices in RAM, 2: plus the embedding table; r33: on by default, 0 = off, falls back to
+ * SN_XS_PIN (1: non-expert matrices in RAM, 2: plus the embedding table; on by default, 0 = off, falls back to
  * unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB (default 4800), off by default when the CUDA lane is
  * planned; the GPU case is only a flag here, no GPU code runs), SN_XS_ROUTER32 (fp32 router gate) and
  * SN_XS_PFX_WHOLE (whole-prompt expert-major prefill; on by default, 0 = off, and the "flags-off" runs set 0) are each run alone, together, with SN_XS_DIRECT and with the
@@ -198,7 +198,7 @@ int main(int argc, char **argv)
             { "PIN=0, GPU lane planned",               "0",  "1000000", NULL,   0 },
         };
         unsigned long long pmb = (io_pin.pinned + 1048575ull) / 1048576ull;   /* PIN=1 size, rounded up to whole MB */
-        printf("  r33 default PIN: PIN=1 holds %llu bytes (%llu MB rounded up)\n", io_pin.pinned, pmb);
+        printf("  default PIN: PIN=1 holds %llu bytes (%llu MB rounded up)\n", io_pin.pinned, pmb);
         for (size_t c = 0; c < sizeof D / sizeof D[0]; c++) {
             const char *av = D[c].avail; char avb[32];
             if (av && (av[0] == '+' || av[0] == '-')) {
@@ -211,13 +211,13 @@ int main(int argc, char **argv)
             for (int k = 0; k < 3; k++) {
                 memset(&io[k], 0, sizeof io[k]);
                 h[k] = run(argv[1], argv[2], argv[3], TH[k], 0, &io[k]);
-                CHECK(h[k] == ref, "r33 %s at %d lanes: hash %016llx differs from flags-off %016llx", D[c].name, TH[k], (unsigned long long)h[k], (unsigned long long)ref);
-                if (D[c].want_pin == 1) CHECK(io[k].pinned > 0 && io[k].pin_all > 0, "r33 %s at %d lanes: expected pinned, got %llu bytes", D[c].name, TH[k], io[k].pinned);
-                if (D[c].want_pin == 0) CHECK(io[k].pinned == 0 && io[k].pin_all == 0, "r33 %s at %d lanes: expected unpinned, got %llu bytes", D[c].name, TH[k], io[k].pinned);
-                if (D[c].want_pin == 1 && !(D[c].pin && !strcmp(D[c].pin, "2"))) CHECK(io[k].pinned == io_pin.pinned, "r33 %s: pinned %llu != PIN=1 %llu", D[c].name, io[k].pinned, io_pin.pinned);
-                if (D[c].want_pin == 0) CHECK(io[k].disk_all == io_off[k].disk_all, "r33 %s at %d lanes: unpinned disk bytes %llu != flags-off %llu", D[c].name, TH[k], io[k].disk_all, io_off[k].disk_all);
+                CHECK(h[k] == ref, "%s at %d lanes: hash %016llx differs from flags-off %016llx", D[c].name, TH[k], (unsigned long long)h[k], (unsigned long long)ref);
+                if (D[c].want_pin == 1) CHECK(io[k].pinned > 0 && io[k].pin_all > 0, "%s at %d lanes: expected pinned, got %llu bytes", D[c].name, TH[k], io[k].pinned);
+                if (D[c].want_pin == 0) CHECK(io[k].pinned == 0 && io[k].pin_all == 0, "%s at %d lanes: expected unpinned, got %llu bytes", D[c].name, TH[k], io[k].pinned);
+                if (D[c].want_pin == 1 && !(D[c].pin && !strcmp(D[c].pin, "2"))) CHECK(io[k].pinned == io_pin.pinned, "%s: pinned %llu != PIN=1 %llu", D[c].name, io[k].pinned, io_pin.pinned);
+                if (D[c].want_pin == 0) CHECK(io[k].disk_all == io_off[k].disk_all, "%s at %d lanes: unpinned disk bytes %llu != flags-off %llu", D[c].name, TH[k], io[k].disk_all, io_off[k].disk_all);
             }
-            printf("  r33 %-40s hash %016llx %016llx %016llx | pinned %.2f MB\n", D[c].name, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2], io[1].pinned / 1048576.0);
+            printf("  %-40s hash %016llx %016llx %016llx | pinned %.2f MB\n", D[c].name, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2], io[1].pinned / 1048576.0);
         }
         env_set("SN_XS_PIN", NULL); env_set("SN_XS_PIN_AVAIL_MB", NULL); env_set("SN_XS_PIN_MARGIN_MB", NULL); env_set("SN_XS_PFX_WHOLE", NULL); sn_model_pin_plan(0, 0);
     }

@@ -45,7 +45,7 @@ typedef struct sn_model sn_model;
 sn_model *sn_model_open(const char *pack_prefix, const char *shapes_tsv,
                         const char *config_json, int max_pos, int nthreads);
 void sn_model_close(sn_model *m);
-/* r33: what the caller will do after open, for the SN_XS_PIN default (process-wide; set before sn_model_open, not
+/* What the caller will do after open, for the SN_XS_PIN default (process-wide; set before sn_model_open, not
  * thread-safe while opening; default 0, 0):
  *   reserve_bytes  RAM it will commit after open (the hot-expert cache budget): pin only if Available at load >=
  *                  pin size + reserve_bytes + SN_XS_PIN_MARGIN_MB (default 4800; a smaller value is a deliberate
