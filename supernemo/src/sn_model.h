@@ -109,6 +109,10 @@ typedef struct {
 } sn_cache_stats;
 int sn_model_cache(sn_model *m, long long ram_bytes, long long vram_bytes, char *why, int whylen);
 void sn_model_cache_stats(const sn_model *m, sn_cache_stats *s);
+/* Bytes read from the pack files and copied/used from pinned RAM (SN_XS_PIN) so far, and the RAM the pins hold. */
+void sn_model_io_stats(const sn_model *m, unsigned long long *disk, unsigned long long *pin, unsigned long long *pinned);
+/* Read calls that went to the pack files so far (one per batched read, pinned reads excluded). */
+unsigned long long sn_model_io_ops(const sn_model *m);
 
 /* GPU expert stream (JD's standing CUDA design, 2026-11-27; needs sn_model_cuda first and DTC on). Every routed expert goes
  * to the card compressed, is expanded and multiplied there, and its VRAM slot is reused for the next token; the RAM expert

@@ -60,6 +60,8 @@ void sn_pack_close(sn_pack *p)
 {
     if (!p) return;
     for (int i = 0; i < p->n; i++) free(p->t[i].name);
+    if (p->pin) for (int i = 0; i < p->n; i++) { sn_pin *q = &p->pin[i]; free(q->idx); free(q->mn); free(q->sc); free(q->book); free(q->raw); }
+    free(p->pin);
     free(p->t); free(p->ht); free(p->prefix);
     memset(p, 0, sizeof(*p));
 }
@@ -349,6 +351,7 @@ int sn_rd_open(const sn_pack *p, sn_rd *r)
     r->fs = r->fb = NULL;
     r->fs_buf = r->fb_buf = NULL;
     r->dr = NULL;
+    r->n_disk = r->n_pin = r->n_ops = 0;
     snprintf(path, sizeof(path), "%s.nq2", p->prefix);
     r->fs = sn_rd_fopen(path);
     snprintf(bpath, sizeof(bpath), "%s.nq2book", p->prefix);
@@ -383,7 +386,101 @@ int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, u
     s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * p->nsub + g0 * 2;     s[n].dst = mn;  s[n].len = nb * 2; n++;
     s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2; s[n].dst = sc; s[n].len = nb * 2; n++;
     if (book) { s[n].file = 1; s[n].off = t->book_off; s[n].dst = book; s[n].len = p->book_floats * 4; n++; }
-    return sn_dr_readv(r->dr, s, n);
+    if (sn_dr_readv(r->dr, s, n) != 0) return -1;
+    r->n_disk += nb * (p->nsub + 4ull) + (book ? p->book_floats * 4 : 0);
+    return 0;
+}
+
+/* nb blocks from global block g0 of tensor t (idx, mn, sc; book too if not NULL): pinned RAM, else the unbuffered
+ * reader, else the original seek+fread sequence. Counts the bytes on r. 0 / -1. */
+int sn_pq_read_blocks(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
+                      uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
+{
+    if (p->pin && sn_pin_pq(p, r, t, g0, nb, idx, mn, sc, book)) return 0;
+    r->n_ops++;
+    if (r->dr) return sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, book);
+    const uint64_t nsub = p->nsub;
+    if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nb, r->fs) != nb) return -1;
+    if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nb, r->fs) != nb) return -1;
+    if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nb, r->fs) != nb) return -1;
+    if (book && (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats)) return -1;
+    r->n_disk += nb * (nsub + 4ull) + (book ? p->book_floats * 4 : 0);
+    return 0;
+}
+
+/* raw fp16 words [first, first+n) of t: pinned RAM, else unbuffered, else seek+fread. 0 / -1. */
+static int raw_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
+{
+    if (p->pin && sn_pin_raw(p, r, t, first, n, out)) return 0;
+    r->n_ops++;
+    if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, out, n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) return -1; }
+    else if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(out, 2, n, r->fs) != n) return -1;
+    r->n_disk += n * 2;
+    return 0;
+}
+
+/* ---- SN_XS_PIN: tensors held in RAM ---- */
+const sn_pin *sn_pin_of(const sn_pack *p, const sn_tensor *t)
+{
+    if (!p->pin || !t || t < p->t || t >= p->t + p->n) return NULL;
+    const sn_pin *q = &p->pin[t - p->t];
+    return (q->idx || q->raw) ? q : NULL;
+}
+
+int sn_pin_pq(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
+              uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
+{
+    const sn_pin *q = sn_pin_of(p, t);
+    if (!q || !q->idx || g0 < t->block0 || g0 + nb > t->block0 + t->nblocks) return 0;
+    uint64_t b = g0 - t->block0;
+    memcpy(idx, q->idx + b * p->nsub, (size_t)(nb * p->nsub));
+    memcpy(mn, q->mn + b, (size_t)nb * 2);
+    memcpy(sc, q->sc + b, (size_t)nb * 2);
+    if (book) memcpy(book, q->book, (size_t)p->book_floats * 4);
+    r->n_pin += nb * (p->nsub + 4ull) + (book ? p->book_floats * 4 : 0);
+    return 1;
+}
+
+int sn_pin_raw(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
+{
+    const sn_pin *q = sn_pin_of(p, t);
+    if (!q || !q->raw || first + n > t->count) return 0;
+    memcpy(out, q->raw + first, (size_t)n * 2);
+    r->n_pin += n * 2;
+    return 1;
+}
+
+int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t)
+{
+    if (!t || t < p->t || t >= p->t + p->n) return -1;
+    if (sn_pin_of(p, t)) return 0;
+    if (!p->pin) { p->pin = (sn_pin *)calloc((size_t)p->n, sizeof(sn_pin)); if (!p->pin) return -1; }
+    sn_pin q; memset(&q, 0, sizeof q);
+    int ok;
+    uint64_t bytes;
+    if (t->raw) {
+        bytes = t->count * 2;
+        q.raw = (uint16_t *)malloc((size_t)bytes ? (size_t)bytes : 1);
+        ok = q.raw && sn_raw_read16(p, r, t, 0, t->count, q.raw) == 0;
+    } else {
+        uint64_t nb = t->nblocks;
+        bytes = nb * (p->nsub + 4ull) + p->book_floats * 4;
+        q.idx = (uint8_t *)malloc((size_t)(nb * p->nsub) + 1);
+        q.mn = (uint16_t *)malloc((size_t)nb * 2 + 2); q.sc = (uint16_t *)malloc((size_t)nb * 2 + 2);
+        q.book = (float *)malloc((size_t)p->book_floats * 4);
+        ok = q.idx && q.mn && q.sc && q.book;
+        /* in slabs, through the normal read path (not yet pinned, so this reads the disk) */
+        for (uint64_t b = 0; ok && b < nb; ) {
+            uint64_t c = nb - b < 65536 ? nb - b : 65536;
+            ok = sn_pq_read_blocks(p, r, t, t->block0 + b, c, q.idx + b * p->nsub, q.mn + b, q.sc + b, NULL) == 0;
+            b += c;
+        }
+        if (ok) ok = sn_load_book(p, r, t, q.book) == 0;
+    }
+    if (!ok) { free(q.idx); free(q.mn); free(q.sc); free(q.book); free(q.raw); return -1; }
+    p->pin[t - p->t] = q;
+    p->pin_bytes += bytes;
+    return 0;
 }
 
 int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
@@ -394,8 +491,7 @@ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
     if (t->raw) {
         uint16_t *tmp = (uint16_t *)malloc(n * 2);
         if (!tmp) return -1;
-        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, tmp, n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { free(tmp); return -1; } }
-        else if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(tmp, 2, n, r->fs) != n) { free(tmp); return -1; }
+        if (raw_read(p, r, t, first, n, tmp) != 0) { free(tmp); return -1; }
         for (uint64_t i = 0; i < n; i++) out[i] = sn_f16_to_f32(tmp[i]);
         free(tmp);
         return 0;
@@ -410,14 +506,7 @@ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
     float *book = (float *)malloc(p->book_floats * 4);
     float *blk = (float *)malloc((size_t)B * 4);
     if (!idx || !mn || !sc || !book || !blk) { free(idx); free(mn); free(sc); free(book); free(blk); return -1; }
-    int rc = 0;
-    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, book);
-    else {
-    if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
-    if (!rc && (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats)) rc = -1;
-    }
+    int rc = sn_pq_read_blocks(p, r, t, g0, nbk, idx, mn, sc, book);
     if (!rc) {
         for (uint64_t b = 0; b < nbk; b++) {
             float m = sn_f16_to_f32(mn[b]), s = sn_f16_to_f32(sc[b]);
@@ -443,9 +532,11 @@ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
 int sn_load_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, float *book)
 {
     if (t->raw) return -1;
-    if (r->dr) { sn_dr_seg s = { 1, t->book_off, book, p->book_floats * 4 }; return sn_dr_readv(r->dr, &s, 1); }
-    if (seek64(r->fb, t->book_off) != 0) return -1;
-    return fread(book, 4, p->book_floats, r->fb) == p->book_floats ? 0 : -1;
+    if (p->pin) { const sn_pin *q = sn_pin_of(p, t); if (q && q->book) { memcpy(book, q->book, (size_t)p->book_floats * 4); r->n_pin += p->book_floats * 4; return 0; } }
+    if (r->dr) { sn_dr_seg s = { 1, t->book_off, book, p->book_floats * 4 }; if (sn_dr_readv(r->dr, &s, 1) != 0) return -1; }
+    else if (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats) return -1;
+    r->n_disk += p->book_floats * 4;
+    return 0;
 }
 
 #define SN_SLAB 1024u
@@ -470,12 +561,7 @@ int sn_pq_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t,
     for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
         uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
         uint64_t g0 = t->block0 + bs;
-        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
-        else {
-        if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nb, r->fs) != nb) { rc = -1; break; }
-        if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nb, r->fs) != nb) { rc = -1; break; }
-        if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nb, r->fs) != nb) { rc = -1; break; }
-        }
+        if (sn_pq_read_blocks(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; }
         for (uint64_t b = 0; b < nb; b++) {
             const uint64_t bf0 = (bs + b) * B;
             uint64_t cur = bf0 > flat0 ? bf0 : flat0;
@@ -517,8 +603,7 @@ int sn_raw_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols,
     for (int a = r0; a < r1 && !rc; a += rows_per) {
         int b = a + rows_per < r1 ? a + rows_per : r1;
         size_t n = (size_t)(b - a) * (size_t)cols;
-        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
-        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
+        if (raw_read(p, r, t, (uint64_t)a * (uint64_t)cols, n, buf) != 0) { rc = -1; break; }
         for (int row = a; row < b; row++) {
             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
             double acc = 0.0;
@@ -532,11 +617,31 @@ int sn_raw_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols,
 
 int sn_raw_read16(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
 {
-    (void)p;
     if (!t->raw || first + n > t->count) return -1;
-    if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, out, n * 2 }; return sn_dr_readv(r->dr, &s, 1); }
-    if (seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
-    return fread(out, 2, n, r->fs) == n ? 0 : -1;
+    return raw_read(p, r, t, first, n, out);
+}
+
+/* blocks b_lo .. b_lo+nbk (tensor-local; idx/mn/sc start at b_lo) expanded, weights [first, first+n) written to out */
+static void expand_blocks(const sn_pack *p, const float *book, uint64_t b_lo, uint64_t nbk, const uint8_t *idx,
+                          const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out, float *blk)
+{
+    uint32_t B = p->block, nsub = p->nsub, d = p->pq_d ? p->pq_d : B, E = p->entries;
+    for (uint64_t b = 0; b < nbk; b++) {
+        float m = sn_f16_to_f32(mn[b]), sv = sn_f16_to_f32(sc[b]);
+        if (p->pq_d) {
+            for (uint32_t sub = 0; sub < nsub; sub++) {
+                const float *c = book + ((uint64_t)sub * E + idx[b * nsub + sub]) * d;
+                for (uint32_t i = 0; i < d; i++) blk[sub * d + i] = m + sv * c[i];
+            }
+        } else {
+            const float *c = book + (uint64_t)idx[b * nsub] * B;
+            for (uint32_t i = 0; i < B; i++) blk[i] = m + sv * c[i];
+        }
+        uint64_t w0 = (b_lo + b) * B;
+        uint64_t lo = w0 < first ? first : w0;
+        uint64_t hi = w0 + B > first + n ? first + n : w0 + B;
+        for (uint64_t w = lo; w < hi; w++) out[w - first] = blk[w - w0];
+    }
 }
 
 /* Like sn_expand, but the tensor's book is already in memory (loaded once with sn_load_book), so expanding
@@ -549,16 +654,19 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
     if (t->raw) {
         enum { CH = 8192 };
         uint16_t tmp[CH];
-        if (seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
+        const int pinned = sn_pin_of(p, t) != NULL;
+        if (!pinned && seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
         for (uint64_t done = 0; done < n; ) {
             uint64_t c = n - done < CH ? n - done : CH;
-            if (fread(tmp, 2, c, r->fs) != c) return -1;
+            if (pinned) sn_pin_raw(p, r, t, first + done, c, tmp);
+            else if (fread(tmp, 2, c, r->fs) != c) return -1;
+            else r->n_disk += c * 2;
             for (uint64_t i = 0; i < c; i++) out[done + i] = sn_f16_to_f32(tmp[i]);
             done += c;
         }
         return 0;
     }
-    uint32_t B = p->block, nsub = p->nsub, d = p->pq_d ? p->pq_d : B, E = p->entries;
+    uint32_t B = p->block, nsub = p->nsub;
     uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B, nbk = b_hi - b_lo;
     if (b_hi > t->nblocks) return -1;
     uint64_t g0 = t->block0 + b_lo;
@@ -566,31 +674,24 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
     uint16_t *mn = (uint16_t *)malloc(nbk * 2), *sc = (uint16_t *)malloc(nbk * 2);
     float *blk = (float *)malloc((size_t)B * 4);
     if (!idx || !mn || !sc || !blk) { free(idx); free(mn); free(sc); free(blk); return -1; }
-    int rc = 0;
-    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, NULL);
-    else {
-    if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
-    }
-    if (!rc) {
-        for (uint64_t b = 0; b < nbk; b++) {
-            float m = sn_f16_to_f32(mn[b]), sv = sn_f16_to_f32(sc[b]);
-            if (p->pq_d) {
-                for (uint32_t sub = 0; sub < nsub; sub++) {
-                    const float *c = book + ((uint64_t)sub * E + idx[b * nsub + sub]) * d;
-                    for (uint32_t i = 0; i < d; i++) blk[sub * d + i] = m + sv * c[i];
-                }
-            } else {
-                const float *c = book + (uint64_t)idx[b * nsub] * B;
-                for (uint32_t i = 0; i < B; i++) blk[i] = m + sv * c[i];
-            }
-            uint64_t w0 = (b_lo + b) * B;
-            uint64_t lo = w0 < first ? first : w0;
-            uint64_t hi = w0 + B > first + n ? first + n : w0 + B;
-            for (uint64_t w = lo; w < hi; w++) out[w - first] = blk[w - w0];
-        }
-    }
+    int rc = sn_pq_read_blocks(p, r, t, g0, nbk, idx, mn, sc, NULL);
+    if (!rc) expand_blocks(p, book, b_lo, nbk, idx, mn, sc, first, n, out, blk);
     free(idx); free(mn); free(sc); free(blk);
     return rc;
+}
+
+int sn_expand_mem(const sn_pack *p, const sn_tensor *t, const float *book, uint64_t blk0, uint64_t nbk,
+                  const uint8_t *idx, const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out)
+{
+    if (t->raw || first + n > t->count) return -1;
+    if (n == 0) return 0;
+    uint32_t B = p->block;
+    uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B;
+    if (b_lo < blk0 || b_hi > blk0 + nbk || b_hi > t->nblocks) return -1;
+    float *blk = (float *)malloc((size_t)B * 4);
+    if (!blk) return -1;
+    uint64_t o = b_lo - blk0;
+    expand_blocks(p, book, b_lo, b_hi - b_lo, idx + o * p->nsub, mn + o, sc + o, first, n, out, blk);
+    free(blk);
+    return 0;
 }

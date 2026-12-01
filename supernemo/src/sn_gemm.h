@@ -17,6 +17,8 @@ typedef struct sn_gemm sn_gemm;
 /* max_cols: the largest K of any matrix it will multiply. nthreads = lanes of the borrowed pool. */
 sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t max_cols);
 void sn_gemm_close(sn_gemm *g);
+/* bytes this GEMM's lane readers took from the pack files and from pinned RAM (call between products) */
+void sn_gemm_io(const sn_gemm *g, unsigned long long *disk, unsigned long long *pin, unsigned long long *ops);
 
 /* act: 0 none, 1 GELU (erf), 2 ReLU squared. bias may be NULL. K must be a multiple of 8.
  * Returns 0; -1 read failure; -2 bad shape. */

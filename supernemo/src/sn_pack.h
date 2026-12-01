@@ -41,9 +41,17 @@ typedef struct {
     int n;
     int *ht;                               /* open-addressing name table */
     int ht_cap;
+    struct sn_pin *pin;                    /* SN_XS_PIN=1: [n] RAM copies of pinned tensors (NULL when off); built
+                                              single-threaded before any reader runs, read-only afterwards */
+    uint64_t pin_bytes;                    /* RAM held by pinned copies */
 } sn_pack;
 
-typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
+/* A pinned tensor: the exact bytes of the pack held in RAM (packed: idx/mn/sc of all its blocks plus its book;
+ * raw: its fp16 words). Readers copy from here instead of the disk, so every kernel sees identical bytes. */
+typedef struct sn_pin { uint8_t *idx; uint16_t *mn, *sc; float *book; uint16_t *raw; } sn_pin;
+
+typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; uint64_t n_disk, n_pin, n_ops; } sn_rd;  /* n_disk / n_pin: bytes this handle read from
+                                                                            the pack files / copied from pinned RAM (owner thread only, no atomics) */  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
                                                                             dr: unbuffered overlapped reader when SN_XS_DIRECT=1, else NULL */
 
 /* Returns 0 on success; on failure prints a plain reason to stderr. */
@@ -53,6 +61,22 @@ const sn_tensor *sn_pack_find(const sn_pack *p, const char *name);
 
 int sn_rd_open(const sn_pack *p, sn_rd *r);
 void sn_rd_close(sn_rd *r);
+
+/* SN_XS_PIN (default off): keep tensor t's bytes in RAM; later reads of t through any sn_rd are served from that copy
+ * (bit-identical: same bytes). Call before readers run (not thread-safe while building). 0 / -1. */
+int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t);
+const sn_pin *sn_pin_of(const sn_pack *p, const sn_tensor *t);   /* NULL if t is not pinned */
+/* Serve a packed range (nb blocks from global block g0; book may be NULL) or a raw range from the pin; 1 = served. */
+int sn_pin_pq(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
+              uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
+int sn_pin_raw(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out);
+/* nb blocks of t from global block g0 (book too if not NULL): pin, else SN_XS_DIRECT reader, else seek+fread. 0 / -1. */
+int sn_pq_read_blocks(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
+                      uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
+/* sn_expand_book's arithmetic on blocks already in memory: idx/mn/sc hold tensor-local blocks [blk0, blk0 + nbk).
+ * Weights [first, first + n) must lie inside them. Bit-identical to sn_expand_book. 0 / -1. */
+int sn_expand_mem(const sn_pack *p, const sn_tensor *t, const float *book, uint64_t blk0, uint64_t nbk,
+                  const uint8_t *idx, const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out);
 
 /* Through r->dr (must be non-NULL): read nb blocks from global block g0 of the packed index body
  * (idx nb*nsub bytes, mn and sc nb*2 bytes each) and, if book is not NULL, tensor t's book,

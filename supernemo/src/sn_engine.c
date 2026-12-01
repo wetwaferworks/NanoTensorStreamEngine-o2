@@ -265,6 +265,7 @@ static int run_templated(engine *e, const char *text, int think_on, const float 
     free(erow);
     if (prc != 0) { free(ids); engine_reset(e); printf("ERROR forward pass failed during prompt; state reset\n"); fflush(stdout); return -1; }
     double prefill_ms = now_ms() - t0;
+    unsigned long long io_pf_disk = 0, io_pf_pin = 0; sn_model_io_stats(e->m, &io_pf_disk, &io_pf_pin, NULL); unsigned long long io_pf_ops = sn_model_io_ops(e->m);
     e->pos += n;
     if (!e->quiet) { printf("PREFILL tokens=%d ms=%.0f tps=%.3f\n", n, prefill_ms, prefill_ms > 0 ? n / (prefill_ms / 1000.0) : 0.0); fflush(stdout); }
     free(ids);
@@ -320,6 +321,16 @@ static int run_templated(engine *e, const char *text, int think_on, const float 
         if (e->spec_on) printf("SPEC cycles=%ld drafted=%ld accepted=%ld accept_rate=%.3f\n", sc, sd, sa, sd ? (double)sa / (double)sd : 0.0);
         if (cs.ram_budget || cs.gpu_bytes)
             printf("CACHE ram_hits=%llu gpu_hits=%llu misses=%llu admits=%llu evicts=%llu ram_mb=%.1f gpu_mb=%.1f experts=%d\n", (unsigned long long)cs.hits_ram, (unsigned long long)cs.hits_gpu, (unsigned long long)cs.misses, (unsigned long long)cs.admits, (unsigned long long)cs.evicts, cs.ram_bytes / 1048576.0, cs.gpu_bytes / 1048576.0, cs.ram_experts);
+    }
+    {   /* SN_XS_IOSTATS=1: engine-side byte counters (pack-file bytes vs pinned-RAM bytes), split at the end of prefill */
+        const char *iv = getenv("SN_XS_IOSTATS");
+        if (iv && !strcmp(iv, "1")) {
+            unsigned long long d = 0, q = 0, pr = 0; sn_model_io_stats(e->m, &d, &q, &pr);
+            unsigned long long ops = sn_model_io_ops(e->m);
+            printf("IO disk_bytes=%llu pin_bytes=%llu prefill_disk_bytes=%llu prefill_pin_bytes=%llu decode_disk_bytes=%llu decode_pin_bytes=%llu prefill_read_calls=%llu decode_read_calls=%llu pinned_mb=%.1f disk_per_prompt_tok=%.0f disk_per_gen_tok=%.0f\n",
+                   d, q, io_pf_disk, io_pf_pin, d - io_pf_disk, q - io_pf_pin, io_pf_ops, ops - io_pf_ops, pr / 1048576.0,
+                   n ? (double)io_pf_disk / n : 0.0, generated ? (double)(d - io_pf_disk) / generated : 0.0);
+        }
     }
     {
         sn_xs_info xi; sn_model_gpu_experts_info(e->m, &xi);

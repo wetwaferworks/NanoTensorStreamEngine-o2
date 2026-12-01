@@ -135,13 +135,21 @@ void sn_axpy(float *y, float a, const float *x, int n)
 
 /* ------------------------------------------------------------ the pack-backed product */
 
-typedef struct { sn_rd rd; float *book; float *wbuf; const sn_tensor *booked; } glane;
+/* SN_XS_DIRECT_PF=1 (default off): a lane reads its packed rows in windows of up to GW_BLOCKS blocks (2 MiB of
+ * indexes) and expands each 32-row chunk from memory, instead of one small synchronous read per 32-row chunk; with
+ * SN_XS_DIRECT the window is one batch of overlapped unbuffered reads. Same bytes, same expansion: bit-identical. */
+#define GW_BLOCKS 32768u
+typedef struct {
+    sn_rd rd; float *book; float *wbuf; const sn_tensor *booked;
+    uint8_t *widx; uint16_t *wmn, *wsc; const sn_tensor *wt; uint64_t wb0, wb1;   /* the window: tensor-local blocks [wb0, wb1) of wt */
+} glane;
 
 struct sn_gemm {
     const sn_pack *pack;
     nemo_pool *pool;
     int nthreads;
     glane *lanes;
+    int pf;           /* SN_XS_DIRECT_PF */
 };
 
 static int lane_of(int n_items, int nthreads, int begin)
@@ -155,8 +163,17 @@ static int lane_of(int n_items, int nthreads, int begin)
 void sn_gemm_close(sn_gemm *g)
 {
     if (!g) return;
-    if (g->lanes) for (int i = 0; i < g->nthreads; i++) { sn_rd_close(&g->lanes[i].rd); free(g->lanes[i].book); free(g->lanes[i].wbuf); }
+    if (g->lanes) for (int i = 0; i < g->nthreads; i++) { sn_rd_close(&g->lanes[i].rd); free(g->lanes[i].book); free(g->lanes[i].wbuf); free(g->lanes[i].widx); free(g->lanes[i].wmn); free(g->lanes[i].wsc); }
     free(g->lanes); free(g);
+}
+
+void sn_gemm_io(const sn_gemm *g, unsigned long long *disk, unsigned long long *pin, unsigned long long *ops)
+{
+    unsigned long long d = 0, q = 0, o = 0;
+    if (g && g->lanes) for (int i = 0; i < g->nthreads; i++) { d += g->lanes[i].rd.n_disk; q += g->lanes[i].rd.n_pin; o += g->lanes[i].rd.n_ops; }
+    if (ops) *ops = o;
+    if (disk) *disk = d;
+    if (pin) *pin = q;
 }
 
 sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t max_cols)
@@ -171,6 +188,12 @@ sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t ma
         g->lanes[i].book = (float *)malloc(p->book_floats * sizeof(float));
         g->lanes[i].wbuf = (float *)malloc((size_t)CHUNK_ROWS * max_cols * sizeof(float));
         if (!g->lanes[i].book || !g->lanes[i].wbuf) { sn_gemm_close(g); return NULL; }
+    }
+    g->pf = sn_dr_flag("SN_XS_DIRECT_PF");
+    if (g->pf) for (int i = 0; i < g->nthreads; i++) {
+        glane *l = &g->lanes[i];
+        l->widx = (uint8_t *)malloc((size_t)GW_BLOCKS * p->nsub); l->wmn = (uint16_t *)malloc((size_t)GW_BLOCKS * 2); l->wsc = (uint16_t *)malloc((size_t)GW_BLOCKS * 2);
+        if (!l->widx || !l->wmn || !l->wsc) { sn_gemm_close(g); return NULL; }
     }
     return g;
 }
@@ -189,9 +212,23 @@ static void gemm_job(void *vc, int b, int e)
         if (sn_load_book(g->pack, &ln->rd, c->t, ln->book) != 0) { c->fail = 1; return; }
         ln->booked = c->t;
     }
+    const uint32_t B = g->pack->block;
+    const int win = g->pf && !c->t->raw && (uint64_t)CHUNK_ROWS * c->K <= (uint64_t)(GW_BLOCKS - 2) * B;
+    /* the last block this lane needs: windows never read past the lane's own rows */
+    const uint64_t lane_end = win ? ((uint64_t)(e * CHUNK_ROWS < c->R ? e * CHUNK_ROWS : c->R) * c->K + B - 1) / B : 0;
     for (int ch = b; ch < e; ch++) {
         int r0 = ch * CHUNK_ROWS, r1 = r0 + CHUNK_ROWS < c->R ? r0 + CHUNK_ROWS : c->R;
-        if (sn_expand_book(g->pack, &ln->rd, c->t, ln->book, (uint64_t)r0 * c->K, (uint64_t)(r1 - r0) * c->K, ln->wbuf) != 0) { c->fail = 1; return; }
+        uint64_t first = (uint64_t)r0 * c->K, n = (uint64_t)(r1 - r0) * c->K;
+        if (win) {
+            uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B;
+            if (ln->wt != c->t || b_lo < ln->wb0 || b_hi > ln->wb1) {
+                uint64_t nb = lane_end - b_lo < GW_BLOCKS ? lane_end - b_lo : GW_BLOCKS;
+                ln->wt = NULL;
+                if (sn_pq_read_blocks(g->pack, &ln->rd, c->t, c->t->block0 + b_lo, nb, ln->widx, ln->wmn, ln->wsc, NULL) != 0) { c->fail = 1; return; }
+                ln->wt = c->t; ln->wb0 = b_lo; ln->wb1 = b_lo + nb;
+            }
+            if (sn_expand_mem(g->pack, c->t, ln->book, ln->wb0, ln->wb1 - ln->wb0, ln->widx, ln->wmn, ln->wsc, first, n, ln->wbuf) != 0) { c->fail = 1; return; }
+        } else if (sn_expand_book(g->pack, &ln->rd, c->t, ln->book, first, n, ln->wbuf) != 0) { c->fail = 1; return; }
         sn_gemm_rows(ln->wbuf, r1 - r0, c->K, c->X, c->N, c->bias, r0, c->R, c->Y, c->act);
     }
 }

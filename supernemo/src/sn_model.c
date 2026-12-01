@@ -119,6 +119,8 @@ typedef struct {
     size_t ew_cap, g_cap, u_cap;
     float *T; size_t t_cap;   /* DTC tables (grown on demand) */
     int ok;
+    /* SN_XS_READAHEAD=1: one expert (up+dn) prefetched from the pack for this lane */
+    sn_pq_res ra_up, ra_dn; int ra_li, ra_ex, ra_ok;
 } lane_t;
 
 typedef struct {
@@ -132,6 +134,7 @@ typedef struct {
     /* moe */
     const sn_tensor *fc1, *fc2, *sh_up, *sh_dn, *gate_t;
     uint16_t *gate_w;                   /* resident fp16 [E][hidden] */
+    float *gate_f;                      /* SN_XS_ROUTER32=1: the same gate as fp32 (exact widening), else NULL */
     float *gate_bias;
     const sn_tensor **eup, **edn;       /* [E] */
     /* MTP head: the first layer carries the fusion (eh_proj, enorm, hnorm), the last the closing norm */
@@ -187,10 +190,18 @@ struct sn_model {
     int xs_on;
     int *xs_oidx, *xs_list, *xs_slot; unsigned char *xs_done;
     int xs_nopf, xs_nopin, xs_nocap;    /* the three speed-ups below are on unless switched off (sn_model_stream_options, SN_XS_*=0) */
+    int xs_bigread, xs_readahead, xs_overlap;  /* pack-read / staging-fill opts; default OFF; SN_XS_BIGREAD / SN_XS_READAHEAD / SN_XS_OVERLAP=1 */
     int *xs_next; float *xs_ph, *xs_ptw; int *xs_ptop, *xs_pfx, *xs_pfl_keys, *xs_pfpb, *xs_pfok, *xs_pfl_src; sn_pq_res *xs_pfres; int xs_pfn, xs_pfli, xs_pfmode;
     sn_rd prd; int prd_ok; int apf_n, apf_pend, *apf_ex, *apf_pb, *apf_ok; sn_pq_res *apf_res; double xs_apf_wait; uint64_t xs_apf_ok, xs_apf_fail;   /* mode 4: guesses read on the prep thread */   /* early fetch for the next MoE layer */
     uint64_t xs_direct, xs_pf_sent, xs_pf_right, xs_pf_pack, xs_pf_pack_bad, xs_pf_adm, xs_pf_dma, xs_pf_dma_bad;
     struct sn_prof *prof; int prof_state;   /* optional profile (env SN_PROF=1); measurement only */
+    /* r32 flags, all default off and bit-identical to off:
+     *   SN_XS_PIN=1      every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
+     *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
+     *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
+     *   SN_XS_PFX_WHOLE=1 prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
+     *                    chunk instead of 128-token chunks, so each needed expert is read once per layer per prompt. */
+    int pin_on, rt32, pf_whole, pf_max; int pin_n;
 };
 
 /* ------------------------------------------------------------------ profile
@@ -234,6 +245,7 @@ typedef struct {
     sn_model *m; const sn_tensor *t; const float *book; int rows, cols, nv, ng; int fail;
     sn_mv mv;
     float *Y;
+    const sn_pq_res *res;   /* SN_XS_PIN: the pinned bytes, multiplied in place (no copy), else NULL */
 } lin_ctx;
 
 static void lin_rows_job(void *vc, int b, int e)
@@ -243,8 +255,13 @@ static void lin_rows_job(void *vc, int b, int e)
     lane_t *ln = &m->lanes[lane_of(c->rows, m->nthreads, b)];
     sn_mv mv = c->mv;
     for (int v = 0; v < c->nv; v++) mv.y[v] = c->Y + (size_t)v * c->rows + b;
-    int rc = c->t->raw ? sn_rawk_rows(&m->pack, &ln->rd, c->t, c->cols, &mv, b, e)
-                       : sn_pqk_rows(&m->pack, &ln->rd, c->t, c->book, c->cols, &mv, b, e);
+    int rc;
+    if (c->res) {
+        rc = sn_pqk_rows_res(&m->pack, c->res, c->t, c->cols, &mv, b, e);
+        uint64_t f0 = (uint64_t)b * (uint64_t)c->cols, f1 = (uint64_t)e * (uint64_t)c->cols, B = m->pack.block;
+        ln->rd.n_pin += (((f1 + B - 1) / B) - f0 / B) * (m->pack.nsub + 4ull);
+    } else rc = c->t->raw ? sn_rawk_rows(&m->pack, &ln->rd, c->t, c->cols, &mv, b, e)
+                          : sn_pqk_rows(&m->pack, &ln->rd, c->t, c->book, c->cols, &mv, b, e);
     if (rc) c->fail = 1;
 }
 
@@ -279,9 +296,17 @@ static int lin_n(sn_model *m, const sn_tensor *t, const float *X, int nv, float 
     lin_ctx c; memset(&c, 0, sizeof c);
     c.m = m; c.t = t; c.rows = rows; c.cols = cols; c.nv = nv; c.Y = Y; c.mv.nv = nv;
     for (int v = 0; v < nv; v++) c.mv.x[v] = X + (size_t)v * cols;
+    sn_pq_res pres_;
+    const sn_pin *pn = m->pin_on ? sn_pin_of(&m->pack, t) : NULL;
+    if (pn && pn->idx) {
+        memset(&pres_, 0, sizeof pres_);
+        pres_.idx = pn->idx; pres_.mn = pn->mn; pres_.sc = pn->sc; pres_.book = pn->book; pres_.nblocks = t->nblocks;
+        c.res = &pres_;
+    }
     if (!t->raw) {
-        if (sn_load_book(&m->pack, &m->main_rd, t, m->book_shared) != 0) return -1;
-        c.book = m->book_shared;
+        if (c.res) c.book = pn->book;
+        else if (sn_load_book(&m->pack, &m->main_rd, t, m->book_shared) != 0) return -1;
+        else c.book = m->book_shared;
         for (int v = 0; v < nv; v++) {
             double *Pv = m->P + (size_t)v * ((size_t)m->maxcols + 1);
             Pv[0] = 0.0;
@@ -362,7 +387,33 @@ static void fx_job(void *vc, int b, int e)
     }
 }
 
-typedef struct { const uint16_t *w; const float *x; float *s; int H; } gate_ctx;
+typedef struct { const uint16_t *w; const float *x; float *s; int H; const float *wf; } gate_ctx;
+
+/* SN_XS_ROUTER32: the fp32 copy holds exactly sn_f16_lut[w] per weight and each expert's sum runs in the same order
+ * with the same double operations, so the scores are bit-identical; 4 experts share a pass for instruction overlap. */
+static void gate32_job(void *vc, int b, int e)
+{
+    gate_ctx *c = (gate_ctx *)vc;
+    const int H = c->H;
+    const float *x = c->x;
+    int ex = b;
+    for (; ex + 4 <= e; ex += 4) {
+        const float *w0 = c->wf + (size_t)ex * (size_t)H, *w1 = w0 + H, *w2 = w1 + H, *w3 = w2 + H;
+        double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+        for (int j = 0; j < H; j++) {
+            double xj = (double)x[j];
+            a0 += (double)w0[j] * xj; a1 += (double)w1[j] * xj; a2 += (double)w2[j] * xj; a3 += (double)w3[j] * xj;
+        }
+        c->s[ex] = sn_sigmoid((float)a0); c->s[ex + 1] = sn_sigmoid((float)a1);
+        c->s[ex + 2] = sn_sigmoid((float)a2); c->s[ex + 3] = sn_sigmoid((float)a3);
+    }
+    for (; ex < e; ex++) {
+        const float *w = c->wf + (size_t)ex * (size_t)H;
+        double a = 0.0;
+        for (int j = 0; j < H; j++) a += (double)w[j] * (double)x[j];
+        c->s[ex] = sn_sigmoid((float)a);
+    }
+}
 
 static void gate_job(void *vc, int b, int e)
 {
@@ -383,8 +434,8 @@ static int route_token(sn_model *m, int layer, const float *x_in, int *top, floa
     const layer_t *l = &m->L[layer];
     int H = g->hidden, E = g->moe_experts, K = g->moe_topk;
     float *s = m->gsc;
-    gate_ctx gc = { l->gate_w, x_in, s, H };
-    nemo_pool_for(&m->pool, E, gate_job, &gc);
+    gate_ctx gc = { l->gate_w, x_in, s, H, l->gate_f };
+    nemo_pool_for(&m->pool, E, l->gate_f ? gate32_job : gate_job, &gc);
     unsigned char *taken = (unsigned char *)calloc((size_t)E, 1);
     if (!taken) return -1;
     float sum = 0.0f;
@@ -435,7 +486,7 @@ void sn_model_close(sn_model *m)
     if (m->L) for (int i = 0; i < m->n_all; i++) {
         layer_t *l = &m->L[i];
         free(l->norm_w); free(l->conv_w); free(l->conv_b); free(l->a_log); free(l->dvec);
-        free(l->dt_bias); free(l->gnorm_w); free(l->gate_w); free(l->gate_bias);
+        free(l->dt_bias); free(l->gnorm_w); free(l->gate_w); free(l->gate_f); free(l->gate_bias);
         free(l->eup); free(l->edn); free(l->enorm_w); free(l->hnorm_w); free(l->fin_w);
     }
     if (m->mam) for (int i = 0; i < m->n_all; i++) if (m->mam[i].ssm_state) nemo_mamba_state_free(&m->mam[i]);
@@ -446,7 +497,7 @@ void sn_model_close(sn_model *m)
     }
     sn_cuda_close(m->cuda);
     sn_gemm_close(m->gm);
-    if (m->lanes) for (int i = 0; i < m->nthreads; i++) { sn_rd_close(&m->lanes[i].rd); free(m->lanes[i].book); free(m->lanes[i].mid); free(m->lanes[i].pmid); free(m->lanes[i].ew); free(m->lanes[i].G); free(m->lanes[i].U); free(m->lanes[i].T); }
+    if (m->lanes) for (int i = 0; i < m->nthreads; i++) { sn_res_free(&m->lanes[i].ra_up); sn_res_free(&m->lanes[i].ra_dn); sn_rd_close(&m->lanes[i].rd); free(m->lanes[i].book); free(m->lanes[i].mid); free(m->lanes[i].pmid); free(m->lanes[i].ew); free(m->lanes[i].G); free(m->lanes[i].U); free(m->lanes[i].T); }
     sn_rd_close(&m->main_rd);
     free(m->lanes); free(m->L); free(m->mam); free(m->att); free(m->normf_w);
     free(m->gsc); free(m->P); free(m->book_shared); free(m->Tbuf);
@@ -586,8 +637,62 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
         else m->has_mtp = 1;
     }
     if (bad) { sn_model_close(m); return NULL; }
+    {   /* r32 flags (default off) */
+        const char *v;
+        if ((v = getenv("SN_XS_PIN")) && (!strcmp(v, "1") || !strcmp(v, "2"))) m->pin_on = atoi(v);
+        if ((v = getenv("SN_XS_ROUTER32")) && !strcmp(v, "1")) m->rt32 = 1;
+        if ((v = getenv("SN_XS_PFX_WHOLE")) && !strcmp(v, "1")) m->pf_whole = 1;
+        m->pf_max = 2048;
+        if ((v = getenv("SN_XS_PFX_MAX")) && atoi(v) >= 1 && atoi(v) <= 65536) m->pf_max = atoi(v);
+    }
+    if (m->pin_on) {
+        const sn_tensor *list[16]; int nl, failed = 0;
+        nl = 0; list[nl++] = m->head; if (m->pin_on == 2) list[nl++] = m->emb;
+        for (int k = 0; k < nl; k++) { if (sn_pack_pin(&m->pack, &m->main_rd, list[k]) == 0) m->pin_n++; else failed++; }
+        for (int i = 0; i < m->n_all; i++) {
+            const layer_t *l = &m->L[i];
+            const sn_tensor *ts[] = { l->in_proj, l->out_proj, l->q, l->k, l->v, l->o, l->fc1, l->fc2, l->sh_up, l->sh_dn, l->eh };
+            for (size_t k = 0; k < sizeof ts / sizeof ts[0]; k++) if (ts[k]) { if (sn_pack_pin(&m->pack, &m->main_rd, ts[k]) == 0) m->pin_n++; else failed++; }
+        }
+        fprintf(stderr, "sn_model: SN_XS_PIN=%d: %d non-expert tensors pinned in RAM, %.1f MB%s\n", m->pin_on, m->pin_n,
+                m->pack.pin_bytes / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
+    }
+    if (m->rt32) {
+        int E = g->moe_experts; size_t eh = (size_t)E * (size_t)H; double mb = 0;
+        for (int i = 0; i < m->n_all; i++) {
+            layer_t *l = &m->L[i];
+            if (!l->gate_w) continue;
+            l->gate_f = (float *)malloc(eh * 4);
+            if (!l->gate_f) continue;   /* that layer keeps the fp16 path: same scores */
+            for (size_t j = 0; j < eh; j++) l->gate_f[j] = sn_f16_lut[l->gate_w[j]];
+            mb += eh * 4 / 1048576.0;
+        }
+        fprintf(stderr, "sn_model: SN_XS_ROUTER32=1: fp32 router gates, %.1f MB\n", mb);
+    }
+    if (m->pf_whole) fprintf(stderr, "sn_model: SN_XS_PFX_WHOLE=1: whole-prompt expert-major prefill, up to %d tokens per pass\n", m->pf_max);
     m->state_valid = 1;
     return m;
+}
+
+unsigned long long sn_model_io_ops(const sn_model *m)
+{
+    unsigned long long o = m->main_rd.n_ops, go = 0;
+    for (int i = 0; i < m->nthreads; i++) o += m->lanes[i].rd.n_ops;
+    if (m->prd_ok) o += m->prd.n_ops;
+    if (m->gm) sn_gemm_io(m->gm, NULL, NULL, &go);
+    return o + go;
+}
+
+/* Bytes the model's readers took from the pack files (disk) and from pinned RAM, and the RAM the pins hold. */
+void sn_model_io_stats(const sn_model *m, unsigned long long *disk, unsigned long long *pin, unsigned long long *pinned)
+{
+    uint64_t d = m->main_rd.n_disk, q = m->main_rd.n_pin;
+    for (int i = 0; i < m->nthreads; i++) { d += m->lanes[i].rd.n_disk; q += m->lanes[i].rd.n_pin; }
+    if (m->prd_ok) { d += m->prd.n_disk; q += m->prd.n_pin; }
+    if (m->gm) { unsigned long long gd = 0, gq = 0; sn_gemm_io(m->gm, &gd, &gq, NULL); d += gd; q += gq; }
+    if (disk) *disk = d;
+    if (pin) *pin = q;
+    if (pinned) *pinned = m->pack.pin_bytes;
 }
 
 const sn_geom *sn_model_geom(const sn_model *m) { return &m->g; }
@@ -903,11 +1008,60 @@ static void xs_copy_res(sn_cuda *c, const sn_pack *p, int j, int which, const sn
     memcpy(sc, r->sc, (size_t)r->nblocks * 2); memcpy(book, r->book, (size_t)p->book_floats * 4);
 }
 
+static void xs_ra_copy(const sn_pack *p, const sn_pq_res *r, uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
+{
+    memcpy(idx, r->idx, (size_t)(r->nblocks * p->nsub));
+    memcpy(mn, r->mn, (size_t)r->nblocks * 2);
+    memcpy(sc, r->sc, (size_t)r->nblocks * 2);
+    memcpy(book, r->book, (size_t)p->book_floats * 4);
+}
+
+/* Fill caller buffers from a readahead hit, or from the pack. which 0 = up, 1 = down (consumes the hit after down). */
+static int xs_fill_bufs(sn_model *m, lane_t *ln, int li, int ex, int which, const sn_tensor *t,
+                        uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
+{
+    if (m->xs_readahead && ln->ra_ok && ln->ra_li == li && ln->ra_ex == ex) {
+        xs_ra_copy(&m->pack, which ? &ln->ra_dn : &ln->ra_up, idx, mn, sc, book);
+        if (which) ln->ra_ok = 0;
+        return 0;
+    }
+    return sn_res_read_into(&m->pack, &ln->rd, t, idx, mn, sc, book);
+}
+
+static int xs_ra_prefetch(sn_model *m, lane_t *ln, const layer_t *l, int li, int ex)
+{
+    const sn_tensor *up = l->eup[ex], *dn = l->edn[ex];
+    int ok = sn_res_read_into(&m->pack, &ln->rd, up, ln->ra_up.idx, ln->ra_up.mn, ln->ra_up.sc, ln->ra_up.book) == 0;
+    if (ok) ok = sn_res_read_into(&m->pack, &ln->rd, dn, ln->ra_dn.idx, ln->ra_dn.mn, ln->ra_dn.sc, ln->ra_dn.book) == 0;
+    ln->ra_ok = ok; ln->ra_li = li; ln->ra_ex = ex;
+    return ok;
+}
+
+static void xs_ra_maybe_next(xprep_ctx *c, lane_t *ln, int k)
+{
+    if (!c->m->xs_readahead || !ln->ra_up.idx) return;
+    for (int nk = k + 1; nk < c->cnt; nk++) {
+        int i2 = c->m->xs_list[c->b0 + nk];
+        if (c->w->emode[i2] == 1) continue;
+        int ex2 = c->w->used[i2];
+        if (ln->ra_ok && ln->ra_li == c->li && ln->ra_ex == ex2) return;
+        xs_ra_prefetch(c->m, ln, c->l, c->li, ex2);
+        return;
+    }
+}
+
 static int xs_read(sn_cuda *c, const sn_pack *p, sn_rd *rd, int j, int which, const sn_tensor *t)
 {
     uint8_t *idx; uint16_t *mn, *sc; float *book;
     sn_cuda_xs_stage_ptrs(c, j, which, &idx, &mn, &sc, &book);
     return sn_res_read_into(p, rd, t, idx, mn, sc, book);
+}
+
+static int xs_read_lane(xprep_ctx *c, lane_t *ln, int ex, int j, int which, const sn_tensor *t)
+{
+    uint8_t *idx; uint16_t *mn, *sc; float *book;
+    sn_cuda_xs_stage_ptrs(c->m->cuda, j, which, &idx, &mn, &sc, &book);
+    return xs_fill_bufs(c->m, ln, c->li, ex, which, t, idx, mn, sc, book);
 }
 
 static void xprep_job(void *vc, int b, int e)
@@ -923,6 +1077,7 @@ static void xprep_job(void *vc, int b, int e)
         if (mode == 1) {
             const ecent *ce = &m->ec[(size_t)c->li * m->g.moe_experts + (size_t)ex];
             xs_copy_res(m->cuda, &m->pack, j, 0, &ce->up); xs_copy_res(m->cuda, &m->pack, j, 1, &ce->dn);
+            xs_ra_maybe_next(c, ln, k);
             continue;
         }
         if (mode == 3 && w->epend[i].pb) {   /* admitted into a pinned block: read the pack straight into it, DMA from it */
@@ -931,20 +1086,43 @@ static void xprep_job(void *vc, int b, int e)
             for (int q = 0; q < 2 && ok; q++) {
                 sn_cuda_xs_pool_ptrs(m->cuda, pe->pb - 1, q, &rr[q]->idx, &rr[q]->mn, &rr[q]->sc, &rr[q]->book);
                 rr[q]->nblocks = tt[q]->nblocks; rr[q]->bytes = sn_res_bytes(&m->pack, tt[q]);
-                ok = sn_res_read_into(&m->pack, &ln->rd, tt[q], rr[q]->idx, rr[q]->mn, rr[q]->sc, rr[q]->book) == 0;
+                ok = xs_fill_bufs(m, ln, c->li, ex, q, tt[q], rr[q]->idx, rr[q]->mn, rr[q]->sc, rr[q]->book) == 0;
             }
-            if (ok) { pe->pend = 1; continue; }
+            if (ok) { pe->pend = 1; xs_ra_maybe_next(c, ln, k); continue; }
             memset(&pe->up, 0, sizeof pe->up); memset(&pe->dn, 0, sizeof pe->dn); pe->pend = 0;   /* the main thread returns the block */
         } else if (mode == 3) {     /* the RAM cache admits this expert: load its packed copy once, stage from it */
             ecent *pe = &w->epend[i];
-            if (sn_res_load(&m->pack, &ln->rd, up, &pe->up) == 0 && sn_res_load(&m->pack, &ln->rd, dn, &pe->dn) == 0) {
+            int ok = 0;
+            if (m->xs_readahead && ln->ra_ok && ln->ra_li == c->li && ln->ra_ex == ex) {
+                uint64_t nbu = up->nblocks, nbd = dn->nblocks;
+                pe->up.idx = (uint8_t *)malloc((size_t)(nbu * m->pack.nsub));
+                pe->up.mn = (uint16_t *)malloc((size_t)nbu * 2);
+                pe->up.sc = (uint16_t *)malloc((size_t)nbu * 2);
+                pe->up.book = (float *)malloc((size_t)m->pack.book_floats * 4);
+                pe->dn.idx = (uint8_t *)malloc((size_t)(nbd * m->pack.nsub));
+                pe->dn.mn = (uint16_t *)malloc((size_t)nbd * 2);
+                pe->dn.sc = (uint16_t *)malloc((size_t)nbd * 2);
+                pe->dn.book = (float *)malloc((size_t)m->pack.book_floats * 4);
+                ok = pe->up.idx && pe->up.mn && pe->up.sc && pe->up.book && pe->dn.idx && pe->dn.mn && pe->dn.sc && pe->dn.book;
+                if (ok) {
+                    pe->up.nblocks = nbu; pe->dn.nblocks = nbd;
+                    pe->up.bytes = sn_res_bytes(&m->pack, up); pe->dn.bytes = sn_res_bytes(&m->pack, dn);
+                    xs_ra_copy(&m->pack, &ln->ra_up, pe->up.idx, pe->up.mn, pe->up.sc, pe->up.book);
+                    xs_ra_copy(&m->pack, &ln->ra_dn, pe->dn.idx, pe->dn.mn, pe->dn.sc, pe->dn.book);
+                    ln->ra_ok = 0;
+                } else { sn_res_free(&pe->up); sn_res_free(&pe->dn); }
+            }
+            if (!ok && sn_res_load(&m->pack, &ln->rd, up, &pe->up) == 0 && sn_res_load(&m->pack, &ln->rd, dn, &pe->dn) == 0) ok = 1;
+            if (ok) {
                 pe->pend = 1;
                 xs_copy_res(m->cuda, &m->pack, j, 0, &pe->up); xs_copy_res(m->cuda, &m->pack, j, 1, &pe->dn);
+                xs_ra_maybe_next(c, ln, k);
                 continue;
             }
             sn_res_free(&pe->up); sn_res_free(&pe->dn); pe->pend = 0;
         }
-        if (xs_read(m->cuda, &m->pack, &ln->rd, j, 0, up) != 0 || xs_read(m->cuda, &m->pack, &ln->rd, j, 1, dn) != 0) c->fail = 1;
+        if (xs_read_lane(c, ln, ex, j, 0, up) != 0 || xs_read_lane(c, ln, ex, j, 1, dn) != 0) c->fail = 1;
+        else xs_ra_maybe_next(c, ln, k);
     }
 }
 
@@ -1142,10 +1320,12 @@ static int xs_layer(sn_model *m, int li, fws *w, int n, int nu, int fused)
     }
     int C = sn_cuda_xs_chunk(c), half = 0;
     for (int b = 0; b < nmiss && !rc; b += C, half ^= 1) {
-        int e = b + C < nmiss ? b + C : nmiss, cnt = e - b, j0 = half * C;
+        int e = b + C < nmiss ? b + C : nmiss, cnt = e - b, jbase = half * C;
         sn_cuda_xs_chunk_begin(c);
-        if (sn_cuda_xs_stage_wait(c, j0, cnt) != 0) { rc = -1; break; }
-        if (pf) { q1 = pnow(); pf->xs_wait += q1 - q0; q0 = q1; }
+        if (!m->xs_overlap) {
+            if (sn_cuda_xs_stage_wait(c, jbase, cnt) != 0) { rc = -1; break; }
+            if (pf) { q1 = pnow(); pf->xs_wait += q1 - q0; q0 = q1; }
+        }
         for (int k = b; k < e && !rc; k++) {
             int i = m->xs_list[k];
             int s = sn_cuda_xs_claim(c, (int)ekey(m, li, w->used[i]));
@@ -1153,19 +1333,29 @@ static int xs_layer(sn_model *m, int li, fws *w, int n, int nu, int fused)
             if (!rc && w->emode[i] == 3 && !m->xs_nopin) { int pb = sn_cuda_xs_pool_get(c); w->epend[i].pb = pb >= 0 ? pb + 1 : 0; }
         }
         if (rc) break;
-        xprep_ctx pc = { m, l, li, w, b, j0, cnt, 0 };
-        nemo_pool_for(&m->pool, cnt, xprep_job, &pc);
-        if (pc.fail) { rc = -1; break; }
-        if (pf) { q1 = pnow(); pf->xs_prep += q1 - q0; q0 = q1; }
-        for (int k = b; k < e && !rc; k++) {
-            int i = m->xs_list[k], s = m->xs_slot[k - b], key = (int)ekey(m, li, w->used[i]);
-            ecent *pe = &w->epend[i];
-            if (w->emode[i] == 3 && pe->pb && !pe->pend) { sn_cuda_xs_pool_put(c, pe->pb - 1); pe->pb = 0; }   /* read failed: staged instead */
-            if (w->emode[i] == 3 && pe->pb) { rc = sn_cuda_xs_upload_pool(c, pe->pb - 1, s, key); if (!rc) { m->xs_direct++; if (pf) pf->xs_direct++; } }
-            else rc = sn_cuda_xs_upload(c, j0 + (k - b), s, key);
-            if (!rc) rc = xs_compute(m, w, i, s, fused);
+        int W = (m->xs_overlap && m->nthreads > 0) ? m->nthreads : cnt;
+        if (W > cnt) W = cnt;
+        if (W < 1) W = 1;
+        for (int wb = b; wb < e && !rc; wb += W) {
+            int we = wb + W < e ? wb + W : e, wcnt = we - wb, j0 = jbase + (wb - b);
+            if (m->xs_overlap) {
+                if (sn_cuda_xs_stage_wait(c, j0, wcnt) != 0) { rc = -1; break; }
+                if (pf) { q1 = pnow(); pf->xs_wait += q1 - q0; q0 = q1; }
+            }
+            xprep_ctx pc = { m, l, li, w, wb, j0, wcnt, 0 };
+            nemo_pool_for(&m->pool, wcnt, xprep_job, &pc);
+            if (pc.fail) { rc = -1; break; }
+            if (pf) { q1 = pnow(); pf->xs_prep += q1 - q0; q0 = q1; }
+            for (int k = wb; k < we && !rc; k++) {
+                int i = m->xs_list[k], s = m->xs_slot[k - b], key = (int)ekey(m, li, w->used[i]);
+                ecent *pe = &w->epend[i];
+                if (w->emode[i] == 3 && pe->pb && !pe->pend) { sn_cuda_xs_pool_put(c, pe->pb - 1); pe->pb = 0; }   /* read failed: staged instead */
+                if (w->emode[i] == 3 && pe->pb) { rc = sn_cuda_xs_upload_pool(c, pe->pb - 1, s, key); if (!rc) { m->xs_direct++; if (pf) pf->xs_direct++; } }
+                else rc = sn_cuda_xs_upload(c, j0 + (k - b), s, key);
+                if (!rc) rc = xs_compute(m, w, i, s, fused);
+            }
+            if (pf) { q1 = pnow(); pf->xs_issue += q1 - q0; q0 = q1; }
         }
-        if (pf) { q1 = pnow(); pf->xs_issue += q1 - q0; q0 = q1; }
     }
     if (!rc && fused && !m->xs_nopf && m->xs_next) {
         if (xs_prefetch(m, li, w, n, &half) != 0) rc = -1;
@@ -1210,6 +1400,12 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
         if ((v = getenv("SN_XS_PINNED")) && !strcmp(v, "0")) m->xs_nopin = 1;
         if ((v = getenv("SN_XS_SLOTCAP")) && !strcmp(v, "0")) m->xs_nocap = 1;
         if ((v = getenv("SN_XS_PFMODE")) && atoi(v) >= 1 && atoi(v) <= 4) m->xs_pfmode = atoi(v);   /* 1: guesses read the pack on the main thread, 2: and are kept in the RAM cache, 3: only cached guesses are sent early, 4 (default): 3 plus background reads of the rest into the RAM cache */
+        if ((v = getenv("SN_XS_BIGREAD")) && !strcmp(v, "1")) m->xs_bigread = 1;         /* large sequential pack reads; default off */
+        if ((v = getenv("SN_XS_READAHEAD")) && !strcmp(v, "1")) m->xs_readahead = 1;     /* prefetch the next expert on this lane; default off */
+        if ((v = getenv("SN_XS_OVERLAP")) && !strcmp(v, "1")) m->xs_overlap = 1;         /* issue a wave so pack reads overlap card compute; default off */
+        if (m->xs_bigread || m->xs_readahead || m->xs_overlap)
+            fprintf(stderr, "sn-engine: pack-read opts: bigread %s, readahead %s, overlap %s (default off)\n",
+                    m->xs_bigread ? "on" : "off", m->xs_readahead ? "on" : "off", m->xs_overlap ? "on" : "off");
     }
     if (!m->xs_next) {
         int K = g->moe_topk;
@@ -1246,6 +1442,29 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
     if (m->gpu_tier) { m->gpu_tier = 0; sn_cuda_set_cache_budget(m->cuda, 0); }
     if (m->ec && !m->xs_nopin) sn_cuda_xs_pool_limit(m->cuda, (long long)m->ec_budget);
     if (m->xs_pfmode == 4 && !m->prd_ok && sn_rd_open(&m->pack, &m->prd) == 0) m->prd_ok = 1;
+    if (m->xs_readahead) {
+        for (int i = 0; i < m->nthreads; i++) {
+            lane_t *ln = &m->lanes[i];
+            if (!ln->ra_up.idx) {
+                uint64_t nbu = l->eup[0]->nblocks, nbd = l->edn[0]->nblocks;
+                ln->ra_up.idx = (uint8_t *)xalloc((size_t)(nbu * m->pack.nsub));
+                ln->ra_up.mn = (uint16_t *)xalloc((size_t)nbu * 2);
+                ln->ra_up.sc = (uint16_t *)xalloc((size_t)nbu * 2);
+                ln->ra_up.book = (float *)xalloc((size_t)m->pack.book_floats * 4);
+                ln->ra_up.nblocks = nbu;
+                ln->ra_dn.idx = (uint8_t *)xalloc((size_t)(nbd * m->pack.nsub));
+                ln->ra_dn.mn = (uint16_t *)xalloc((size_t)nbd * 2);
+                ln->ra_dn.sc = (uint16_t *)xalloc((size_t)nbd * 2);
+                ln->ra_dn.book = (float *)xalloc((size_t)m->pack.book_floats * 4);
+                ln->ra_dn.nblocks = nbd;
+                if (!ln->ra_up.idx || !ln->ra_up.mn || !ln->ra_up.sc || !ln->ra_up.book
+                    || !ln->ra_dn.idx || !ln->ra_dn.mn || !ln->ra_dn.sc || !ln->ra_dn.book) {
+                    snprintf(why, (size_t)whylen, "out of memory"); return -1;
+                }
+            }
+            ln->ra_ok = 0;
+        }
+    }
     m->xs_on = 1;
     return 0;
 }
@@ -1496,8 +1715,9 @@ int sn_model_prefill(sn_model *m, const int *tokens, const int *embed_row, const
     if (n <= 0) return 0;
     if (!m->state_valid) return -2;
     if (m->n_pos + n > m->max_pos) return -3;
-    for (int at = 0; at < n; at += PF_CHUNK) {
-        int c = n - at < PF_CHUNK ? n - at : PF_CHUNK;
+    const int chunk = m->pf_whole ? m->pf_max : PF_CHUNK;   /* SN_XS_PFX_WHOLE: the whole prompt per pass */
+    for (int at = 0; at < n; at += chunk) {
+        int c = n - at < chunk ? n - at : chunk;
         int last = at + c == n;
         fwd_args a = { tokens + at, embed_row ? embed_row + at : NULL, embeds, c, 0, last ? logits : NULL, NULL, 0 };
         if (fwd_chunk(m, &a) != 0) return -1;

@@ -23,6 +23,7 @@ gcc %F% -o test_sn_xstream.exe tests\test_sn_xstream.c src\sn_model.c src\sn_pac
 gcc %F% -o test_sn_cuda_close.exe tests\test_sn_cuda_close.c src\sn_cuda.c src\sn_pack.c src\sn_dread.c src\sn_pqk.c -lm -lpsapi || exit /b 1
 gcc %F% -o test_sn_pack_manifest.exe tests\test_sn_pack_manifest.c src\sn_pack.c src\sn_dread.c -lm || exit /b 1
 gcc %F% -o test_sn_dread.exe tests\test_sn_dread.c src\sn_dread.c src\sn_pack.c src\sn_pqk.c -lm || exit /b 1
+gcc %F% -o test_sn_r32.exe tests\test_sn_r32.c src\sn_model.c src\sn_pack.c src\sn_dread.c src\sn_pqk.c src\sn_moe.c src\sn_gemm.c src\sn_cuda.c %L%\mamba.c %L%\attn.c %L%\pool.c -lm || exit /b 1
 echo built
 
 
