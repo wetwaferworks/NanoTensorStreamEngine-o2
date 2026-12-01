@@ -24,11 +24,11 @@
 # Console windows stay hidden (the runner and the converter are started
 # without one) unless "Show console windows" is ticked.
 #
-# What it does not do yet: chat. Talking to the model needs the
-# C inference path (tokenizer, embedding codec, diffusion
-# sampler), which is on the NanoQuatTwo road map. When that
-# engine lands, this window gains a conversation pane that calls
-# it the same way this one calls the runner.
+# Chat with SuperNemo... picks a SuperNemo pack and opens the NTSE chat window
+# (littlenemo/gui/nemo_chat.py) on the C engine sn-engine, which speaks chat
+# protocol v3. The chat window streams the engine's tokens; this console only
+# finds the files and starts it (logic in nq2_chat.py). CPU by default, the
+# same tokens at any thread count; the GPU lane is an opt-in checkbox.
 #
 # Needs: Python 3 with Tkinter (standard on python.org builds),
 # and nq2-run (or nq2-run.exe on Windows) in the same folder or
@@ -44,6 +44,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import nq2_chat as chat  # noqa: E402
 import nq2_quant as nq  # noqa: E402
 
 RUNNER = os.path.join(HERE, "nq2-run.exe" if os.name == "nt" else "nq2-run")
@@ -84,6 +85,8 @@ class Console(tk.Tk):
         tk.Button(bar, text="Peek", command=self._peek).pack(side="left")
         tk.Button(bar, text="Quantize...",
                   command=self._quantize).pack(side="right")
+        tk.Button(bar, text="Chat with SuperNemo...",
+                  command=self._chat).pack(side="right", padx=8)
         tk.Checkbutton(bar, text="Show console windows",
                        variable=self.show_console).pack(side="right", padx=8)
 
@@ -96,6 +99,9 @@ class Console(tk.Tk):
 
     def _quantize(self):
         QuantizeDialog(self)
+
+    def _chat(self):
+        ChatDialog(self)
 
     def _close(self):
         self.settings["show_console"] = bool(self.show_console.get())
@@ -537,6 +543,89 @@ class QuantizeDialog(tk.Toplevel):
                 return
             self.job.stop()
         self._save()
+        self.destroy()
+
+
+class ChatDialog(tk.Toplevel):
+    """Pick a SuperNemo pack and open the chat window on it. The window and
+    the engine do all the work; this dialog finds the files and says what it
+    will run."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.parent = parent
+        self.title("Chat with SuperNemo")
+        self.transient(parent)
+        s = parent.settings
+        self.pack_var = tk.StringVar(value=s.get("chat_pack", ""))
+        self.ck_var = tk.StringVar(value=s.get("chat_checkpoint", ""))
+        self.threads = tk.StringVar(
+            value=str(s.get("chat_threads", chat.default_threads())))
+        self.gpu = tk.BooleanVar(value=bool(s.get("chat_gpu", False)))
+        f = tk.Frame(self, padx=10, pady=8)
+        f.pack(fill="both", expand=True)
+        tk.Label(f, text="SuperNemo pack (.nq2):").grid(row=0, column=0, sticky="e")
+        tk.Entry(f, textvariable=self.pack_var, width=56).grid(row=0, column=1, padx=4)
+        tk.Button(f, text="Browse...", command=self._pick_pack).grid(row=0, column=2)
+        tk.Label(f, text="Checkpoint folder:").grid(row=1, column=0, sticky="e")
+        tk.Entry(f, textvariable=self.ck_var, width=56).grid(row=1, column=1, padx=4)
+        tk.Button(f, text="Browse...", command=self._pick_ck).grid(row=1, column=2)
+        tk.Label(f, text="(config.json and tokenizer.json; found next to the "
+                 "pack when left blank)").grid(row=2, column=1, sticky="w")
+        tk.Label(f, text="CPU threads (1-%d):" % chat.MAX_THREADS).grid(
+            row=3, column=0, sticky="e")
+        tk.Spinbox(f, from_=1, to=chat.MAX_THREADS, width=5,
+                   textvariable=self.threads).grid(row=3, column=1, sticky="w", padx=4)
+        tk.Checkbutton(f, text="Use the GPU lane (--gpu-mb 3000). Faster, but its "
+                       "answers can differ from the CPU's; leave off while the "
+                       "card is busy.", variable=self.gpu, justify="left",
+                       wraplength=520).grid(row=4, column=0, columnspan=3,
+                                            sticky="w", pady=(6, 0))
+        tk.Label(f, text="On a 4 GB laptop card this model decodes in seconds "
+                 "per token, not tokens per second. The first reply takes a "
+                 "minute or more.", justify="left", wraplength=520,
+                 fg="#555555").grid(row=5, column=0, columnspan=3, sticky="w",
+                                    pady=(6, 0))
+        self.msg = tk.Label(f, text="", fg="#aa0000", justify="left", wraplength=520)
+        self.msg.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        b = tk.Frame(f)
+        b.grid(row=7, column=0, columnspan=3, sticky="e", pady=(8, 0))
+        tk.Button(b, text="Start chat", command=self._start).pack(side="right")
+        tk.Button(b, text="Close", command=self.destroy).pack(side="right", padx=6)
+
+    def _pick_pack(self):
+        p = filedialog.askopenfilename(
+            parent=self, title="Pick the SuperNemo pack (.nq2)",
+            filetypes=[("NQ2 pack", "*.nq2"), ("All files", "*.*")])
+        if p:
+            self.pack_var.set(os.path.normpath(p))
+
+    def _pick_ck(self):
+        d = filedialog.askdirectory(parent=self, title="Pick the checkpoint folder")
+        if d:
+            self.ck_var.set(os.path.normpath(d))
+
+    def _start(self):
+        try:
+            threads = int(self.threads.get())
+            p = chat.plan(self.pack_var.get(), self.ck_var.get().strip() or None,
+                          self.parent.settings.get("chat_checkpoint"), threads,
+                          3000 if self.gpu.get() else 0)
+            chat.launch(p)
+        except (chat.ChatSetupError, ValueError, OSError) as exc:
+            self.msg.configure(text=str(exc) if not isinstance(exc, ValueError)
+                               else "Threads must be a whole number.")
+            return
+        s = self.parent.settings
+        s["chat_pack"] = self.pack_var.get().strip()
+        s["chat_checkpoint"] = p["checkpoint"]
+        s["chat_threads"] = threads
+        s["chat_gpu"] = bool(self.gpu.get())
+        nq.save_settings(s)
+        self.parent._say("Chat window started on %s (%d threads, %s). The engine "
+                         "loads when the window opens.\n" %
+                         (os.path.basename(p["prefix"]), threads,
+                          "GPU lane" if self.gpu.get() else "CPU"))
         self.destroy()
 
 

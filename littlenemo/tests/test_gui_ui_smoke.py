@@ -78,6 +78,27 @@ def main():
     if not ok:
         print(out[-4000:])
         fails.append("sizes")
+    import tempfile
+    import json
+
+    outp = os.path.join(tempfile.mkdtemp(prefix="nemo-live-"), "live.json")
+    os.environ["NTSE_LIVE_PROMPT"] = "hello"
+    os.environ["NTSE_LIVE_OUT"] = outp
+    os.environ["NTSE_LIVE_TIMEOUT"] = "60"
+    code, out = run(["--config", cfg, "--model", "supernemo",
+                     "--supernemo-engine",
+                     f'{py} "{FAKE}" --stdio --model supernemo --delay 0.01',
+                     "--demo", "live"])
+    ok = code == 0 and "DEMO OK" in out and os.path.isfile(outp)
+    if ok:
+        rec = json.load(open(outp, encoding="utf-8"))
+        ok = rec["done"] and "".join(rec["tokens"]) == rec["reply_text"] \
+            and len(rec["tokens"]) > 1
+    print(("ok   " if ok else "FAIL ") + "live demo: one typed turn through "
+          "the window, streamed tokens recorded for comparison with --ask")
+    if not ok:
+        print(out[-3000:])
+        fails.append("live")
     print("RESULT:", "FAILURES" if fails else "ALL PASS")
     return 1 if fails else 0
 

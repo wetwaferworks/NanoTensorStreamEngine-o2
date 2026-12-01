@@ -12,7 +12,8 @@ the engines are the test fixture, whose replies say they come from a
 fixture. Names: tour (screenshots), smoke (same checks, no shots),
 unavailable (SuperNemo with no engine configured), composer (the
 multi-line input bar, the About and credits dialog and the settings
-dialog, with screenshots).
+dialog, with screenshots), live (one real turn with the SuperNemo
+engine that --supernemo-engine points at; see _live).
 """
 
 import os
@@ -80,6 +81,8 @@ def script(app, name):
         yield from _composer(app)
     elif name == "sizes":
         yield from _sizes(app)
+    elif name == "live":
+        yield from _live(app)
     else:
         raise ValueError(f"unknown demo {name!r}")
 
@@ -507,3 +510,73 @@ def _sizes(app):
            "stats panel is back once the window is wide again")
     app.set_window_mode("restore")
     _check(not bad, f"composer clipped at {bad}")
+
+
+def _live(app):
+    """One real chat turn through the window with the configured SuperNemo
+    engine (no fixture). Types the prompt into the input box, presses send,
+    waits for the engine's DONE and writes what the window received to a
+    JSON file, so the tokens can be compared with sn-engine --ask.
+
+    Environment: NTSE_LIVE_PROMPT (required), NTSE_LIVE_OUT (JSON path,
+    required), NTSE_LIVE_TIMEOUT (seconds per phase, default 900)."""
+    import json
+    import time
+
+    prompt = os.environ.get("NTSE_LIVE_PROMPT", "")
+    out = os.environ.get("NTSE_LIVE_OUT", "")
+    wait_s = float(os.environ.get("NTSE_LIVE_TIMEOUT", "900"))
+    _check(prompt and out, "set NTSE_LIVE_PROMPT and NTSE_LIVE_OUT")
+    rec = {"prompt": prompt, "ready": None, "tokens": [], "think": [],
+           "stats": None, "error": None, "done": False}
+    t0 = {}
+    orig = app.handle
+
+    def spy(kind, payload):
+        now = time.monotonic()
+        if kind == "ready":
+            rec["ready"] = dict(payload)
+        elif kind == "tok":
+            t0.setdefault("first", now)
+            t0["last"] = now
+            rec["tokens"].append(payload)
+        elif kind == "think":
+            rec["think"].append(payload)
+        elif kind == "stats":
+            rec["stats"] = dict(payload)
+        elif kind == "error":
+            rec["error"] = str(payload)
+        elif kind == "done":
+            rec["done"] = True
+        orig(kind, payload)
+
+    app.handle = spy
+    _check(app.model == "supernemo" or "supernemo" in app.targets,
+           "no SuperNemo engine configured")
+    if app.model != "supernemo":
+        app.select_model("supernemo")
+    yield ("wait", lambda: app.connected and bool(app.ready), wait_s,
+           "SuperNemo engine READY")
+    yield ("shot", "live-01-ready.png")
+    app.input.insert("1.0", prompt)
+    app._input_changed()
+    t0["send"] = time.monotonic()
+    app.on_send()
+    _check(app.busy, "turn started")
+    yield ("wait", lambda: rec["done"] or rec["error"] is not None, wait_s,
+           "the engine's DONE")
+    yield ("sleep", 0.5)
+    yield ("shot", "live-02-reply.png")
+    rec["reply_text"] = "".join(rec["tokens"])
+    rec["window_text"] = _chat_text(app)
+    rec["seconds_send_to_first_token"] = (
+        round(t0["first"] - t0["send"], 2) if "first" in t0 else None)
+    rec["seconds_first_to_last_token"] = (
+        round(t0["last"] - t0["first"], 2) if "first" in t0 else None)
+    rec["seconds_send_to_done"] = round(time.monotonic() - t0["send"], 2)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(rec, f, indent=2)
+    _check(rec["error"] is None, f"engine error: {rec['error']}")
+    _check(rec["tokens"], "the window received no tokens")
+    _check(rec["reply_text"].strip() in rec["window_text"],
+           "the reply is shown in the chat pane")

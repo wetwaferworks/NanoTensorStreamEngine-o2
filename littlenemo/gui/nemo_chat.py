@@ -19,10 +19,11 @@ or one running on Elfie's computer).
                           --supernemo-port P]
 
 Models: SuperNemo is the code name for Nemotron 3.5 Super VL
-120B-A12B (text, image and video by design). Its NTSE engine path
-(512-expert MoE plus the RADIO vision tower) is not written yet, so
-with no [supernemo] engine configured the window says "SuperNemo
-engine not available yet" and sends nothing. Little Nemo (Nemotron
+120B-A12B (text and image work in sn-engine; video is not built). Its
+engine is supernemo/sn-engine; with no [supernemo] engine configured
+the window says "SuperNemo engine not available yet" and sends nothing.
+tools/nq2-gui.py (Chat with SuperNemo...) and tools/nq2_chat.py build
+the engine command from a pack and start this window on it. Little Nemo (Nemotron
 Nano 9B v2) is text-only; attachments are refused before anything
 is sent. Test fixture: ../tests/fake_engine.py (replies say so).
 
@@ -498,19 +499,21 @@ class NemoClient:
 # --------------------------------------------------------------- models ---
 #
 # The models this window can talk to. SuperNemo is the code name for
-# Nemotron 3.5 Super VL 120B-A12B; its NTSE engine path (512-expert MoE
-# plus the RADIO vision tower) is not written yet, so unless an engine
-# is configured for it the GUI says so plainly and sends nothing.
+# Nemotron 3.5 Super VL 120B-A12B; its engine is supernemo/sn-engine
+# (protocol v3). Unless an engine is configured for it the GUI says so
+# plainly and sends nothing.
 
 MODELS = {
     "supernemo": {
         "label": "SuperNemo",
         "full": "Nemotron 3.5 Super VL 120B-A12B",
         "inputs": ("text", "image", "video"),
-        "unavailable": ("SuperNemo engine not available yet. NTSE has no "
-                        "engine path for its 512-expert MoE and RADIO "
-                        "vision tower so far; nothing is sent and no reply "
-                        "is invented. Little Nemo is available for text."),
+        "unavailable": ("SuperNemo engine not available yet: none is "
+                        "configured. Start the window with "
+                        "--supernemo-engine, set [supernemo] engine in the "
+                        "INI, or use Chat with SuperNemo in nq2-gui. "
+                        "Nothing is sent and no reply is invented. Little "
+                        "Nemo is available for text."),
     },
     "littlenemo": {
         "label": "Little Nemo",
