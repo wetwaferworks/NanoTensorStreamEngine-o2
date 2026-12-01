@@ -4,6 +4,8 @@ rem Output goes to build\plusone\ (ignored by git).
 rem
 rem Builds nq2_plusone, pk_dtc, pk_check, pk_mk, pk_diag, the U-series sign-sum lane u_dtc_sgn and its test pack
 rem writer mk_u, and the test pk_test with the U4/U6/U8 cross-check against u_pack.h (the U-series header, in this folder).
+rem Also the Ozaki II conversion tools (docs\OZAKI-II-CONVERSION.md): nq2_uconv (U-pack converter with the candidate
+rem pool), u_conv_test (its unit tests), u_crt_audit (exact residue reference, audit only) and u_kmax (accumulator certificates).
 setlocal
 set ROOT=%~dp0..\..
 set OUT=%ROOT%\build\plusone
@@ -19,10 +21,14 @@ gcc -O2 -std=c99 -mavx2 -D_POSIX_C_SOURCE=200809L -c -o "%OUT%\obj\nn_simd.o" "%
 set LIB="%OUT%\obj\forward.o" "%OUT%\obj\attn.o" "%OUT%\obj\mamba.o" "%OUT%\obj\nn.o" "%OUT%\obj\nn_simd.o" "%OUT%\obj\loader.o" "%OUT%\obj\json.o" "%OUT%\obj\pool.o" "%OUT%\obj\tokenizer.o"
 gcc %FLAGS% -I"%LN%" -o "%OUT%\nq2_plusone.exe" "%SRC%nq2_plusone.c" %LIB% -lm || (echo build failed: nq2_plusone & exit /b 1)
 gcc %FLAGS% -I"%LN%" -o "%OUT%\pk_diag.exe" "%SRC%pk_diag.c" %LIB% -lm || (echo build failed: pk_diag & exit /b 1)
+gcc %FLAGS% -I"%LN%" -o "%OUT%\nq2_uconv.exe" "%SRC%nq2_uconv.c" %LIB% -lm || (echo build failed: nq2_uconv & exit /b 1)
 gcc %FLAGS% -o "%OUT%\pk_dtc.exe" "%SRC%pk_dtc.c" -lm || (echo build failed: pk_dtc & exit /b 1)
 gcc %FLAGS% -o "%OUT%\pk_mk.exe" "%SRC%pk_mk.c" -lm || (echo build failed: pk_mk & exit /b 1)
 gcc %FLAGS% -o "%OUT%\pk_check.exe" "%SRC%pk_check.c" -lm || (echo build failed: pk_check & exit /b 1)
 gcc %FLAGS% -DPK_WITH_UPACK -o "%OUT%\pk_test.exe" "%SRC%pk_test.c" -lm || (echo build failed: pk_test & exit /b 1)
 gcc %FLAGS% -o "%OUT%\u_dtc_sgn.exe" "%SRC%u_dtc_sgn.c" -lm || (echo build failed: u_dtc_sgn & exit /b 1)
 gcc %FLAGS% -o "%OUT%\mk_u.exe" "%SRC%mk_u.c" -lm || (echo build failed: mk_u & exit /b 1)
-echo built the plus-one tools, u_dtc_sgn, mk_u and pk_test in %OUT%
+gcc %FLAGS% -o "%OUT%\u_conv_test.exe" "%SRC%u_conv_test.c" -lm || (echo build failed: u_conv_test & exit /b 1)
+gcc %FLAGS% -o "%OUT%\u_crt_audit.exe" "%SRC%u_crt_audit.c" -lm || (echo build failed: u_crt_audit & exit /b 1)
+gcc %FLAGS% -o "%OUT%\u_kmax.exe" "%SRC%u_kmax.c" -lm || (echo build failed: u_kmax & exit /b 1)
+echo built the plus-one tools, u_dtc_sgn, mk_u, pk_test and the Ozaki II conversion tools in %OUT%
