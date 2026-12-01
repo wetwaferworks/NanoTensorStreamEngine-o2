@@ -1,0 +1,5 @@
+logs/
+bin/
+*.bak
+PROGRESS.md
+chain-*.ps1

@@ -1,0 +1,194 @@
+// i8_dot.comp - exact int8 GEMM / GEMV for the NTSE Vulkan lane.
+// Direction: JD. Implemented by Cortana.
+// Compiled offline to SPIR-V (see gen-spirv.sh); the C host embeds the
+// words from src/i8_spirv.h. Variants (glslangValidator -D):
+//   TILE    : 16x16 workgroup, each invocation owns 4x4 outputs of a
+//             64x64 tile (GEMM). Without TILE: one workgroup per output,
+//             BLOCK invocations stride the K words (GEMV / skinny).
+//   VEC4    : fast GEMV / small batch: 16-byte (ivec4) loads, each
+//             workgroup reads its row of A once for up to 8 columns of
+//             B (dispatch x = column groups of 8). Flush every chunk
+//             ivec4 words = 16*chunk products <= L.
+//   DOTEXT  : use GL_EXT_integer_dot_product (OpSDot, hardware 4x8
+//             dot where the GPU has it). Without: plain int math with
+//             bitfieldExtract sign extension. Both exact.
+// Exactness: an int32 accumulator is flushed into a 64-bit total
+// (two uint32 words, add-with-carry; no shaderInt64 needed) after at
+// most chunk4 words = 4*chunk4 products <= the certified L. All
+// partials are exact, so results do not depend on workgroup size.
+#version 450
+#ifdef DOTEXT
+#extension GL_EXT_integer_dot_product : require
+#endif
+
+#ifdef TILE
+layout(local_size_x = 256) in;
+#else
+layout(local_size_x_id = 0) in; // BLOCK, specialization constant
+#endif
+
+#ifdef VEC4
+layout(std430, binding = 0) readonly buffer BufA { ivec4 A[]; };
+layout(std430, binding = 1) readonly buffer BufB { ivec4 B[]; };
+#else
+layout(std430, binding = 0) readonly buffer BufA { int A[]; };
+layout(std430, binding = 1) readonly buffer BufB { int B[]; };
+#endif
+layout(std430, binding = 2) writeonly buffer BufY { uint Y[]; }; // lo, hi
+layout(push_constant) uniform PC {
+    int M, N, K4, chunk; // chunk: words per flush (gemv) or tiles (tile)
+    int m0;              // row offset for dispatches split by row
+} pc;
+
+int dot4(int a, int b)
+{
+#ifdef DOTEXT
+    return dotPacked4x8EXT(a, b);
+#else
+    return bitfieldExtract(a, 0, 8) * bitfieldExtract(b, 0, 8)
+         + bitfieldExtract(a, 8, 8) * bitfieldExtract(b, 8, 8)
+         + bitfieldExtract(a, 16, 8) * bitfieldExtract(b, 16, 8)
+         + bitfieldExtract(a, 24, 8) * bitfieldExtract(b, 24, 8);
+#endif
+}
+
+// 64-bit two's-complement add of a sign-extended int32 into (lo, hi).
+void add64(inout uint lo, inout uint hi, int v)
+{
+    uint c;
+    lo = uaddCarry(lo, uint(v), c);
+    hi += c + (v < 0 ? 0xFFFFFFFFu : 0u);
+}
+
+#ifdef TILE
+shared int As[64][17];
+shared int Bs[64][17];
+
+void main()
+{
+    uint t = gl_LocalInvocationID.x;
+    int tx = int(t & 15u), ty = int(t >> 4);
+    int m0 = int(gl_WorkGroupID.y) * 64 + pc.m0, n0 = int(gl_WorkGroupID.x) * 64;
+    int acc[16];
+    uint lo[16], hi[16];
+    for (int i = 0; i < 16; i++) { acc[i] = 0; lo[i] = 0u; hi[i] = 0u; }
+    int tc = 0;
+    for (int k0 = 0; k0 < pc.K4; k0 += 16) {
+        for (int e = int(t); e < 64 * 16; e += 256) {
+            int r = e >> 4, kk = e & 15;
+            int gm = m0 + r, gn = n0 + r, gk = k0 + kk;
+            As[r][kk] = (gm < pc.M && gk < pc.K4) ? A[gm * pc.K4 + gk] : 0;
+            Bs[r][kk] = (gn < pc.N && gk < pc.K4) ? B[gn * pc.K4 + gk] : 0;
+        }
+        barrier();
+        for (int kk = 0; kk < 16; kk++) {
+            int av0 = As[ty][kk], av1 = As[ty + 16][kk], av2 = As[ty + 32][kk], av3 = As[ty + 48][kk];
+            int bv0 = Bs[tx][kk], bv1 = Bs[tx + 16][kk], bv2 = Bs[tx + 32][kk], bv3 = Bs[tx + 48][kk];
+            acc[0] += dot4(av0, bv0);  acc[1] += dot4(av0, bv1);  acc[2] += dot4(av0, bv2);  acc[3] += dot4(av0, bv3);
+            acc[4] += dot4(av1, bv0);  acc[5] += dot4(av1, bv1);  acc[6] += dot4(av1, bv2);  acc[7] += dot4(av1, bv3);
+            acc[8] += dot4(av2, bv0);  acc[9] += dot4(av2, bv1);  acc[10] += dot4(av2, bv2); acc[11] += dot4(av2, bv3);
+            acc[12] += dot4(av3, bv0); acc[13] += dot4(av3, bv1); acc[14] += dot4(av3, bv2); acc[15] += dot4(av3, bv3);
+        }
+        barrier();
+        if (++tc == pc.chunk) {
+            for (int i = 0; i < 16; i++) { add64(lo[i], hi[i], acc[i]); acc[i] = 0; }
+            tc = 0;
+        }
+    }
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) {
+            int q = i * 4 + j;
+            add64(lo[q], hi[q], acc[q]);
+            int gm = m0 + ty + 16 * i, gn = n0 + tx + 16 * j;
+            if (gm < pc.M && gn < pc.N) {
+                uint o = uint(gm * pc.N + gn) * 2u;
+                Y[o] = lo[q];
+                Y[o + 1u] = hi[q];
+            }
+        }
+}
+#elif defined(VEC4)
+shared uint slo[8][gl_WorkGroupSize.x];
+shared uint shi[8][gl_WorkGroupSize.x];
+
+void main()
+{
+    int n0 = int(gl_WorkGroupID.x) * 8, m = int(gl_WorkGroupID.y) + pc.m0;
+    int nb = min(8, pc.N - n0);
+    uint t = gl_LocalInvocationID.x, T = gl_WorkGroupSize.x;
+    int ab = m * pc.K4; // K4 here counts ivec4 words (K16)
+    int acc[8];
+    uint lo[8], hi[8];
+    for (int j = 0; j < 8; j++) { acc[j] = 0; lo[j] = 0u; hi[j] = 0u; }
+    int cnt = 0;
+    for (int w = int(t); w < pc.K4; w += int(T)) {
+        ivec4 av = A[ab + w];
+        for (int j = 0; j < 8; j++) {
+            if (j < nb) {
+                ivec4 bv = B[(n0 + j) * pc.K4 + w];
+                acc[j] += dot4(av.x, bv.x) + dot4(av.y, bv.y) + dot4(av.z, bv.z) + dot4(av.w, bv.w);
+            }
+        }
+        if (++cnt == pc.chunk) {
+            for (int j = 0; j < 8; j++) { add64(lo[j], hi[j], acc[j]); acc[j] = 0; }
+            cnt = 0;
+        }
+    }
+    for (int j = 0; j < 8; j++) {
+        add64(lo[j], hi[j], acc[j]);
+        slo[j][t] = lo[j];
+        shi[j][t] = hi[j];
+    }
+    barrier();
+    for (uint s = T >> 1; s > 0u; s >>= 1) {
+        if (t < s) {
+            for (int j = 0; j < 8; j++) {
+                uint c;
+                uint l = uaddCarry(slo[j][t], slo[j][t + s], c);
+                shi[j][t] = shi[j][t] + shi[j][t + s] + c;
+                slo[j][t] = l;
+            }
+        }
+        barrier();
+    }
+    if (t < uint(nb)) {
+        uint o = uint(m * pc.N + n0 + int(t)) * 2u;
+        Y[o] = slo[t][0];
+        Y[o + 1u] = shi[t][0];
+    }
+}
+#else
+shared uint slo[gl_WorkGroupSize.x];
+shared uint shi[gl_WorkGroupSize.x];
+
+void main()
+{
+    int n = int(gl_WorkGroupID.x), m = int(gl_WorkGroupID.y) + pc.m0;
+    uint t = gl_LocalInvocationID.x, T = gl_WorkGroupSize.x;
+    int ab = m * pc.K4, bb = n * pc.K4;
+    uint lo = 0u, hi = 0u;
+    int acc = 0, cnt = 0;
+    for (int w = int(t); w < pc.K4; w += int(T)) {
+        acc += dot4(A[ab + w], B[bb + w]);
+        if (++cnt == pc.chunk) { add64(lo, hi, acc); acc = 0; cnt = 0; }
+    }
+    add64(lo, hi, acc);
+    slo[t] = lo;
+    shi[t] = hi;
+    barrier();
+    for (uint s = T >> 1; s > 0u; s >>= 1) {
+        if (t < s) {
+            uint c;
+            uint l = uaddCarry(slo[t], slo[t + s], c);
+            shi[t] = shi[t] + shi[t + s] + c;
+            slo[t] = l;
+        }
+        barrier();
+    }
+    if (t == 0u) {
+        uint o = uint(m * pc.N + n) * 2u;
+        Y[o] = slo[0];
+        Y[o + 1u] = shi[0];
+    }
+}
+#endif
