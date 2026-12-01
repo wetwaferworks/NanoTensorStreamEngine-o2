@@ -12,6 +12,7 @@ Every suite in the tree, what it needs, and how to run it. Suites exit nonzero o
 | `build-experiments.bat` / `build-experiments.sh` | the research-tool subset |
 | `littlenemo/build.bat` / `build.sh` | `nemo-engine`, `nemo-inspect`, 13 suites and the fixture builder `mk_fixtures` into `littlenemo/bin/` |
 | `accel/build-accel.bat` / `build-accel.sh` | the accel suites, `ntse-accel-bench` and the Little Nemo accel smoke into `accel/bin/` (no GPU SDK needed; vendor runtimes load at run time, and with no GPU the suites run on the CPU reference) |
+| `accel/build-gpuconv.bat` | the Ozaki II GPU converters and `test_gc_pick` into `build/gpuconv/` (no CUDA SDK needed to build; NVRTC loads at run time; without a GPU the converters run on the CPU) |
 | `littlenemo/gui/native/build.bat` / `build.sh` | the C scaler library and `test_nemo_scale` |
 | `parakeet/build.bat` | `parakeet-c.exe` and `parakeet-tests.exe` |
 
@@ -80,6 +81,15 @@ bin\test_loader.exe <checkpoint_dir>
 | `test_accel_linear` | `test_accel_linear [--lane L]` | the bf16 projection kernel Little Nemo routes to |
 | `test_accel_plan` | `test_accel_plan [--lane L]` | the prepared stream plan: every (op, slots 1 to 4, batch 1 and 3, pinned and pageable) run bit-identical to the resident path and the CPU |
 | `test_nemo_forward_accel <checkpoint-dir> [--lane L]` | a checkpoint dir | Little Nemo's truncated forward with projections on a lane, against the CPU run and the frozen anchor |
+
+## Ozaki II GPU converters (`build/gpuconv/`)
+
+Build with `accel/build-gpuconv.bat`. No CUDA SDK is needed to build; the CUDA driver and NVRTC load at run time. Without a GPU the converters run on the CPU. The pick test uses the GPU when one is present; `--cpu-only` checks the host path without it. Figures and the exactness argument: [GPU-QUANTIZER.md](GPU-QUANTIZER.md).
+
+| Test | Command | What it checks |
+|---|---|---|
+| `test_gc_pick` | `build\gpuconv\test_gc_pick.exe` (`--heavy` for the larger set) | GPU scale picks against the CPU search, and pack bytes with GPU picks vs CPU picks; 24,480 checks on the light run, 114,000 with `--heavy`, both 0 failed when last measured |
+| `u_conv_test` | `build\plusone\u_conv_test.exe` | the converter header itself (CPU): 72,108 checks, 0 failed |
 
 ## Exact int8 sums (`accel/int8/`)
 

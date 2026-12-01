@@ -2,6 +2,30 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-01: Ozaki II converters on the GPU, and U4M / U6M (unreleased)
+
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md).
+
+**Added**
+- A CUDA lane for the Ozaki II scale search in `nq2_uconv` (U4 / U6 / U8) and `pk_mconv` (U4M / U6M midpoint packs and the S5 / S7 / S9c plus-one packs). The GPU walks the candidate scales and returns two scales per group; the host finishes with the CPU encoder, so packs, manifests and clip logs are byte-identical to the CPU path. On by default in the GPU converter build (`accel/build-gpuconv.bat`); `--no-gpu` turns it off. Without a usable GPU it says why and runs on the CPU.
+- `tools/plusone/o2mid/pk_mconv.c`, the plus-one family converter (bounded scale search; `--recipe absmax` is byte-identical to `nq2_plusone`). The CPU build is in `build-plusone.bat` / `.sh`.
+- The U4M / U6M midpoint-grid kind (`PK_M = 8`) in `tools/plusone/pk1.h`: 2^b levels at odd multiples of half a step, no zero level, every code used.
+- `test_gc_pick`: the GPU picks against the CPU search, group by group and byte by byte.
+
+**Measured** (Intel Core i5-12450H, NVIDIA RTX 3050 Ti Laptop 4 GB, real-world). Little Nemo, all 120 tensors, GPU against the shipped CPU converter; every output file hashed. `test_gc_pick` 24,480 checks, 0 failed; `--heavy` 114,000 checks, 0 failed (2 of 22.9 M groups left to the CPU). Fixture parity 1,240 file rows, 0 mismatches.
+
+| Set | SHA-256 | CPU t4 (s) | GPU t4 (s) | GPU t1 (s) |
+|---|---|---:|---:|---:|
+| U4 search+lattice+neg | 10b693f6b63cc91849b9759a851bdd1e780cdf441923d6cd4fe8168e4a01b23b | 1,104.6 | 118.8 (9.3x) | 201.8 |
+| U6, same recipe | ab34f660f5a74ece7190167e7d10306208b12e4725a42086c009eacd2acb9f26 | (same run) | (same run) | (same run) |
+| S5:1/4 in_proj, search | 7352062dc8cbe9011c0b89760a8b8fb0d3d18f986142878105a399db40475a22 | 785.5 | 136.2 (5.8x) | 354.5 |
+| U4M, search | 74031cb12487a2b1bd84ee5fc93f92c2cba1662f9ee05f6b727ebce57d08a6f8 | 2,510.2 | 381.0 (6.6x) | 929.4 |
+
+The mixed U/P dry run of the reader is still pending. The remaining parity conversions (`sl`, `nl`, `absmax`, plus-one absmax identity) were still queued when this was written.
+
+**Documentation**
+- [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md): the converters' exactness argument, flags, measurements and open items, after the existing `nq2-quantize --gpu` guide.
+
 ## 2026-12-01: exact int8 sums on CUDA, Vulkan and C (unreleased)
 
 Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [accel/int8/README.md](accel/int8/README.md) and [accel/int8/RESULTS.md](accel/int8/RESULTS.md).

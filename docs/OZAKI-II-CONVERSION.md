@@ -72,9 +72,9 @@ U4 and U6 on 1 Dec 2026 (12:26 PM ET); it stays refused at U8.
 | `tools/plusone/u_crt.h`, `u_crt_audit.c` | An exact dot-product reference by residues and the CRT. Audit only; never in the inference path. |
 | `tools/plusone/u_kmax.c` | Accumulator certificates per DTC lane and checks of the hardware behaviours they rely on. |
 | `tools/plusone/u_conv_test.c` | 72,108 checks, 0 failed, on Linux and on Windows, including the clip bound (test 7). |
-| `tools/plusone/o2mid/pk_mconv.c` | The same bounded scale search for the plus-one family packs (U4M / U6M midpoint grids and the S5 / S7 / S9c signed-correction packs), for the mixed-width lane. `--recipe absmax` is byte-identical to `nq2_plusone`. It builds against the lane D `pk1.h` (`tools/plusone/mid/`), so it lives in the scratch tree until that header lands. |
+| `tools/plusone/o2mid/pk_mconv.c` | The same bounded scale search for the plus-one family packs (U4M / U6M midpoint grids and the S5 / S7 / S9c signed-correction packs). `--recipe absmax` is byte-identical to `nq2_plusone`. It builds against `tools/plusone/pk1.h`, which defines the U4M / U6M kind. The CUDA lane is in [GPU-QUANTIZER.md](GPU-QUANTIZER.md). |
 
-All of them build with `build-plusone.sh` / `build-plusone.bat`.
+The CPU tools build with `build-plusone.sh` / `build-plusone.bat`. The CUDA lane of `nq2_uconv` and `pk_mconv` builds with `accel/build-gpuconv.bat` (see [GPU-QUANTIZER.md](GPU-QUANTIZER.md)).
 
 ## 3. The candidate pool (memo 2.1)
 
@@ -225,7 +225,7 @@ U4 to U6 to U8, one step at a time. Little Nemo:
 | 1.97 (all U8) | 0.0067 |
 
 The ladder is fairly flat: no small set of tensors carries the U4 error. This
-is a costing for Lane F, not a pack.
+is a costing for a mixed-width layout, not a pack.
 
 Per-channel bases: the f16 scale is already per 128-weight group, which is
 finer than per channel. So the per-channel idea from the paper adds nothing

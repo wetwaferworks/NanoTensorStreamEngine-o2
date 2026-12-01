@@ -30,7 +30,7 @@ Start with the [project README](../README.md): the credits, an honest status tab
 | [GUI.md](GUI.md) | the NTSE Chat GUI: models, attachments, thinking line, stats panel, themes, mascots, shape customizer, scaler, settings, shortcuts, and every protocol v3 message |
 | [DICTATION.md](DICTATION.md) | `parakeet-c` speech to text: flags, stdio protocol, microphone selection, `PARAKEET_MODEL`, streaming partials |
 | [TESTING.md](TESTING.md) | every suite and how to run it, with known issues and test notes |
-| [GPU-QUANTIZER.md](GPU-QUANTIZER.md) | `nq2-quantize --gpu`: the nearest-code search on CUDA, byte-identical to the CPU |
+| [GPU-QUANTIZER.md](GPU-QUANTIZER.md) | `nq2-quantize --gpu`, and the Ozaki II converters `nq2_uconv` / `pk_mconv` on CUDA: scale search on the GPU, byte-identical to the CPU |
 | [ROADMAP.md](ROADMAP.md) | the fidelity roadmap, the signed-format build-out lanes, and what comes next |
 | [../CHANGELOG.md](../CHANGELOG.md) | what changed, by date |
 

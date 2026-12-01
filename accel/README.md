@@ -148,6 +148,8 @@ accel/littlenemo/test_nemo_forward_accel.c   forward vs anchor 0.520647
 accel/tools/ntse-accel-bench.c      benchmark receipts (TSV "R" lines)
 accel/tools/run-bench-gated.ps1     gated, detached benchmark runner
 accel/build-accel.bat / .sh         build into accel/bin, accel/obj only
+accel/build-gpuconv.bat             Ozaki II GPU converters and test_gc_pick into build/gpuconv
+accel/src/gc_cuda.c, gc_kernels.cu  CUDA scale-search lane for nq2_uconv / pk_mconv (see docs/GPU-QUANTIZER.md)
 ```
 
 ## Build

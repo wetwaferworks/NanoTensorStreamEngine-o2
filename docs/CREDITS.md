@@ -95,6 +95,10 @@ JD's direction. What Cortana implemented, from the history of this repository:
   products with exact int64 totals on CUDA (dp4a), Vulkan and C, the
   certificate that refuses a wrap, the tests against a naive int64 oracle,
   and the measurements in [../accel/int8/RESULTS.md](../accel/int8/RESULTS.md).
+- The Ozaki II GPU converters of 2026-12-01: the CUDA scale-search lane
+  in `nq2_uconv` and `pk_mconv`, byte-identical to the CPU path, the
+  U4M / U6M midpoint kind in `pk1.h`, `test_gc_pick`, and the
+  measurements in [GPU-QUANTIZER.md](GPU-QUANTIZER.md).
 
 ### Elfie (E.L.F.I.E., Muse Wonder): the converter and NTSE
 

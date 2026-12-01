@@ -1,4 +1,4 @@
-# Plus-one packs: S5, S7, S9c and their uniform controls
+# Plus-one packs: S5, S7, S9c, their uniform controls, and U4M / U6M
 
 Tools for JD's plus-one experiment. The design is described in [docs/PLUS-ONE-FORMATS.md](../../docs/PLUS-ONE-FORMATS.md), with the full results.
 A plus-one weight is a production-width base code plus one signed correction bit:
@@ -11,6 +11,7 @@ A plus-one weight is a production-width base code plus one signed correction bit
 | S7 | 6 | 7 | 128 | 7 bytes | 7.125 |
 | S9c | 8 | 9 | 512 | 9 bytes | 9.125 |
 | U5 / U7 / U9 (controls) | - | 5 / 7 / 9 | 31 / 127 / 511 used | 5 / 7 / 9 bytes | 5.125 / 7.125 / 9.125 |
+| U4M / U6M | 4 / 6 | 4 / 6 | 16 / 64, all used | 4 / 6 bytes | 4.125 / 6.125 |
 
 ## The numbers, exactly
 
@@ -31,6 +32,9 @@ A plus-one weight is a production-width base code plus one signed correction bit
 - **Zero groups**: plus-one packs store scale 0 (and the zero code) for an all-zero group or a scale that
   underflows f16. The U controls follow the U-series rule exactly (scale 1.0 with q = 0 for an all-zero
   group, scale 0 on underflow), and the unit test checks the generic U code against `u_pack.h` at 4/6/8 bits.
+- **U4M / U6M** are the plus-one base midpoint grid with no correction bit: 2^b levels at odd
+  multiples of half a step, no zero level, every code used (code 0 is `-(N-1)`). Kind `PK_M = 8`
+  in the pack header. Scale `s = absmax / vtop`, same container flags 16.
 - Rows with NaN or Inf are refused. Writers never overwrite: each output is written as `NAME.tmp`
   and renamed at the end; the writer stops if `NAME` or `NAME.tmp` already exists.
 
@@ -41,7 +45,7 @@ bit stream. There's no padding inside a group. The file ends exactly at the last
 ## Container
 
 `.nq2` version 3, block 128, **flags 16** (plus-one family). The U-series reader requires flags 8, so
-it refuses these files (tested). After the flags come the tag (`S5`, `S7`, `S9c`, `U5`, `U7`, `U9`),
+it refuses these files (tested). After the flags come the tag (`S5`, `S7`, `S9c`, `U5`, `U7`, `U9`, `U4M`, `U6M`),
 kind, base, bits, r numerator and denominator, block bytes, group bytes, scale format (1 = f16),
 alignment (256), zero code, a reserved 0 and the body offset. Then the tensor table follows, laid out as in the U packs. The generation is
 FNV-1a over the format parameters, the tensor table and every code and scale byte. `pk_check`
@@ -62,10 +66,11 @@ recomputes it.
 | `pk_mk.c` | Small synthetic pack for smoke tests. |
 | `u_pack.h` | The U-series pack header: the U4 / U6 / U8 recipe (`s = absmax / qmax`, f16 scale per 128 weights, offset-binary codes), byte packing, and the `.nq2` flags-8 reader. Header only. |
 | `u_conv.h` | The Ozaki II conversion candidates for U4 / U6 / U8 ([docs/OZAKI-II-CONVERSION.md](../../docs/OZAKI-II-CONVERSION.md)): an exhaustive f16 scale search per group (`search`, which clips only inside the clip bound, default 1 weight per group by at most 1/4 step for at least 10% less error; or `noclip`, which never clips), scales fitted to the group's occupied bf16 lattice (`lattice`), and the opt-in extra level -(qmax + 1) (`neg`, allowed at U4 and U6, refused at U8). Same pack format; all options off is `up_quant_row` byte for byte. Also the occupied-lattice measurement. Header only. |
-| `nq2_uconv.c` | Writes Little Nemo U4 / U6 / U8 packs with a recipe (`--recipe`) or a best-in-pool choice per tensor (`--pool`, `--min-gain`); `--recipe absmax` (the default) is byte-identical to the U packs on record. `--clip-bound N:STEPS:GAIN` sets the bound, and every clip is logged per tensor in the `.recipe.tsv` sidecar. Reports per tensor (`--tsv`), the occupied lattice (`--lattice-tsv`) and a mixed-width costing (`--price-mixed`); `--verify-against` compares with existing packs; `--stats-only` writes nothing. |
+| `nq2_uconv.c` | Writes Little Nemo U4 / U6 / U8 packs with a recipe (`--recipe`) or a best-in-pool choice per tensor (`--pool`, `--min-gain`); `--recipe absmax` (the default) is byte-identical to the U packs on record. `--clip-bound N:STEPS:GAIN` sets the bound, and every clip is logged per tensor in the `.recipe.tsv` sidecar. Reports per tensor (`--tsv`), the occupied lattice (`--lattice-tsv`) and a mixed-width costing (`--price-mixed`); `--verify-against` compares with existing packs; `--stats-only` writes nothing. The CUDA scale-search lane is in `accel/build-gpuconv.bat` ([GPU-QUANTIZER.md](../../docs/GPU-QUANTIZER.md)); `--no-gpu` turns it off. |
+| `o2mid/pk_mconv.c` | The same bounded scale search for U4M / U6M and the S5 / S7 / S9c packs. `--recipe absmax` is byte-identical to `nq2_plusone`. `--only-class` writes a subset of tensor classes. The CUDA lane is the same build as `nq2_uconv`. |
 | `u_conv_test.c` | Unit tests for `u_conv.h` and `u_crt.h`: bytes equal to `up_quant_row` with options off, no member worse than the baseline in any group, lattice groups exact, `neg` refused at U8, identical hashes at 1 to 12 threads, CRT against 128-bit sums. |
 | `u_crt.h` / `u_crt_audit.c` | An exact reference for a packed dot product by residues and the CRT, with the paper's window condition. Audit only, never in the inference path: it measures the fp32 lanes and the fp64 reference against the true value and checks the stated error bound row by row. |
 | `u_kmax.c` | Accumulator certificates for the DTC lanes (largest term, terms per accumulator, exact range, K_max, what happens past it) and checks of the hardware behaviours the integer lanes rely on, on the machine it runs on. |
-| `build-plusone.bat` / `build-plusone.sh` | Build everything, `u_dtc_sgn`, `mk_u` and the `pk_test` U cross-check included, into `build/plusone/`. The root build calls them. |
+| `build-plusone.bat` / `build-plusone.sh` | Build everything, `u_dtc_sgn`, `mk_u`, `pk_mconv` and the `pk_test` U cross-check included, into `build/plusone/`. The root build calls them. The CUDA converter lane is `accel/build-gpuconv.bat`, into `build/gpuconv/`. |
 
 Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX.
