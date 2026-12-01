@@ -13,6 +13,8 @@ SuperNemo is NVIDIA's Nemotron 3.5 Super VL (120B-A12B): a hybrid Mamba, attenti
 | GPU expert stream | missing experts go to the card in their compressed form (about 1.9 MB each), are expanded and computed there, and their slots are reused by the next token | on when `--gpu-mb` is above 0 |
 | MTP speculative decoding | the checkpoint's own multi-token head drafts 3 tokens, and the main pass checks them in one go; output is identical to plain greedy decoding. In the one run that measured it, 12 of 15 drafts (about 80 percent) were accepted; that rests on only 5 cycles, so read it as a rough figure | on (`--no-spec` turns it off) |
 | Early expert fetch (EEF) | while the card works on one layer, the next layer's router is run early and its likely experts are sent ahead | on, mode 4 |
+| Pinned non-expert weights (CPU lane) | the 282 matrices that are not routed experts (2.87 GB) stay in RAM instead of being read from the pack every token. Skipped automatically when Available memory at load is below their size + the RAM expert cache + a 4,800 MB margin, and when the CUDA lane holds them | on (`SN_XS_PIN=0` turns it off) |
+| Whole-prompt prefill (CPU lane) | the whole prompt (up to 2,048 tokens) goes through each layer in one expert-major pass, so each routed expert is read once per layer instead of once per 128-token chunk | on (`SN_XS_PFX_WHOLE=0` turns it off) |
 
 JD's rule: a speed feature that is verified to give identical results is on by default, and each one has an off switch.
 
@@ -90,6 +92,29 @@ One real exchange, measured on 2026-11-30 on an Intel Core i5-12450H machine (12
 | through the chat window | 8 | 43.5 s to the first token | 5 tokens at 0.143 tok/s (6.98 s per token) | 79.9 s from send to done |
 
 The tokens (`red`, `,`, ` green`, `,`, ` blue`) are identical in all three runs, and the engine's speculation and cache counters match between the 4- and 8-thread runs. This is one prompt and five tokens, so the speeds carry the usual load noise; the stream-only and dense lane figures above are the better guide.
+
+## CPU-lane read options, real-world
+
+The CPU lane reads every routed expert it needs from the pack, so on a 16 GB machine its speed is mostly disk traffic. Two options cut that traffic and are on by default; the others are kept as opt-in switches because they did not help. Every run below produced the same tokens as the default path (token SHA-256 compared). Machine: Intel Core i5-12450H, 16 GB RAM, NVMe disk, CPU lane at 8 threads, below-normal priority, a fresh process per run.
+
+| option | what was measured | without | with |
+|---|---|---|---|
+| `SN_XS_PIN` (on) | decode, 35-token prompt, 16 new tokens, expert cache 512 MB | 0.2304 tok/s | 0.2999 / 0.3013 tok/s |
+| | decode, 17-token reply, expert cache 512 MB | 0.2130 tok/s | 0.2695 tok/s |
+| | decode disk per token | 2.96 to 3.93 GB | 1.19 to 1.60 GB |
+| `SN_XS_PFX_WHOLE` (on) | prefill, 295-token prompt, expert cache 1024 MB | 1.386 / 1.371 tok/s | 2.117 / 2.130 tok/s |
+| | prefill disk per prompt token | 0.307 GB | 0.136 GB |
+| | prefill, 35-token prompt (already one chunk) | 0.826 tok/s | 0.818 tok/s |
+| both | 295-token prompt, 16 new tokens: prefill / decode | 1.371 / 0.153 tok/s | 2.165 / 0.195 tok/s |
+| `SN_XS_SEQSCAN` (opt-in) | decode, 4 new tokens, cache 1024 MB | 0.176 tok/s | 0.175 tok/s |
+| `SN_XS_DIRECT` (opt-in) | decode / prefill, 4 new tokens, cache 1024 MB | 0.188 / 0.826 tok/s | 0.130 / 0.37 tok/s |
+| `SN_XS_DIRECT_PF` with `SN_XS_DIRECT` (opt-in) | prefill, 35-token prompt | 0.37 tok/s (DIRECT alone) | 0.714 tok/s |
+
+Costs and limits:
+- Pinning holds 2.87 GB of RAM; peak working set is the pinned size plus the expert cache plus about 1.1 GB. Buffered pack reads also take up to about 2.2 GB of system file cache, which is why the memory check keeps a 4,800 MB margin. On this machine that means pinning needs about 8.2 GB Available at load with a 512 MB expert cache; with other programs open it usually falls back to unpinned, which is the same speed as before. `SN_XS_PIN_MARGIN_MB` sets a smaller margin for unattended runs (0 removes the check); with the margin at 0 and 4 new tokens, decode was 0.2486 tok/s against 0.189 to 0.191 unpinned.
+- Whole-prompt prefill needs a workspace of about 320 KB per prompt token on this model (about 94 MB at 295 tokens, about 650 MB at the 2,048-token cap). Prompts longer than 295 tokens have not been measured; `SN_XS_PFX_MAX` lowers the cap.
+- Both options are measured on the CPU lane only. With the CUDA lane planned (`--gpu-mb` above 0 or `--gpu-experts`) both stay off unless set to 1.
+- Other switches, all off by default and all output-identical: `SN_XS_BIGREAD` (large stdio buffers), `SN_XS_ROUTER32` (fp32 router gate; 1.5x on the router loop alone, not measured end to end), `SN_XS_READAHEAD` and `SN_XS_OVERLAP` (staging options, not measured), and `SN_XS_IOSTATS` (prints disk and pinned bytes and read calls, split at the end of prefill).
 
 ## Limits
 

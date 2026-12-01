@@ -143,6 +143,11 @@ The suites run on tiny random-weight packs written by `sn_mktiny` and `nq2-quant
 | `test_sn_spec PREFIX SHAPES CONFIG` | DTC bounds (3e-2 per layer, 5e-2 on logits, argmax equal), fused steps equal single steps, rollback, speculative output token-identical to greedy |
 | `test_sn_cache PREFIX SHAPES CONFIG` | the logits hash is identical with the expert cache off, roomy, evicting, single-lane and with the VRAM tier |
 | `test_sn_vision PREFIX SHAPES CONFIG` | the RADIO tower against a double-precision reference |
+| `test_sn_r32 PREFIX SHAPES CONFIG` | the read options (pinning, whole-prompt prefill, unbuffered reads, fp32 router) alone and together at 1, 4 and 8 lanes: every logit hash equal to the default path; the byte counters show each option doing its job; the pinning memory check at its edges; whole-prompt prefill on by default |
+| `test_sn_dread [DIR]` | the unbuffered reader: alignment and splitting logic, reader against fread, every read site bit-identical to the default path |
+| `test_sn_cmdloop` | the engine's real command loop: every line fits its allocation, a RESET queued mid-turn is adopted (Round 7 review regression) |
+| `test_sn_cuda_close [budget_mb]` | GPU only: closing the CUDA lane releases the primary context and unloads NVRTC; SKIP and exit 0 without a GPU |
+| `tests/test_sn_engine_pending.sh`, `tests/test_sn_build_bat.sh`, `tools/test-quantize-warnings.sh` | Linux: the real `sn-engine` loop under ASan for the pending-command overflow (SKIP without `testdata/tiny/tiny.nq2`); `build.bat` stops on a failed compile; `nq2-quantize.c` has no unused functions |
 | `sn_packcheck`, `sn_preflight` | a finished pack: every block readable and in range; geometry and tensor coverage against the checkpoint |
 
 ## Little Nemo tokenizer-based eval

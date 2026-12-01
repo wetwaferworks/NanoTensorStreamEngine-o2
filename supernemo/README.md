@@ -58,10 +58,15 @@ and is verified hash-identical is on by default.
 | Stream: how early fetch works (1 old, 2 keep guesses in the cache, 3 cached guesses only, 4 background reads) | env `SN_XS_PFMODE` | - | 4 |
 | Stream: RAM expert cache in pinned memory, copied straight to the card | `--no-pinned-cache` | `pinned_cache` | on |
 | Stream only (`--gpu-mb 0`): cap the slot pool at 300 so the card is not paged | `--no-slot-cap` | `stream_slot_cap` | on |
+| CPU lane: pin the 282 non-expert matrices (2.87 GB) in RAM; skipped when Available at load < pin + `--cache-mb` + `SN_XS_PIN_MARGIN_MB` (4800), and when the CUDA lane is planned. `=2` also pins the embedding table | env `SN_XS_PIN` (`=0` off) | - | on |
+| CPU lane: whole-prompt expert-major prefill, up to `SN_XS_PFX_MAX` (2048) tokens per pass instead of 128 | env `SN_XS_PFX_WHOLE` (`=0` off) | - | on |
+| Opt-in read paths, no gain measured: large buffers, sequential-scan hint, unbuffered overlapped reads (queue depth `SN_XS_DIRECT_QD`, 8) and their windowed prefill reads; fp32 router gate; staging read-ahead and overlap; engine byte counters | env `SN_XS_BIGREAD`, `SN_XS_SEQSCAN`, `SN_XS_DIRECT`, `SN_XS_DIRECT_PF`, `SN_XS_ROUTER32`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP`, `SN_XS_IOSTATS` | - | off |
 | Speculative decoding with the checkpoint's MTP head (greedy, verify in one fused pass) | `--spec`, `--no-spec`, `--draft-len K` (1..7) | `spec`, `draft_len` | on, 3 |
 
 `--ini FILE` reads the `[supernemo-tuning]` section; command-line flags win. The cache budgets are separate from `--gpu-mb`
 (dense tensors); on the 4 GB card `--gpu-mb 3000` leaves roughly 0.8 GB, so keep `--gpu-cache-mb` at or below about 600.
+
+The read options are measured in [docs/SUPERNEMO.md](../docs/SUPERNEMO.md#cpu-lane-read-options-real-world); `test_sn_r32` and `test_sn_dread` check that every one of them leaves the output bit-identical.
 
 What is guaranteed (tests: `test_sn_pqk`, `test_sn_spec`, `test_sn_cache`, `test_sn_cuda`):
 - DTC equals the direct kernels to float noise (about 1e-6 relative; bounds 3e-2 per layer, 5e-2 on logits, argmax must match).

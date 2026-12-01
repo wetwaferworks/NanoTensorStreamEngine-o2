@@ -2,6 +2,21 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-01: SuperNemo CPU-lane read options, chat from the console (not yet released)
+
+Release version 0.2.0, build counter 0002 and tag v0.2.0 are unchanged by this entry.
+
+**Changed (on by default, each with an off switch; output bit-identical)**
+- **Pinned non-expert weights on the CPU lane** (`SN_XS_PIN`, `=0` off): the 282 matrices that are not routed experts (2.87 GB) stay in RAM. Decode +27 to +31% on an Intel Core i5-12450H (0.2304 -> 0.300 tok/s at 16 new tokens), decode disk per token -58 to -60%. Skipped automatically when Available memory at load is below the pinned size + the RAM expert cache + 4,800 MB (`SN_XS_PIN_MARGIN_MB`), and when the CUDA lane is planned.
+- **Whole-prompt prefill on the CPU lane** (`SN_XS_PFX_WHOLE`, `=0` off): one expert-major pass over the prompt instead of 128-token chunks. Prefill of a 295-token prompt 1.386 -> 2.117 tok/s, prefill disk per prompt token 0.307 -> 0.136 GB; no change on short prompts. Measured up to 295 tokens; workspace about 320 KB per prompt token, capped at 2,048 tokens (`SN_XS_PFX_MAX`).
+
+**Added**
+- Opt-in read switches, off by default because they did not help or are not measured end to end: `SN_XS_BIGREAD`, `SN_XS_SEQSCAN`, `SN_XS_DIRECT` (with `SN_XS_DIRECT_QD`, `SN_XS_DIRECT_PF`), `SN_XS_ROUTER32`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP`, and the `SN_XS_IOSTATS` byte counters. See [docs/SUPERNEMO.md](docs/SUPERNEMO.md#cpu-lane-read-options-real-world).
+- Chat with SuperNemo from the NanoQuatTwo console ("Chat with SuperNemo..."), with `tools/nq2_chat.py` for the command line; CPU lane by default, GPU lane opt-in. Tests: `tools/test_nq2_chat.py` and a live-demo fixture run in `test_gui_ui_smoke.py`.
+- Tests: `test_sn_r32` (251 checks), `test_sn_dread`, `test_sn_cmdloop` on the engine's real command loop, `test_sn_cuda_close` (GPU only), and Linux regression tests for three Round 7 review fixes by Archie (Google Argon): the pending-command overflow under ASan, `build.bat` stopping on a failed compile, and `nq2-quantize.c` building without unused functions.
+
+**Fixed**
+- `sn-engine` frees the logits and the tokenizer on exit, on both the protocol and `--ask` paths.
 ## 2026-11-30: release 0.2.0, build 0002 (the U-series header and the discoveries)
 
 **Release identity:** release version 0.1.0 → 0.2.0, rolling build counter 0001 → 0002 (Build 0002), tag v0.1.0 → v0.2.0. The 0.2.0 release covers everything below back to the Round 8 fixes.
