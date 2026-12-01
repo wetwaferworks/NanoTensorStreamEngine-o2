@@ -1,6 +1,6 @@
 # The NTSE Chat GUI
 
-A desktop chat window for the Little Nemo engine (and, when it exists, SuperNemo):
+A desktop chat window for the Little Nemo engine and for SuperNemo:
 the conversation, the model's thinking on one live line above each reply, and a
 stats panel that shows the machine working. The front end is Python and Tk; every
 number it shows comes from the C engine over the line protocol, or is labeled as
@@ -50,6 +50,24 @@ console window unless **Show console windows** is on ([Settings dialog](#setting
 
 With no engine and no INI the window opens with every model shown as unavailable and
 sends nothing. To see every GUI path without a model, use the test fixture (below).
+
+## Chatting with SuperNemo
+
+Easiest: open the NanoQuatTwo console (`python tools/nq2-gui.py`), press **Chat with SuperNemo...**, pick the pack's `.nq2` file and, if it is not found next to the pack, the checkpoint folder (the one holding `config.json` and `tokenizer.json`). Press **Start chat**; the chat window opens, starts `sn-engine` and streams the reply token by token. The dialog remembers the choices.
+
+The same from a command line (no window of its own):
+
+```
+python tools/nq2_chat.py --pack <pack-dir> [--checkpoint <checkpoint-dir>] [--threads 8] [--gpu-mb 0] [--max-new 256]
+python tools/nq2_chat.py --pack <pack-dir> --print        # only show the engine command it would use
+```
+
+- **CPU by default**, 8 threads at below-normal priority. The tokens are the same at any thread count (checked 4 and 8 threads on the real pack). `--gpu-mb 3000` (the dialog's GPU checkbox) uses the card's dense lane; it is faster, but its answers can differ from the CPU's (its hash differs, see [SUPERNEMO.md](SUPERNEMO.md#two-lanes-two-hashes)). Leave it off while the card is busy.
+- The engine and the checkpoint are found by `NTSE_SN_ENGINE` and `NTSE_SUPERNEMO_CHECKPOINT` when set, else next to the pack and in `supernemo/`.
+- Speed is what SuperNemo gives on a 4 GB card: seconds per token, not tokens per second. Expect the first reply to start after about a minute. A real exchange, timings in [SUPERNEMO.md](SUPERNEMO.md#chat-in-the-gui).
+- By hand: `python littlenemo/gui/nemo_chat.py --model supernemo --supernemo-engine "<sn-engine command>"`, or `[supernemo] engine = ...` in the INI.
+
+`python littlenemo/gui/nemo_chat.py --demo live` (with `NTSE_LIVE_PROMPT` and `NTSE_LIVE_OUT` set) drives one real turn through the window and writes the tokens it received to a JSON file, so they can be compared with `sn-engine --ask`.
 
 ## Command line
 
@@ -115,7 +133,7 @@ The sidebar lists the models and each has its own conversation state and look.
 | Model | Status |
 |---|---|
 | **Little Nemo** | works: the C engine on Nemotron-Nano-9B-v2, text only; its READY carries no `media` key, so attachments are refused before anything is sent |
-| **SuperNemo** | the target is Nemotron 3.5 Super VL 120B-A12B (512-expert MoE, vision tower). NTSE has no engine path for it yet, so with no `[supernemo]` engine the window says the engine is not available yet and sends nothing. The GUI side (image and video attachments, MoE telemetry) is built and tested against the fixture |
+| **SuperNemo** | Nemotron 3.5 Super VL 120B-A12B (512-expert MoE, vision tower), served by `supernemo/sn-engine` over protocol v3. Text chat works on the CPU (or on the GPU lane with `--gpu-mb`); see [Chatting with SuperNemo](#chatting-with-supernemo). With no `[supernemo]` engine the window says the engine is not available yet and sends nothing. Images are accepted by the engine; video is not built |
 | user-defined | add a `[model.<key>]` section with `label`, `engine` (or `host` and `port`) and `inputs` and the model appears in the sidebar |
 
 Selecting a model: click its row. Double-clicking a row opens the Appearance dialog

@@ -28,7 +28,7 @@ The tiny packs come from `sn_mktiny.exe DIR` (language) and `sn_mkvis.exe DIR` (
         [--shapes TSV] [--threads N] [--max-pos 4096] [--max-new 256] [--think] [--below-normal]
         [--gpu-mb 3000] [--max-patches 1024] [--no-vision] [--ask "one-shot question"]
 
-Without `--ask` it speaks NTSE chat protocol v3 on stdin/stdout (`supernemo.ini` has the GUI line). `--ask` prints the reply
+Without `--ask` it speaks NTSE chat protocol v3 on stdin/stdout (`supernemo.ini` has the GUI line; the NanoQuatTwo console's "Chat with SuperNemo..." button and `tools/nq2_chat.py` build it from a pack, see `docs/GUI.md`). `--ask` prints the reply
 and the measured speed and exits.
 
 * Prompts are prefilled in layer-major batches of 128 tokens: each weight matrix is expanded once per batch and each routed

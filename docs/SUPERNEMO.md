@@ -77,6 +77,20 @@ sn-engine.exe --pack <pack-dir> --config <checkpoint>\config.json --tokenizer <c
 
 Without `--ask` it speaks chat protocol v3 on stdin and stdout. Useful switches: `--no-spec`, `--no-prefetch`, `--no-pinned-cache`, `--no-gpu-experts`, `--cache-mb N`, `--draft-len K`.
 
+## Chat in the GUI
+
+The NTSE chat window talks to `sn-engine` over protocol v3 and streams its tokens as they arrive; see [GUI.md](GUI.md#chatting-with-supernemo) for how to start it (the NanoQuatTwo console's **Chat with SuperNemo...** button, or `python tools/nq2_chat.py`).
+
+One real exchange, measured on 2026-11-30 on an Intel Core i5-12450H machine (12 threads, 16 GB RAM, Windows; RTX 3050 Ti not used; CPU lane, 8 threads, below-normal, RAM expert cache 4096 MB, MTP on; other jobs were running on the machine, so read the numbers as real-world, not best case). Prompt: "Name the three primary colors of light, separated by commas." Reply: `red, green, blue` (5 tokens).
+
+| path | threads | prefill (29 prompt tokens) | decode | wall |
+|---|---|---|---|---|
+| `sn-engine --ask` | 8 | 44.5 s (0.65 tok/s) | 5 tokens at 0.168 tok/s (5.96 s per token) | 76.5 s |
+| `sn-engine --ask` | 4 | 53.3 s (0.54 tok/s) | 5 tokens at 0.122 tok/s (8.17 s per token) | 96.0 s |
+| through the chat window | 8 | 43.5 s to the first token | 5 tokens at 0.143 tok/s (6.98 s per token) | 79.9 s from send to done |
+
+The tokens (`red`, `,`, ` green`, `,`, ` blue`) are identical in all three runs, and the engine's speculation and cache counters match between the 4- and 8-thread runs. This is one prompt and five tokens, so the speeds carry the usual load noise; the stream-only and dense lane figures above are the better guide.
+
 ## Limits
 
 - Under 0.4 tokens per second on a 4 GB card. This is a correctness and residency demonstration, not a fast chat.
