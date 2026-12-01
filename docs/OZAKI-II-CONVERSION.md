@@ -4,8 +4,40 @@ This note covers what we took from Mazumder, Calotoiu and Hoefler,
 "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"
 (ETH Zurich, arXiv:2609.37693), what we built from it, and what it measured
 on Little Nemo (Nemotron Nano 9B v2, 120 projection tensors). Credit for the
-method is theirs ([CREDITS.md](CREDITS.md)); any mistakes in carrying it over
-are ours.
+method is theirs; credit for the scheme itself is due to Ozaki and coauthors.
+The citations are below, and in full in [CREDITS.md](CREDITS.md). Any mistakes
+in carrying the method over are ours.
+
+The papers, with every author named:
+
+- Katsuhisa Ozaki, Takeshi Ogita, Shin'ichi Oishi and Siegfried M. Rump,
+  "Error-free transformations of matrix multiplication by using fast routines
+  of matrix multiplication and its applications", *Numerical Algorithms*
+  59(1), 95–118, 2012. DOI: 10.1007/s11075-011-9478-1.
+- Katsuhisa Ozaki, Yuki Uchino and Toshiyuki Imamura, "Ozaki Scheme II: A
+  GEMM-oriented emulation of floating-point matrix multiplication using an
+  integer modular technique", arXiv:2504.08009, 2025, DOI:
+  10.48550/arXiv.2504.08009; journal version in *The International Journal of
+  High Performance Computing Applications*, 2026 (first published online
+  28 July 2026), DOI: 10.1177/10943420261467787.
+- Hiroyuki Ootomo, Katsuhisa Ozaki and Rio Yokota, "DGEMM on integer matrix
+  multiplication unit", *The International Journal of High Performance
+  Computing Applications* 38(4), 297–313, 2024. DOI: 10.1177/10943420241239588.
+- Yuki Uchino, Katsuhisa Ozaki and Toshiyuki Imamura, "Performance
+  enhancement of the Ozaki Scheme on integer matrix multiplication unit",
+  *The International Journal of High Performance Computing Applications*
+  39(3), 462–476, 2025. DOI: 10.1177/10943420241313064.
+- Yuki Uchino, Katsuhisa Ozaki and Toshiyuki Imamura, "High-Performance and
+  Power-Efficient Emulation of Matrix Multiplication using INT8 Matrix
+  Engines", in *Proceedings of the SC '25 Workshops of the International
+  Conference for High Performance Computing, Networking, Storage and
+  Analysis*, pp. 1824–1831, 2025. DOI: 10.1145/3731599.3767539 (also
+  arXiv:2508.03984).
+- Pratyai Mazumder, Alexandru Calotoiu and Torsten Hoefler, "FP64 Is All You
+  Want, INT8 Is All You Need, FP4/6/8 Is All You Have" (ETH Zurich,
+  arXiv:2609.37693, 2026).
+
+Our conversion implementations and studies reference these papers.
 
 What we borrowed is the method, not the speedups. The paper picks a scheme by
 an exact search over a stated pool of candidates, gives every candidate a

@@ -322,18 +322,57 @@ for every size claim.
 - **llama.cpp** (the comparison in [COMPARISON.md](COMPARISON.md)): Georgi
   Gerganov and the project's contributors.
 
-### Mazumder, Calotoiu and Hoefler, "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have" (ETH Zurich, 2026)
+### The Ozaki scheme, Ozaki scheme II, and the paper we referenced
 
-arXiv:2609.37693. Authors: Pratyai Mazumder, Alexandru Calotoiu, Torsten
-Hoefler. Their Ozaki II work poses scheme choice as an exact search over a
-stated candidate pool with certified bounds. The December 2026 conversion
-work borrows that method and nothing else
-([OZAKI-II-CONVERSION.md](OZAKI-II-CONVERSION.md)): the best-in-pool scale
-search for U4 / U6 / U8, the occupied-lattice measurement, the
-accumulator certificates in the style of their K_max, the hardware-assumption
-ledger modelled on their Section VIII-D, and the residue and CRT audit
-reference with their window condition. None of their GPU speedups are
-claimed for NTSE, and their FP4 (E2M1) results say nothing about U4.
+The December 2026 conversion work sits on this line of papers. Every author is
+named.
+
+**The original Ozaki scheme.** Katsuhisa Ozaki, Takeshi Ogita, Shin'ichi Oishi
+and Siegfried M. Rump, "Error-free transformations of matrix multiplication by
+using fast routines of matrix multiplication and its applications", *Numerical
+Algorithms* 59(1), 95–118, 2012. DOI: [10.1007/s11075-011-9478-1](https://doi.org/10.1007/s11075-011-9478-1).
+
+**Ozaki scheme II.** Katsuhisa Ozaki, Yuki Uchino and Toshiyuki Imamura, "Ozaki
+Scheme II: A GEMM-oriented emulation of floating-point matrix multiplication
+using an integer modular technique", arXiv:2504.08009, 2025, DOI:
+[10.48550/arXiv.2504.08009](https://doi.org/10.48550/arXiv.2504.08009). The
+journal version appeared in *The International Journal of High Performance
+Computing Applications* in 2026 (first published online 28 July 2026), DOI:
+[10.1177/10943420261467787](https://doi.org/10.1177/10943420261467787).
+
+**INT8 matrix-engine papers that Mazumder, Calotoiu and Hoefler build on**
+(their references [3], [4] and [5] in arXiv:2609.37693; they treat these as the
+integer-unit implementations of Ozaki I and II):
+
+- Hiroyuki Ootomo, Katsuhisa Ozaki and Rio Yokota, "DGEMM on integer matrix
+  multiplication unit", *The International Journal of High Performance Computing
+  Applications* 38(4), 297–313, 2024. DOI:
+  [10.1177/10943420241239588](https://doi.org/10.1177/10943420241239588).
+- Yuki Uchino, Katsuhisa Ozaki and Toshiyuki Imamura, "Performance enhancement
+  of the Ozaki Scheme on integer matrix multiplication unit", *The International
+  Journal of High Performance Computing Applications* 39(3), 462–476, 2025.
+  DOI: [10.1177/10943420241313064](https://doi.org/10.1177/10943420241313064).
+- Yuki Uchino, Katsuhisa Ozaki and Toshiyuki Imamura, "High-Performance and
+  Power-Efficient Emulation of Matrix Multiplication using INT8 Matrix Engines",
+  in *Proceedings of the SC '25 Workshops of the International Conference for
+  High Performance Computing, Networking, Storage and Analysis*, pp. 1824–1831,
+  2025. DOI: [10.1145/3731599.3767539](https://doi.org/10.1145/3731599.3767539)
+  (also arXiv:2508.03984).
+
+**The paper we referenced for the conversion method.** Pratyai Mazumder,
+Alexandru Calotoiu and Torsten Hoefler, "FP64 Is All You Want, INT8 Is All You
+Need, FP4/6/8 Is All You Have" (ETH Zurich, arXiv:2609.37693, 2026). Their
+Ozaki II work poses scheme choice as an exact search over a stated candidate
+pool with certified bounds. The December 2026 conversion work borrows that
+method and nothing else ([OZAKI-II-CONVERSION.md](OZAKI-II-CONVERSION.md)):
+the best-in-pool scale search for U4 / U6 / U8, the occupied-lattice
+measurement, the accumulator certificates in the style of their K_max, the
+hardware-assumption ledger modelled on their Section VIII-D, and the residue
+and CRT audit reference with their window condition. None of their GPU
+speedups are claimed for NTSE, and their FP4 (E2M1) results say nothing about
+U4.
+
+Our conversion implementations and studies reference these papers.
 
 ### Techniques with ancestors in the literature
 
