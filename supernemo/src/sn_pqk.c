@@ -4,6 +4,7 @@
 #include <string.h>
 
 #define SN_SLAB 1024u
+#define SN_SLAB_DR 16384u   /* SN_XS_DIRECT: 1 MiB idx per slab read (unbuffered reads get no OS read-ahead); same arithmetic order */
 
 static int seek64(FILE *f, uint64_t off)
 {
@@ -40,10 +41,13 @@ int sn_res_load(const sn_pack *p, sn_rd *rd, const sn_tensor *t, sn_pq_res *out)
     out->sc = (uint16_t *)malloc((size_t)nb * 2);
     out->book = (float *)malloc((size_t)p->book_floats * 4);
     int ok = out->idx && out->mn && out->sc && out->book;
+    if (ok && rd->dr) ok = sn_rd_pq_read(p, rd, t, g0, nb, out->idx, out->mn, out->sc, out->book) == 0;
+    else {
     if (ok) ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(out->idx, p->nsub, (size_t)nb, rd->fs) == nb;
     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(out->mn, 2, (size_t)nb, rd->fs) == nb;
     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(out->sc, 2, (size_t)nb, rd->fs) == nb;
     if (ok) ok = sn_load_book(p, rd, t, out->book) == 0;
+    }
     if (!ok) { sn_res_free(out); return -1; }
     out->bytes = sn_res_bytes(p, t);
     return 0;
@@ -54,6 +58,7 @@ int sn_res_read_into(const sn_pack *p, sn_rd *rd, const sn_tensor *t, uint8_t *i
 {
     if (t->raw || p->pq_d != 4) return -1;
     uint64_t nb = t->nblocks, g0 = t->block0;
+    if (rd->dr) return sn_rd_pq_read(p, rd, t, g0, nb, idx, mn, sc, book) == 0 ? 0 : -1;
     int ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(idx, p->nsub, (size_t)nb, rd->fs) == nb;
     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(mn, 2, (size_t)nb, rd->fs) == nb;
     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(sc, 2, (size_t)nb, rd->fs) == nb;
@@ -210,16 +215,20 @@ int sn_pqk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *boo
     if (pqk_init(&S, p, t, book, cols, mv, r0, r1) != 0) return -1;
     const uint32_t B = p->block, nsub = p->nsub;
     const uint64_t b_lo = S.flat0 / B, b_hi = (S.flat1 + B - 1) / B;
-    uint8_t *idx = (uint8_t *)malloc((size_t)SN_SLAB * nsub);
-    uint16_t *mn = (uint16_t *)malloc(SN_SLAB * 2), *sc = (uint16_t *)malloc(SN_SLAB * 2);
+    const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
+    uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
+    uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);
     if (!idx || !mn || !sc) { free(idx); free(mn); free(sc); return -1; }
     int rc = 0;
-    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += SN_SLAB) {
-        uint64_t be = bs + SN_SLAB < b_hi ? bs + SN_SLAB : b_hi, nb = be - bs;
+    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
+        uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
         uint64_t g0 = t->block0 + bs;
+        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
+        else {
         if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, (size_t)nb, r->fs) != nb) { rc = -1; break; }
         if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
         if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+        }
         pqk_blocks(&S, bs, nb, idx, mn, sc);
     }
     free(idx); free(mn); free(sc);
@@ -237,7 +246,8 @@ int sn_rawk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols, const
     for (int a = r0; a < r1 && !rc; a += rows_per) {
         int b = a + rows_per < r1 ? a + rows_per : r1;
         size_t n = (size_t)(b - a) * (size_t)cols;
-        if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
+        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
+        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
         for (int row = a; row < b; row++) {
             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
             for (int v = 0; v < mv->nv; v++) {

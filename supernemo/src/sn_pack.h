@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "sn_dread.h"
+
 typedef struct {
     char *name;
     int raw;                 /* 1: raw float16 section, 0: packed */
@@ -41,7 +43,8 @@ typedef struct {
     int ht_cap;
 } sn_pack;
 
-typedef struct { FILE *fs, *fb; } sn_rd;
+typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
+                                                                            dr: unbuffered overlapped reader when SN_XS_DIRECT=1, else NULL */
 
 /* Returns 0 on success; on failure prints a plain reason to stderr. */
 int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv);
@@ -50,6 +53,12 @@ const sn_tensor *sn_pack_find(const sn_pack *p, const char *name);
 
 int sn_rd_open(const sn_pack *p, sn_rd *r);
 void sn_rd_close(sn_rd *r);
+
+/* Through r->dr (must be non-NULL): read nb blocks from global block g0 of the packed index body
+ * (idx nb*nsub bytes, mn and sc nb*2 bytes each) and, if book is not NULL, tensor t's book,
+ * all issued as one batch. Same bytes as the seek+fread path. Returns 0 or -1. */
+int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
+                  uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
 
 /* Expand weights [first, first+n) of tensor t to float32 in out.
  * Packed tensors reconstruct w = mn + sc * book[sub][idx][i]; raw tensors
