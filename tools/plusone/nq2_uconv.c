@@ -17,11 +17,16 @@
  *          --price-mixed (what a per-tensor width choice would buy: a costing table only, not a pack; memo 2.7).
  * --verify-against DIR compares every converted tensor with DIR/NAME-u<b>.nq2 byte for byte (with --stats-only, no
  * pack is written, so a few tensors can be checked cheaply with --max-tensors).
+ * The CUDA lane (built with -DNQ2_GPU, accel/build-gpuconv.bat): the scale search runs on the GPU and every group
+ * is finished by the CPU code below, so packs and logs are byte-identical to the CPU path (accel/src/gc_kernels.cu
+ * says why; docs/GPU-QUANTIZER.md has the parity runs). It is on by default in that build; --no-gpu turns it off,
+ * --gpu-device N picks the device, --gpu-verify also runs the CPU search and compares every tensor's codes, scales
+ * and counters (exit 4 on any difference). Without a usable GPU the converter says so and runs on the CPU.
  * --tensor-stride S and --row-sample N (stats only) take every S-th tensor and N evenly spaced rows of each, for cheap
  * pool statistics; the error ratios they print are estimates over that sample, and say so.
  * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name nemo9b] [--recipe R | --pool LIST]
  *                  [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F]
- *                  [--max-tensors N] [--verify-against DIR]
+ *                  [--max-tensors N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]
  * Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +36,13 @@
 #include "forward.h"
 #include "u_conv.h"
 #include "pk_thr.h"
+#ifdef NQ2_GPU
+#include <stddef.h>
+#include "gc_cuda.h"
+#include "gc_prefetch.h"
+_Static_assert(sizeof(gc_pick) == sizeof(uc_pick) && offsetof(gc_pick, hc) == offsetof(uc_pick, hc) && offsetof(gc_pick, snc) == offsetof(uc_pick, snc)
+    && offsetof(gc_pick, sc) == offsetof(uc_pick, sc) && offsetof(gc_pick, flags) == offsetof(uc_pick, flags) && GC_PICK_CLIP == UC_PICK_CLIP && GC_PICK_CPU == UC_PICK_CPU, "gc_pick and uc_pick must match");
+#endif
 #ifdef _WIN32
 #define FSEEK _fseeki64
 #define FTELL _ftelli64
@@ -53,21 +65,40 @@ typedef struct { char name[160]; int rows, cols, cls; } tdesc;
 static uint64_t al(uint64_t x) { return (x + UP_ALIGN - 1) / UP_ALIGN * UP_ALIGN; }
 static int exists(const char *p) { FILE *f = fopen(p, "rb"); if (f) { fclose(f); return 1; } return 0; }
 
-typedef struct { const uc_opts *o; const float *w; int C, NG; uint8_t *cd; uint16_t *sc; uc_stats *st; int *bad; } job;
+typedef struct { const uc_opts *o; const float *w; int C, NG; uint8_t *cd; uint16_t *sc; uc_stats *st; int *bad; const uc_pick *pk; } job;
 static void run_rows(void *p, long lo, long hi) {
     job *J = p; int GB = up_gbytes(J->o->bits);
     for (long r = lo; r < hi; r++) {
         const float *wr = J->w + (size_t)r * J->C; if (!up_row_ok(wr, J->C)) { J->bad[r] = 1; continue; }
         memset(&J->st[r], 0, sizeof(uc_stats));
-        uc_quant_row(J->o, wr, J->C, J->cd + (size_t)r * J->NG * GB, J->sc + (size_t)r * J->NG, &J->st[r]);
+        uc_quant_row_pk(J->o, wr, J->C, J->cd + (size_t)r * J->NG * GB, J->sc + (size_t)r * J->NG, &J->st[r], J->pk ? J->pk + (size_t)r * J->NG : NULL);
     }
+}
+/* one tensor's load: the floats, the evenly spaced row sample (--row-sample) and the norm, in this order on every
+ * path (the CUDA-lane build may run it on the reader thread of gc_prefetch.h, one tensor ahead) */
+typedef struct { const nemo_checkpoint *cp; const char *name; int R, C, rsample; float *w; double dn, rscale; } tload;
+static void load_tensor(void *p) {
+    tload *L = p; L->w = NULL; L->dn = 0; L->rscale = 1.0;
+    const nemo_tensor_info *ti = nemo_find(L->cp, L->name); float *w = ti ? nemo_load_f32(L->cp, ti) : NULL; if (!w) return;
+    int R = L->R, C = L->C; double dn = 0;
+    if (L->rsample > 0 && L->rsample < R) {   /* evenly spaced rows, for cheap statistics */
+        for (int r = 0; r < L->rsample; r++) memmove(w + (size_t)r * C, w + (size_t)((long long)r * R / L->rsample) * C, (size_t)C * 4);
+        L->rscale = (double)R / L->rsample; R = L->rsample; }
+    for (size_t k = 0; k < (size_t)R * C; k++) dn += (double)w[k] * w[k];
+    L->R = R; L->dn = dn; L->w = w;
 }
 typedef struct { uc_lat *L; const float *w; int C; } ljob;
 static void run_lat(void *p, long lo, long hi) { ljob *J = p; for (long r = lo; r < hi; r++) uc_lat_row(&J->L[r], J->w + (size_t)r * J->C, J->C); }
 
 int main(int argc, char **argv) {
+#ifdef NQ2_GPU
+    double tm0 = now_s();
+#endif
     const char *ckpt = NULL, *odir = NULL, *bl = "4,6,8", *nm = "nemo9b", *recipe = "absmax", *pool = NULL, *tsv = NULL, *ltsv = NULL, *ptsv = NULL, *vdir = NULL, *win = NULL, *clip = NULL;
     int nt = 4, stats = 0, maxt = 1 << 30, tstride = 1, rsample = 0; double min_gain = 0.01;
+#ifdef NQ2_GPU
+    int gpu = 1, gpu_asked = 0, gpu_verify = 0, gpu_dev = 0, prefetch = 1;
+#endif
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--ckpt") && v) { ckpt = v; i++; } else if (!strcmp(a, "--out-dir") && v) { odir = v; i++; }
@@ -80,7 +111,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--max-tensors") && v) { maxt = atoi(v); i++; } else if (!strcmp(a, "--verify-against") && v) { vdir = v; i++; }
         else if (!strcmp(a, "--tensor-stride") && v) { tstride = atoi(v); i++; } else if (!strcmp(a, "--row-sample") && v) { rsample = atoi(v); i++; }
         else if (!strcmp(a, "--stats-only")) stats = 1;
-        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR]\n"); return 2; }
+#ifdef NQ2_GPU
+        else if (!strcmp(a, "--no-gpu")) gpu = 0; else if (!strcmp(a, "--no-prefetch")) prefetch = 0; else if (!strcmp(a, "--gpu")) { gpu = 1; gpu_asked = 1; }
+        else if (!strcmp(a, "--gpu-verify")) { gpu = 1; gpu_asked = 1; gpu_verify = 1; } else if (!strcmp(a, "--gpu-device") && v) { gpu_dev = atoi(v); gpu_asked = 1; i++; }
+#else
+        else if (!strcmp(a, "--no-gpu")) {} else if (!strcmp(a, "--gpu") || !strcmp(a, "--gpu-verify") || !strcmp(a, "--gpu-device") || !strcmp(a, "--no-prefetch")) { fprintf(stderr, "%s: this build has no CUDA lane (build it with accel/build-gpuconv.bat)\n", a); return 2; }
+#endif
+        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
     }
     if ((tstride > 1 || rsample > 0) && !stats) { fprintf(stderr, "--tensor-stride and --row-sample are for --stats-only (a pack must hold every row of every tensor)\n"); return 2; }
     if ((tstride > 1 || rsample > 0) && vdir) { fprintf(stderr, "--verify-against compares whole tensors; drop --tensor-stride / --row-sample\n"); return 2; }
@@ -102,6 +139,15 @@ int main(int argc, char **argv) {
         if (!eok[b][e]) { if (!pool) { fprintf(stderr, "recipe %s at U%d: %s\n", ename[e], B[b], why); return 2; } fprintf(stderr, "note: pool member %s skipped at U%d (%s)\n", ename[e], B[b], why); }
     }
     nemo_checkpoint cp; if (nemo_checkpoint_open(&cp, ckpt)) { fprintf(stderr, "cannot open checkpoint %s\n", ckpt); return 1; }
+#ifdef NQ2_GPU
+    int any_search = 0; for (int b = 0; b < nb; b++) for (int e = 0; e < ne; e++) if (eok[b][e] && uc_any(&E[b][e])) any_search = 1;
+    if (gpu && any_search) { char gw[1100];
+        if (gc_init(gpu_dev, gw, sizeof gw)) { if (gpu_asked) { fprintf(stderr, "--gpu: %s\n", gw); return 1; } fprintf(stderr, "note: no CUDA lane (%s); the search runs on the CPU\n", gw); gpu = 0; }
+        else { gc_set_threads(nt); fprintf(stderr, "CUDA lane: %s%s%s\n", gc_device_name(), gpu_verify ? " (verifying every tensor against the CPU search)" : "", prefetch ? "; reading the next tensor ahead" : ""); } }
+    else gpu = 0;
+    uint64_t gv_same = 0, gv_diff = 0, g_fail = 0; double tp_load = 0, tp_finish = 0, tp_lane = 0, tp_iter = 0;
+    int pf_on = gpu && prefetch, pf_i = -1; gc_pf pf = {0}; tload pf_ld;   /* the reader thread for the next tensor (CUDA-lane runs only) */
+#endif
     static tdesc T[MAXT]; int n = 0;
     for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
         snprintf(T[n].name, sizeof T[n].name, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(t, j));
@@ -138,14 +184,29 @@ int main(int argc, char **argv) {
     uc_lat Lall; memset(&Lall, 0, sizeof Lall);
     for (int i = 0; i < n; i++) {
         if (tstride > 1 && i % tstride) continue;
-        const nemo_tensor_info *ti = nemo_find(&cp, T[i].name); float *w = nemo_load_f32(&cp, ti); if (!w) { fprintf(stderr, "load %s failed\n", T[i].name); return 1; }
-        int R = T[i].rows, C = T[i].cols, NG = (C + 127) / 128; double dn = 0, rscale = 1.0;
-        if (rsample > 0 && rsample < R) {   /* evenly spaced rows, for cheap statistics */
-            for (int r = 0; r < rsample; r++) memmove(w + (size_t)r * C, w + (size_t)((long long)r * R / rsample) * C, (size_t)C * 4);
-            rscale = (double)R / rsample; R = rsample; }
-        for (size_t k = 0; k < (size_t)R * C; k++) dn += (double)w[k] * w[k];
+#ifdef NQ2_GPU
+        double tq0 = now_s(), tqi = tq0;
+#endif
+        tload LD = {&cp, T[i].name, T[i].rows, T[i].cols, rsample, NULL, 0, 1.0};
+#ifdef NQ2_GPU
+        if (pf_on) {   /* the reader already holds this tensor (or starts on it now, for the first one) */
+            if (pf_i != i) { pf_ld = LD; gc_pf_start(&pf, load_tensor, &pf_ld); }
+            gc_pf_join(&pf); LD = pf_ld; pf_i = -1;
+            int nx = i + 1; if (tstride > 1) while (nx < n && nx % tstride) nx++;
+            if (nx < n) { tload N = {&cp, T[nx].name, T[nx].rows, T[nx].cols, rsample, NULL, 0, 1.0}; pf_ld = N; pf_i = nx; gc_pf_start(&pf, load_tensor, &pf_ld); }
+        } else
+#endif
+        load_tensor(&LD);
+        float *w = LD.w; if (!w) { fprintf(stderr, "load %s failed\n", T[i].name); return 1; }
+        int R = LD.R, C = T[i].cols, NG = (C + 127) / 128; double dn = LD.dn, rscale = LD.rscale;
         l2d[T[i].cls] += dn; cw[T[i].cls] += (uint64_t)R * C;
         int *bad = calloc(R, sizeof(int)); uc_stats *st = malloc((size_t)R * sizeof(uc_stats));
+#ifdef NQ2_GPU
+        tp_load += now_s() - tq0; tq0 = now_s();
+        int gres = gpu && gc_set_tensor(w, R, C) == 0; if (gpu && !gres) g_fail++;
+        tp_lane += now_s() - tq0;
+        uc_pick *pick = gres ? malloc((size_t)R * NG * sizeof(uc_pick)) : NULL; if (gres && !pick) { fprintf(stderr, "out of memory\n"); return 1; }
+#endif
         if (LT) { uc_lat *L = calloc(R, sizeof(uc_lat)); ljob J = {L, w, C}; pk_parallel(nt, R, run_lat, &J); uc_lat S; memset(&S, 0, sizeof S);
             for (int r = 0; r < R; r++) { S.n += L[r].n; S.zeros += L[r].zeros; for (int m = 0; m < 128; m++) S.mant[m] += L[r].mant[m]; for (int z = 0; z < 8; z++) S.lowz[z] += L[r].lowz[z]; S.groups += L[r].groups; for (int g = 0; g < 3; g++) S.grp_on_grid[g] += L[r].grp_on_grid[g]; }
             double nz = (double)(S.n - S.zeros); if (nz <= 0) nz = 1;
@@ -159,7 +220,23 @@ int main(int argc, char **argv) {
             for (int e = 0; e < ne; e++) {
                 if (!eok[b][e]) continue;
                 uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb); if (!cd || !sc) { fprintf(stderr, "out of memory\n"); return 1; }
-                job J = {&E[b][e], w, C, NG, cd, sc, st, bad}; pk_parallel(nt, R, run_rows, &J);
+                job J = {&E[b][e], w, C, NG, cd, sc, st, bad, NULL};
+#ifdef NQ2_GPU
+                if (gres && uc_any(&E[b][e])) { const uc_opts *o = &E[b][e]; int qm = up_qmax(o->bits);
+                    gc_uopt go = {qm, o->neg ? -(qm + 1) : -qm, o->search, o->lattice, o->neg && !o->search, o->clip_max_count, o->clip_max_steps, o->win_lo, o->win_hi};
+                    double tq1 = now_s();
+                    if (gc_upick(&go, (gc_pick *)pick) == 0) J.pk = pick; else { g_fail++; fprintf(stderr, "note: CUDA lane failed on %s; this member runs on the CPU\n", T[i].name); }
+                    tp_lane += now_s() - tq1; }
+                if (J.pk && gpu_verify) {   /* the CPU search into separate buffers, compared byte for byte */
+                    uint8_t *cd2 = malloc(cb); uint16_t *sc2 = malloc(sb); uc_stats *st2 = malloc((size_t)R * sizeof(uc_stats)); if (!cd2 || !sc2 || !st2) { fprintf(stderr, "out of memory\n"); return 1; }
+                    job J2 = J; J2.cd = cd2; J2.sc = sc2; J2.st = st2; J2.pk = NULL; pk_parallel(nt, R, run_rows, &J2); pk_parallel(nt, R, run_rows, &J);
+                    int same = !memcmp(cd, cd2, cb) && !memcmp(sc, sc2, sb); for (int r = 0; r < R && same; r++) if (!bad[r] && memcmp(&st[r], &st2[r], sizeof(uc_stats))) same = 0;
+                    if (same) gv_same++; else { gv_diff++; fprintf(stderr, "GPU VERIFY: %s U%d %s differs from the CPU search\n", T[i].name, B[b], ename[e]); }
+                    free(cd2); free(sc2); free(st2);
+                } else { double tq2 = now_s(); pk_parallel(nt, R, run_rows, &J); tp_finish += now_s() - tq2; }
+#else
+                pk_parallel(nt, R, run_rows, &J);
+#endif
                 uc_stats S; memset(&S, 0, sizeof S); for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf weight; refusing\n", T[i].name, r); for (int q = 0; q < nb; q++) if (F[q]) { fclose(F[q]); remove(tmpp[q]); } return 1; } uc_stats_add(&S, &st[r]); }
                 uc_stats_add(&tot[b][e], &S); if (be < 0) base = S.sse_base;
                 int take = be < 0 || (pool ? (S.sse < bsse && (base - S.sse) >= min_gain * base) : 0);
@@ -189,8 +266,14 @@ int main(int argc, char **argv) {
             free(bc); free(bs);
         }
         free(w); free(bad); free(st);
+#ifdef NQ2_GPU
+        free(pick); tp_iter += now_s() - tqi;
+#endif
         fprintf(stderr, "[%6.0f s] %3d/%d %s %dx%d\n", now_s() - t0, i + 1, n, T[i].name, R, C);
     }
+#ifdef NQ2_GPU
+    double tm_loop = now_s();
+#endif
     if (TS) fclose(TS);
     if (LT) { double nz = (double)(Lall.n - Lall.zeros); if (nz <= 0) nz = 1;
         printf("occupied lattice, all tensors: %d of 128 mantissa values used, entropy %.3f bits; low 1 / 2 / 3 / 4 mantissa bits zero in %.2f%% / %.2f%% / %.2f%% / %.2f%% of weights (uniform data: 50 / 25 / 12.5 / 6.25)\n",
@@ -254,6 +337,14 @@ int main(int argc, char **argv) {
             fclose(P); free(lev); printf("mixed-width price ladder written to %s (costing only; a mixed pack is a format change and JD's call)\n", ptsv);
         }
     }
+#ifdef NQ2_GPU
+    if (gpu) { gc_tele g; gc_telemetry(&g);
+        fprintf(stderr, "CUDA lane: %llu groups, %.1f candidates and %.1f 16-weight blocks screened per group, %llu settled by the exact recompute, %llu left to the CPU; init %.2f s, upload %.2f s, kernels %.2f s, download %.2f s; tensors bf16 %llu fp32 %llu; failures %llu\nCUDA lane phases: checkpoint read and widen (waiting on the reader when it runs ahead) %.2f s, lane calls %.2f s, CPU finish of the groups (or the CPU search) %.2f s, the rest (stats, hashes, writes, frees) %.2f s\n",
+            (unsigned long long)g.groups, g.groups ? (double)g.cands / g.groups : 0.0, g.groups ? (double)g.blocks / g.groups : 0.0, (unsigned long long)g.exact, (unsigned long long)g.cpu, g.t_init, g.t_up, g.t_kern, g.t_down, (unsigned long long)g.bf16_tensors, (unsigned long long)g.fp32_tensors, (unsigned long long)g_fail, tp_load, tp_lane, tp_finish, tp_iter - tp_load - tp_lane - tp_finish);
+        if (gpu_verify) { fprintf(stderr, "GPU VERIFY: %llu tensor-members identical to the CPU search, %llu differ\n", (unsigned long long)gv_same, (unsigned long long)gv_diff); if (gv_diff) rc = 4; }
+        double ts0 = now_s(); gc_shutdown();
+        fprintf(stderr, "CUDA lane wall: start to first tensor %.2f s, tensor loop %.2f s, reports %.2f s, lane shutdown %.2f s\n", t0 - tm0, tm_loop - t0, ts0 - tm_loop, now_s() - ts0); }
+#endif
     printf("total %.0f s\n", now_s() - t0);
     return rc;
 }

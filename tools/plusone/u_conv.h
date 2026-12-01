@@ -162,8 +162,60 @@ static inline void uc_try(const uc_opts *o, const float *s0, int n, float sd, ui
     if (c > o->clip_max_count || mx > o->clip_max_steps) return;
     B->ec = e; B->hc = h; B->sc = srcv; B->lc = lo; B->cc = c; B->cm = mx; B->cr = rel;
 }
-/* Quantize one row with the options' pool. Same arguments as up_quant_row; st may be NULL. */
-static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint8_t *codes, uint16_t *scales, uc_stats *st) {
+/* A precomputed answer for one group, from the CUDA lane (accel/src/gc_cuda.h, gc_kernels.cu): the two winners
+ * of the search below, the best scale that clips nothing (hnc, snc; snc = UC_SRC_BASE keeps the baseline) and
+ * the best scale inside the clip bound (hc, sc, present when flags has UC_PICK_CLIP). uc_from_pick rebuilds
+ * their errors and clip counts with uc_sse and uc_clip_count, and the group is finished by the same lines as
+ * the search, so the codes, scales and stats are the search's own. A winner that the search accepted was summed
+ * to the end (it was below the stop), so uc_sse with no stop returns the same double. UC_PICK_CPU: the lane
+ * could not settle this group, so the search runs here. */
+typedef struct { uint16_t hnc, hc; uint8_t snc, sc, flags, pad; } uc_pick;
+#define UC_PICK_CLIP 1
+#define UC_PICK_CPU 2
+static inline void uc_from_pick(const float *s0, int n, int lo, int qmax, const uc_pick *P, uc_best *B) {
+    if (P->snc != UC_SRC_BASE) { B->hnc = P->hnc; B->snc = P->snc; B->lnc = lo; B->enc = uc_sse(s0, n, up_h2f(P->hnc), lo, qmax, INFINITY); }
+    if (P->flags & UC_PICK_CLIP) { float sd = up_h2f(P->hc); B->hc = P->hc; B->sc = P->sc; B->lc = lo; B->ec = uc_sse(s0, n, sd, lo, qmax, INFINITY); B->cc = uc_clip_count(s0, n, sd, lo, qmax, &B->cm, &B->cr); }
+}
+/* the search proper: every candidate of the options' pool, tried in a fixed order on B (the CUDA lane finds the
+ * same two winners, gc_kernels.cu; the parity test checks them against this function) */
+static inline void uc_search(const uc_opts *o, const float *s0, int n, float m, float pm, float nm, float s, uint16_t h0, int lo_n, int qmax, uc_best *B) {
+    if (o->search) {
+        float slo = s * o->win_lo, shi = s * o->win_hi;
+        if (o->clip_max_count > 0) {   /* no scale below this can stay inside the clip bound, so the scan starts there */
+            float L = fmaxf(pm / ((float)qmax + 0.5f + o->clip_max_steps), nm / ((float)(-lo_n) + 0.5f + o->clip_max_steps)) * 0.999f;
+            if (L > slo) slo = L;
+        } else slo = fmaxf(pm / ((float)qmax + 0.5f), nm / ((float)(-lo_n) + 0.5f)) * 0.999f;   /* noclip: every scale that clips nothing */
+        uint16_t hl = up_f2h(slo), hh = up_f2h(shi);
+        if (hl < 1) hl = 1; if (hh > 0x7bffu) hh = 0x7bffu;
+        for (uint32_t h = hl; h <= hh; h++) {
+            if (h == h0 && lo_n == -qmax) continue;
+            uc_try(o, s0, n, up_h2f((uint16_t)h), (uint16_t)h, lo_n, qmax, pm, nm, UC_SRC_SEARCH, B);
+        }
+    }
+    if (o->lattice) {
+        int ea = 1 << 30, et = 1 << 30; float half = m * 0.5f;
+        for (int k = 0; k < n; k++) if (s0[k] != 0.f) { int e = uc_lat_exp(s0[k]); if (e < ea) ea = e; if (fabsf(s0[k]) >= half && e < et) et = e; }
+        float cand[8]; int nc = 0;
+        { float v = m / ((float)qmax + 0.5f); int e; float f = frexpf(v, &e); cand[nc++] = f == 0.5f ? v : ldexpf(1.f, e); }   /* the power of two at or just above v, exactly (no libm log) */
+        int dexp[2] = {ea, et};
+        for (int di = 0; di < 2; di++) {
+            if (dexp[di] > 127 || dexp[di] < -149) continue; double d = ldexp(1.0, dexp[di]);
+            double n0 = ceil((double)m / (d * ((double)qmax + 0.5))); if (n0 < 1) n0 = 1;
+            for (int j = -1; j <= 1 && nc < 8; j++) { double nn = n0 + j; if (nn >= 1 && nn < 4096) cand[nc++] = (float)(d * nn); }
+        }
+        for (int c = 0; c < nc; c++) {
+            uint16_t h = up_f2h(cand[c]); float sd = up_h2f(h); if (!(sd > 0.f) || sd != cand[c] || h > 0x7bffu) continue;   /* only scales f16 holds exactly stay on the lattice */
+            uc_try(o, s0, n, sd, h, lo_n, qmax, pm, nm, UC_SRC_LATTICE, B);
+        }
+    }
+    if (o->neg && !o->search) {   /* neg alone: the scale that puts the most negative weight on -(qmax + 1) */
+        float sn = fmaxf(pm / (float)qmax, nm / (float)(qmax + 1)); uint16_t h = up_f2h(sn); float sd = up_h2f(h);
+        if (sd > 0.f && h <= 0x7bffu) uc_try(o, s0, n, sd, h, lo_n, qmax, pm, nm, UC_SRC_SEARCH, B);
+    }
+}
+/* Quantize one row with the options' pool. Same arguments as up_quant_row; st may be NULL. pk: NULL, or one
+ * uc_pick per group of the row (the CUDA lane). */
+static inline void uc_quant_row_pk(const uc_opts *o, const float *w, int cols, uint8_t *codes, uint16_t *scales, uc_stats *st, const uc_pick *pk) {
     int b = o->bits, NG = (cols + UP_G - 1) / UP_G, qmax = up_qmax(b), GB = up_gbytes(b);
     if (!uc_any(o)) {
         up_quant_row(w, cols, b, codes, scales);
@@ -186,39 +238,8 @@ static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint
         if (st) { st->groups++; st->sse_base += e0; if (e0 == 0) st->exact_base++; }
         if (m == 0.f) { scales[gi] = h0; uc_put_group(b, gp, s0, n, sd0, -qmax, qmax, 0, 1); if (st) st->exact_groups++; continue; }
         uc_best B; uc_best_init(&B, h0, e0, -qmax);
-        if (o->search) {
-            float slo = s * o->win_lo, shi = s * o->win_hi;
-            if (o->clip_max_count > 0) {   /* no scale below this can stay inside the clip bound, so the scan starts there */
-                float L = fmaxf(pm / ((float)qmax + 0.5f + o->clip_max_steps), nm / ((float)(-lo_n) + 0.5f + o->clip_max_steps)) * 0.999f;
-                if (L > slo) slo = L;
-            } else slo = fmaxf(pm / ((float)qmax + 0.5f), nm / ((float)(-lo_n) + 0.5f)) * 0.999f;   /* noclip: every scale that clips nothing */
-            uint16_t hl = up_f2h(slo), hh = up_f2h(shi);
-            if (hl < 1) hl = 1; if (hh > 0x7bffu) hh = 0x7bffu;
-            for (uint32_t h = hl; h <= hh; h++) {
-                if (h == h0 && lo_n == -qmax) continue;
-                uc_try(o, s0, n, up_h2f((uint16_t)h), (uint16_t)h, lo_n, qmax, pm, nm, UC_SRC_SEARCH, &B);
-            }
-        }
-        if (o->lattice) {
-            int ea = 1 << 30, et = 1 << 30; float half = m * 0.5f;
-            for (int k = 0; k < n; k++) if (s0[k] != 0.f) { int e = uc_lat_exp(s0[k]); if (e < ea) ea = e; if (fabsf(s0[k]) >= half && e < et) et = e; }
-            float cand[8]; int nc = 0;
-            { float v = m / ((float)qmax + 0.5f); int e; float f = frexpf(v, &e); cand[nc++] = f == 0.5f ? v : ldexpf(1.f, e); }   /* the power of two at or just above v, exactly (no libm log) */
-            int dexp[2] = {ea, et};
-            for (int di = 0; di < 2; di++) {
-                if (dexp[di] > 127 || dexp[di] < -149) continue; double d = ldexp(1.0, dexp[di]);
-                double n0 = ceil((double)m / (d * ((double)qmax + 0.5))); if (n0 < 1) n0 = 1;
-                for (int j = -1; j <= 1 && nc < 8; j++) { double nn = n0 + j; if (nn >= 1 && nn < 4096) cand[nc++] = (float)(d * nn); }
-            }
-            for (int c = 0; c < nc; c++) {
-                uint16_t h = up_f2h(cand[c]); float sd = up_h2f(h); if (!(sd > 0.f) || sd != cand[c] || h > 0x7bffu) continue;   /* only scales f16 holds exactly stay on the lattice */
-                uc_try(o, s0, n, sd, h, lo_n, qmax, pm, nm, UC_SRC_LATTICE, &B);
-            }
-        }
-        if (o->neg && !o->search) {   /* neg alone: the scale that puts the most negative weight on -(qmax + 1) */
-            float sn = fmaxf(pm / (float)qmax, nm / (float)(qmax + 1)); uint16_t h = up_f2h(sn); float sd = up_h2f(h);
-            if (sd > 0.f && h <= 0x7bffu) uc_try(o, s0, n, sd, h, lo_n, qmax, pm, nm, UC_SRC_SEARCH, &B);
-        }
+        if (pk && !(pk[gi].flags & UC_PICK_CPU)) uc_from_pick(s0, n, lo_n, qmax, &pk[gi], &B);
+        else uc_search(o, s0, n, m, pm, nm, s, h0, lo_n, qmax, &B);
         /* clipping only when necessary: a clipped candidate wins only if it beats the best unclipped one by clip_min_gain */
         int useclip = B.ec < B.enc * (1.0 - (double)o->clip_min_gain);
         uint16_t hb = useclip ? B.hc : B.hnc; int src = useclip ? B.sc : B.snc, lob = useclip ? B.lc : B.lnc; double eb = useclip ? B.ec : B.enc;
@@ -232,6 +253,7 @@ static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint
         }
     }
 }
+static inline void uc_quant_row(const uc_opts *o, const float *w, int cols, uint8_t *codes, uint16_t *scales, uc_stats *st) { uc_quant_row_pk(o, w, cols, codes, scales, st, NULL); }
 static inline void uc_stats_add(uc_stats *a, const uc_stats *b) {
     a->groups += b->groups; a->changed += b->changed; a->by_search += b->by_search; a->by_lattice += b->by_lattice; a->neg_groups += b->neg_groups;
     a->exact_groups += b->exact_groups; a->exact_base += b->exact_base; a->sse += b->sse; a->sse_base += b->sse_base;

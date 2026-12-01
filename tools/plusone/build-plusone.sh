@@ -5,7 +5,7 @@
 # Builds nq2_plusone, pk_dtc, pk_check, pk_mk, pk_diag, the U-series sign-sum lane u_dtc_sgn and its test pack
 # writer mk_u, and the test pk_test with the U4/U6/U8 cross-check against u_pack.h (the U-series header, in this folder).
 # Also the Ozaki II conversion tools (docs/OZAKI-II-CONVERSION.md): nq2_uconv (U-pack converter with the candidate
-# pool), u_conv_test (its unit tests), u_crt_audit (exact residue reference, audit only) and u_kmax (accumulator certificates).
+# pool), pk_mconv (U4M / U6M and S5 / S7 / S9c), u_conv_test (its unit tests), u_crt_audit (exact residue reference, audit only) and u_kmax (accumulator certificates).
 set -e
 SRC=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SRC/../.." && pwd)
@@ -25,6 +25,7 @@ LIB="$OUT/obj/forward.o $OUT/obj/attn.o $OUT/obj/mamba.o $OUT/obj/nn.o $OUT/obj/
 $CC $FLAGS -I"$LN" -o "$OUT/nq2_plusone" "$SRC/nq2_plusone.c" $LIB -lm -pthread
 $CC $FLAGS -I"$LN" -o "$OUT/pk_diag" "$SRC/pk_diag.c" $LIB -lm -pthread
 $CC $FLAGS -I"$LN" -o "$OUT/nq2_uconv" "$SRC/nq2_uconv.c" $LIB -lm -pthread
+$CC $FLAGS -I"$SRC" -I"$LN" -o "$OUT/pk_mconv" "$SRC/o2mid/pk_mconv.c" $LIB -lm -pthread
 for t in pk_dtc pk_mk pk_check u_dtc_sgn mk_u u_conv_test u_crt_audit u_kmax; do
     $CC $FLAGS -o "$OUT/$t" "$SRC/$t.c" -lm -pthread
 done

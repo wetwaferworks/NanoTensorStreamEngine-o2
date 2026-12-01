@@ -1,5 +1,5 @@
-/* pk1.h - NTSE plus-one signed-correction packs (S5 = 4+1, S7 = 6+1, S9c = 8+1) and their uniform
- * controls (U5, U7, U9) inside the .nq2 container. Pure C, no allocation in the numeric core.
+/* pk1.h - NTSE plus-one signed-correction packs (S5 = 4+1, S7 = 6+1, S9c = 8+1), their uniform
+ * controls (U5, U7, U9), and the U4M / U6M midpoint grids, inside the .nq2 container. Pure C, no allocation in the numeric core.
  *
  * Plus-one weight (design handoff, sections 1-2; see docs/PLUS-ONE-FORMATS.md):
  *     value = scale x (base_level + sign x r)
@@ -19,11 +19,15 @@
  * Uniform control U<b> (b = 5, 7, 9): the U-series recipe extended to b bits, bit for bit the
  *   u_pack.h numerics: qmax = 2^(b-1)-1, s = m / qmax, q = rintf(w / float(scale)) clamped, code = q + 2^(b-1),
  *   m == 0 -> scale 1.0 and q = 0, scale underflow -> scale 0 and q = 0.
+ * Midpoint grids U4M / U6M (kind PK_M = 8): the same 2^b midpoint levels as the plus-one base grid,
+ *   with no correction bit and no zero level. bits = 4 or 6, base = bits, no ratio. Values are
+ *   2*c + 1 - N in units of 1/N (every code is a level; code 0 is -(N-1)). Scale s = m / vtop.
  *
  * Byte-clean packing, blocks of 8 consecutive weights (no padding anywhere inside a group):
  *   S<b+1>: byte 0 = the 8 sign bits (bit t = weight t), then b bytes holding the 8 base codes as a
  *           little-endian bit stream (code t at bits b*t .. b*t+b-1). 5 / 7 / 9 bytes per block.
  *   U<b>:   b bytes, the 8 codes as a little-endian bit stream. 5 / 7 / 9 bytes per block.
+ *   U4M / U6M: 4 / 6 bytes, the 8 codes as a little-endian bit stream. Every code is a level (code 0 is used).
  *   A 128-weight group is 16 blocks (16 x bits bytes). Short last groups are padded with the zero code.
  *
  * Container: .nq2 version 3, block 128, flags 16 (plus-one family; U-series readers require flags 8 and
@@ -41,7 +45,7 @@
 #define PK_FLAG_PLUSONE 16u
 #define PK_ALIGN 256
 #define PK_FNV0 1469598103934665603ull
-enum { PK_S = 1, PK_U = 2 };
+enum { PK_S = 1, PK_U = 2, PK_M = 8 };   /* PK_M = U4M / U6M midpoint grids; 8 keeps clear of kinds reserved by other work */
 
 typedef struct {
     int kind, base, bits, rnum, rden;   /* header parameters */
@@ -86,6 +90,11 @@ static inline int pk_fmt_init(pk_fmt *F, int kind, int base, int bits, int rnum,
         F->qmax = (1 << (bits - 1)) - 1; F->unit = 1; F->vmax = F->qmax; F->ncodes = 1 << bits;
         memcpy(F->tag, bits == 5 ? "U5\0\0" : bits == 7 ? "U7\0\0" : "U9\0\0", 4);
         for (int c = 0; c < F->ncodes; c++) F->val[c] = c - (1 << (bits - 1));   /* code 0 (-2^(b-1)) is never written */
+    } else if (kind == PK_M) {   /* the U recipe on the midpoint grid, 2^b levels at odd multiples of half a step, no zero level */
+        if (!((bits == 4 || bits == 6) && base == bits && rnum == 0 && rden == 0)) { snprintf(why, wl, "midpoint grid needs bits 4 or 6, base = bits and no ratio (got %d, %d, %d/%d)", base, bits, rnum, rden); return -1; }
+        F->N = 1 << bits; F->unit = F->N; F->vmax = F->N - 1; F->ncodes = F->N;
+        memcpy(F->tag, bits == 4 ? "U4M\0" : "U6M\0", 4);
+        for (int c = 0; c < F->ncodes; c++) F->val[c] = 2 * c + 1 - F->N;   /* every code is a level; code 0 is -(N-1) */
     } else { snprintf(why, wl, "unknown kind %d", kind); return -1; }
     F->bbytes = bits; F->gbytes = 16 * bits;
     { int sh = 0; while ((1 << sh) < F->unit) sh++; F->inv_unit = ldexpf(1.f, -sh); }
@@ -99,7 +108,7 @@ static inline int pk_fmt_init(pk_fmt *F, int kind, int base, int bits, int rnum,
     else { int best = -1; for (int i = 0; i < nv; i++) { int a = abs(F->sv[i]); if (best < 0 || a < abs(F->sv[best]) || (a == abs(F->sv[best]) && F->sv[i] > F->sv[best])) best = i; } F->zcode = F->sc[best]; }
     return 0;
 }
-/* parse "S5:1/4", "S7:3/8", "S9c:1/2", "U5", "U7", "U9" */
+/* parse "S5:1/4", "S7:3/8", "S9c:1/2", "U5", "U7", "U9", "U4M", "U6M" */
 static inline int pk_fmt_parse(pk_fmt *F, const char *s, char *why, size_t wl) {
     int rn = 0, rd = 0; const char *c = strchr(s, ':');
     if (c && sscanf(c + 1, "%d/%d", &rn, &rd) != 2) { snprintf(why, wl, "bad ratio in %s", s); return -1; }
@@ -107,13 +116,15 @@ static inline int pk_fmt_parse(pk_fmt *F, const char *s, char *why, size_t wl) {
     if (L == 2 && !strncmp(s, "S5", 2)) return pk_fmt_init(F, PK_S, 4, 5, rn, rd, why, wl);
     if (L == 2 && !strncmp(s, "S7", 2)) return pk_fmt_init(F, PK_S, 6, 7, rn, rd, why, wl);
     if (L == 3 && !strncmp(s, "S9c", 3)) return pk_fmt_init(F, PK_S, 8, 9, rn, rd, why, wl);
+    if (!c && L == 3 && !strncmp(s, "U4M", 3)) return pk_fmt_init(F, PK_M, 4, 4, 0, 0, why, wl);
+    if (!c && L == 3 && !strncmp(s, "U6M", 3)) return pk_fmt_init(F, PK_M, 6, 6, 0, 0, why, wl);
     if (!c && L == 2 && s[0] == 'U') return pk_fmt_init(F, PK_U, 0, s[1] - '0', 0, 0, why, wl);
-    snprintf(why, wl, "unknown format %s (want S5:r, S7:r, S9c:r with r 1/4, 3/8, 1/2; or U5, U7, U9)", s); return -1;
+    snprintf(why, wl, "unknown format %s (want S5:r, S7:r, S9c:r with r 1/4, 3/8, 1/2; or U5, U7, U9, U4M, U6M)", s); return -1;
 }
 static inline void pk_fmt_name(const pk_fmt *F, char *o, size_t ol) {
     if (F->kind == PK_S) snprintf(o, ol, "%s:%d/%d", F->tag, F->rnum, F->rden); else snprintf(o, ol, "%s", F->tag);
 }
-/* file-name suffix: s5-r14, s7-r38, s9c-r12, u5 */
+/* file-name suffix: s5-r14, s7-r38, s9c-r12, u5, u4m */
 static inline void pk_fmt_file(const pk_fmt *F, char *o, size_t ol) {
     char t[8]; int i = 0; for (; i < 4 && F->tag[i]; i++) t[i] = (char)(F->tag[i] | 0x20); t[i] = 0;
     if (F->kind == PK_S) snprintf(o, ol, "%s-r%d%d", t, F->rnum, F->rden); else snprintf(o, ol, "%s", t);
