@@ -4,7 +4,9 @@
  *             [--threads N] [--max-pos N] [--max-new N] [--think] [--below-normal]
  *             [--ask "text"]      one-shot: print the reply and the measured speed, no protocol
  *             [--no-dtc] [--dtc-force]       Dense Tensor Compute on the packed blocks (default: auto, where it pays)
- *             [--cache-mb N] [--gpu-cache-mb N]   hot-expert cache budgets in RAM / VRAM (default 4096 / 0)
+ *             [--cache-mb N] [--gpu-cache-mb N]   hot-expert cache budgets in RAM / VRAM (default 1024 / 0; on the CPU
+ *                                 lane the default 1024 steps down to 512 when that is what lets pinning fit; an explicit
+ *                                 --cache-mb or ini cache_mb is used as given)
  *             [--spec] [--no-spec] [--draft-len K]   speculative decoding with the MTP head (greedy, token-identical; default on)
  *             [--gpu-experts] [--no-gpu-experts]   GPU expert stream (default: on whenever the CUDA lane is on): every
  *                                 routed expert goes to the card compressed, is expanded and computed there, and its
@@ -469,7 +471,7 @@ int main(int argc, char **argv)
 {
     const char *pack = NULL, *shapes = NULL, *config = NULL, *tokf = NULL, *ask = NULL;
     int threads = 0, max_pos = 4096, max_new = 256, think = 0, below = 0, max_patches = 1024, no_vision = 0, gpu_mb = 0;
-    int dtc = 1, spec = 1, draft_len = 3, gpu_experts = -1; long cache_mb = 4096, gpu_cache_mb = 0;
+    int dtc = 1, spec = 1, draft_len = 3, gpu_experts = -1; long cache_mb = -1, gpu_cache_mb = 0;
     int xopt[3] = { 1, 1, 1 };   /* stream speed-ups: early fetch, pinned RAM cache, stream-only slot cap */
     for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--ini")) read_ini(argv[i + 1], &dtc, &cache_mb, &gpu_cache_mb, &spec, &draft_len, &gpu_experts, xopt);
     for (int i = 1; i < argc; i++) {
@@ -505,6 +507,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--chat") || !strcmp(argv[i], "--serve-stdio")) { /* accepted for GUI parity */ }
         else { fprintf(stderr, "sn-engine: unknown argument %s\n", argv[i]); return 2; }
     }
+    /* Default RAM expert cache 1024 MB; when pinning would not fit with it, the model may step it down to 512 MB (JD,
+     * 2026-12-01). An explicit --cache-mb or ini cache_mb (including 0) is used as given, with no step-down. */
+    const int cache_default = cache_mb < 0;
+    if (cache_default) cache_mb = 1024;
     if (!pack || !config || !tokf) {
         fprintf(stderr, "usage: sn-engine --pack PREFIX [--shapes TSV] --config config.json --tokenizer tokenizer.json [--threads N] [--max-pos N] [--max-new N] [--think] [--below-normal] [--ask TEXT]\n  tuning: [--no-dtc|--dtc-force] [--cache-mb N] [--gpu-cache-mb N] [--spec|--no-spec] [--draft-len K] [--gpu-experts|--no-gpu-experts] [--no-prefetch] [--no-pinned-cache] [--no-slot-cap] [--ini FILE]\n");
         return 2;
@@ -525,8 +531,11 @@ int main(int argc, char **argv)
     if (e.eos_b < 0) e.eos_b = e.eos_a;
     /* The PIN default counts the RAM expert cache, and is off when the CUDA lane is planned */
     sn_model_pin_plan(cache_mb > 0 ? (long long)cache_mb << 20 : 0, gpu_mb > 0 || gpu_experts == 1);
+    sn_model_pin_step(cache_default ? 512ll << 20 : 0);
     e.m = sn_model_open(pack, shapes, config, max_pos, threads);
     if (!e.m) return 1;
+    long cache_req = cache_mb;
+    if (cache_default && cache_mb > 0) cache_mb = (long)(sn_model_pin_reserve_used() >> 20);
     const sn_geom *g = sn_model_geom(e.m);
     e.logits = (float *)malloc((size_t)g->vocab * 4);
     if (!e.logits) return 1;
@@ -542,7 +551,8 @@ int main(int argc, char **argv)
         if (sn_model_cache(e.m, (long long)cache_mb << 20, (long long)gpu_cache_mb << 20, cwhy, sizeof cwhy) != 0) fprintf(stderr, "sn-engine: expert cache: %s\n", cwhy);
         else {
             sn_cache_stats cs; sn_model_cache_stats(e.m, &cs);
-            fprintf(stderr, "sn-engine: expert cache on: RAM %ld MB%s%s\n", cache_mb, gpu_cache_mb ? ", VRAM tier " : "", gpu_cache_mb && cwhy[0] ? cwhy : gpu_cache_mb ? "requested" : "");
+            fprintf(stderr, "sn-engine: expert cache on: RAM %ld MB%s%s%s\n", cache_mb, cache_mb != cache_req ? " (default 1024 MB stepped down so pinning fits)" : "",
+                    gpu_cache_mb ? ", VRAM tier " : "", gpu_cache_mb && cwhy[0] ? cwhy : gpu_cache_mb ? "requested" : "");
         }
     }
     if (gpu_experts != 0 && (gpu_mb > 0 || gpu_experts == 1)) {

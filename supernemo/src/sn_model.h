@@ -53,6 +53,13 @@ void sn_model_close(sn_model *m);
  *   gpu_lane       1 if it will turn on the CUDA lane (--gpu-mb / --gpu-experts): the non-expert tensors are CUDA-resident
  *                  there, so PIN is off by default (one stderr line); an explicit SN_XS_PIN=1/2 still pins. */
 void sn_model_pin_plan(long long reserve_bytes, int gpu_lane);
+/* Optional step-down for the default expert cache (process-wide, set before sn_model_open, default 0 = none): when
+ * pin size + reserve_bytes + margin does not fit in Available at load but pin size + step_bytes + margin does, the
+ * model pins and records step_bytes as the reserve to use. The engine sets it only when the cache size is its default
+ * (1024 MB, step 512 MB); an explicit --cache-mb or ini cache_mb never steps down. */
+void sn_model_pin_step(long long step_bytes);
+/* The RAM reserve the last sn_model_open settled on: reserve_bytes, or step_bytes if it stepped down to keep pinning. */
+long long sn_model_pin_reserve_used(void);
 const sn_geom *sn_model_geom(const sn_model *m);
 int sn_model_threads(const sn_model *m);
 

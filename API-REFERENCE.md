@@ -313,7 +313,11 @@ speed and exits.
     --no-dtc, --dtc-force
                          Dense Tensor Compute off or forced
                          (default auto)
-    --cache-mb N         RAM expert cache (default 4096)
+    --cache-mb N         RAM expert cache (default 1024; when
+                         pinning does not fit with 1024 but
+                         does with 512, the default steps
+                         down to 512; an explicit value is
+                         used as given)
     --gpu-cache-mb N     VRAM expert tier (default 0)
     --spec, --no-spec    MTP speculative decoding (default on)
     --draft-len K        draft length 1 to 7 (default 3)
@@ -335,7 +339,8 @@ Environment options (read at load; CPU lane means no
                          embedding table
     SN_XS_PIN_MARGIN_MB=N
                          the free-memory margin of the pinning
-                         check (default 4800)
+                         check (default 4800): pin if
+                         Available >= pin + cache + margin
     SN_XS_PIN_AVAIL_MB=N replaces measured Available (tests)
     SN_XS_PFX_WHOLE=0|1  whole-prompt prefill; default 1 on
                          the CPU lane, off when the CUDA lane

@@ -63,13 +63,13 @@ and is verified hash-identical is on by default.
 | Feature | Flag | Ini key (`[supernemo-tuning]`) | Default |
 |---|---|---|---|
 | Dense Tensor Compute straight on the packed PQ blocks (CPU, and GPU for tall tensors and cached experts) | `--no-dtc`, `--dtc-force` | `dtc = off/auto/force` | auto |
-| Hot-expert cache: RAM tier (resident packed experts) and VRAM tier (mirror of the hottest) | `--cache-mb N`, `--gpu-cache-mb N` | `cache_mb`, `gpu_cache_mb` | 4096 / 0 |
+| Hot-expert cache: RAM tier (resident packed experts) and VRAM tier (mirror of the hottest) | `--cache-mb N`, `--gpu-cache-mb N` | `cache_mb`, `gpu_cache_mb` | 1024 / 0 (the default 1024 steps down to 512 when that is what lets pinning fit; a size you set is used as given) |
 | GPU expert stream: compressed experts sent to the card, expanded and computed there, slots reused per token | `--gpu-experts`, `--no-gpu-experts` | `gpu_experts` | on when `--gpu-mb` > 0 |
 | Stream: send the next MoE layer's likely experts early (its router run one layer ahead) | `--no-prefetch` | `expert_prefetch` | on |
 | Stream: how early fetch works (1 old, 2 keep guesses in the cache, 3 cached guesses only, 4 background reads) | env `SN_XS_PFMODE` | - | 4 |
 | Stream: RAM expert cache in pinned memory, copied straight to the card | `--no-pinned-cache` | `pinned_cache` | on |
 | Stream only (`--gpu-mb 0`): cap the slot pool at 300 so the card is not paged | `--no-slot-cap` | `stream_slot_cap` | on |
-| CPU lane: pin the 282 non-expert matrices (2,865.6 MB on the real pack) in RAM; skipped when Available at load < pin + `--cache-mb` + `SN_XS_PIN_MARGIN_MB` (4800), and when the CUDA lane is planned. `=2` also pins the embedding table | env `SN_XS_PIN` (`=0` off) | - | on |
+| CPU lane: pin the 282 non-expert matrices (2,865.6 MB on the real pack) in RAM; skipped when Available at load < pin + `--cache-mb` + `SN_XS_PIN_MARGIN_MB` (4800) even after the default cache steps down to 512 MB, and when the CUDA lane is planned. `=2` also pins the embedding table | env `SN_XS_PIN` (`=0` off) | - | on |
 | CPU lane: whole-prompt expert-major prefill, up to `SN_XS_PFX_MAX` (2048) tokens per pass instead of 128 | env `SN_XS_PFX_WHOLE` (`=0` off) | - | on |
 | Opt-in read paths, no gain or not measured: large stdio buffers, the sequential-scan hint, unbuffered overlapped reads (queue depth `SN_XS_DIRECT_QD`, 8) and their windowed prefill reads, the fp32 router gate | env `SN_XS_BIGREAD`, `SN_XS_SEQSCAN`, `SN_XS_DIRECT`, `SN_XS_DIRECT_PF`, `SN_XS_ROUTER32` | - | off |
 | Opt-in GPU-stream staging, not measured: read the next expert ahead, overlap pack reads with card compute | env `SN_XS_READAHEAD`, `SN_XS_OVERLAP` | - | off |

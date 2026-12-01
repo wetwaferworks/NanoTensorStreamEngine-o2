@@ -144,7 +144,7 @@ The suites run on tiny random-weight packs written by `sn_mktiny DIR` (add `--mt
 | `test_sn_spec PREFIX SHAPES CONFIG` | on the tiny MTP pack (`sn_mktiny DIR --mtp`): DTC bounds (3e-2 per layer, 5e-2 on logits, argmax equal), fused steps equal single steps, rollback, speculative output token-identical to greedy |
 | `test_sn_cache PREFIX SHAPES CONFIG` | the logits hash is identical with the expert cache off, roomy, evicting, single-lane and with the VRAM tier |
 | `test_sn_vision PREFIX SHAPES CONFIG` | the RADIO tower against a double-precision reference |
-| `test_sn_r32 PREFIX SHAPES CONFIG` | the read options (pinning, whole-prompt prefill, unbuffered reads, fp32 router) alone and together at 1, 4 and 8 lanes: every logit hash equal to the default path; the byte counters show each option doing its job; the pinning memory check at its edges; whole-prompt prefill on by default |
+| `test_sn_r32 PREFIX SHAPES CONFIG` | the read options (pinning, whole-prompt prefill, unbuffered reads, fp32 router) alone and together at 1, 4 and 8 lanes: every logit hash equal to the default path; the byte counters show each option doing its job; the pinning memory check at its edges; the default cache's step from 1,024 to 512 MB; whole-prompt prefill on by default |
 | `test_sn_dread [DIR]` | the unbuffered reader: alignment and splitting logic, reader against fread, every read site bit-identical to the default path |
 | `test_sn_cmdloop` | the engine's real command loop: every line fits its allocation, a RESET queued mid-turn is adopted (Round 7 review regression) |
 | `test_sn_cuda_close [budget_mb]` | GPU only: closing the CUDA lane releases the primary context and unloads NVRTC; SKIP and exit 0 without a GPU |
@@ -165,8 +165,11 @@ Checked on 2026-12-01 at the head of the local tree, on an Intel Core i5-12450H 
 | `test_sn_xstream`, `test_sn_cuda`, `test_sn_cuda_close` | not run since the 2026-12-01 changes | **pending**: they need the GPU, which was busy with other work; `test_sn_cuda_close` has never been run on a GPU |
 | `SN_XS_BIGREAD`, `SN_XS_READAHEAD`, `SN_XS_OVERLAP` | off by default | **no test of their own yet** |
 | whole-prompt prefill above 295 prompt tokens | not measured | **pending** |
+| the 1,024 MB expert cache default and its step to 512 MB on the real pack | checked on the tiny packs only | **pending**: the machine was in use on 1 December |
 
 Results at that head: SuperNemo build 0 warnings; `test_sn_r32` 251 checks, 0 failed; `test_sn_dread` 119,283,247 checks, 0 failures; `test_sn_spec` 234 / 0 on the MTP pack; `test_sn_model` 43 / 0; `test_sn_cache` 14 / 0; `test_sn_cmdloop` 4 / 0; `test_sn_pack_manifest` 19 / 0; `test_sn_moe` 15 / 0; the GUI suites and `tools/test_nq2_chat.py` all pass (with the scaler built); on Linux `pk_test` 1,354 / 0, `test_sn_build_bat.sh` and `test-quantize-warnings.sh` ALL PASS.
+
+After the expert cache default change (1,024 MB, stepping down to 512 MB): SuperNemo build 0 warnings; `test_sn_r32` 341 checks, 0 failed (the 251 before plus the step-down cases at 1, 4 and 8 lanes); `test_sn_dread` 119,283,247 checks, 0 failures; `test_sn_spec` 234 / 0 on the MTP pack; `test_sn_model` 43 / 0; `test_sn_cache` 14 / 0; `test_sn_pqk` 2,016 / 0; `test_sn_cmdloop` 4 / 0; `test_sn_pack_manifest` 19 / 0; `test_sn_moe` 15 / 0; `test_sn_image` 8 / 0; `tools/test_nq2_chat.py` and `test_gui_about.py` pass.
 
 ## Little Nemo tokenizer-based eval
 

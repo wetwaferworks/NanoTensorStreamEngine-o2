@@ -196,7 +196,7 @@ struct sn_model {
     uint64_t xs_direct, xs_pf_sent, xs_pf_right, xs_pf_pack, xs_pf_pack_bad, xs_pf_adm, xs_pf_dma, xs_pf_dma_bad;
     struct sn_prof *prof; int prof_state;   /* optional profile (env SN_PROF=1); measurement only */
     /* Read-path flags, all bit-identical to off (all default off except SN_XS_PIN and SN_XS_PFX_WHOLE, on by default on the CPU lane):
-     *   SN_XS_PIN=1      (default; =0 off; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
+     *   SN_XS_PIN=1      (default; =0 off; with the default cache, steps the cache from 1024 to 512 MB when that lets it fit; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
      *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
      *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
      *   SN_XS_PFX_WHOLE  (default on for lane=cpu; =0 off; off with the CUDA lane unless =1) prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
@@ -510,14 +510,17 @@ void sn_model_close(sn_model *m)
     free(m);
 }
 
-static uint64_t g_pin_reserve = 0; static int g_pin_gpu = 0;   /* sn_model_pin_plan */
+static uint64_t g_pin_reserve = 0, g_pin_step = 0, g_pin_used = 0; static int g_pin_gpu = 0;   /* sn_model_pin_plan / _step */
 void sn_model_pin_plan(long long reserve_bytes, int gpu_lane) { g_pin_reserve = reserve_bytes > 0 ? (uint64_t)reserve_bytes : 0; g_pin_gpu = gpu_lane != 0; }
+void sn_model_pin_step(long long step_bytes) { g_pin_step = step_bytes > 0 ? (uint64_t)step_bytes : 0; }
+long long sn_model_pin_reserve_used(void) { return (long long)g_pin_used; }
 
 sn_model *sn_model_open(const char *prefix, const char *shapes, const char *config, int max_pos, int nthreads)
 {
     sn_model *m = (sn_model *)calloc(1, sizeof(*m));
     if (!m) return NULL;
     if (sn_geom_load(&m->g, config) != 0) { free(m); return NULL; }
+    g_pin_used = g_pin_reserve;
     const sn_geom *g = &m->g;
     if (sn_pack_open(&m->pack, prefix, shapes) != 0) { free(m); return NULL; }
     if (sn_rd_open(&m->pack, &m->main_rd) != 0) { fprintf(stderr, "sn_model: cannot open pack files\n"); sn_pack_close(&m->pack); free(m); return NULL; }
@@ -675,10 +678,12 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
             }
             /* Fallback: pin only if Available at load >= pin size + the caller's reserve (sn_model_pin_plan: the
              * expert cache budget, allocated after open) + margin (SN_XS_PIN_MARGIN_MB, default 4800: the 1.5 GB floor
-             * + ~1.1 GB engine buffers + up to ~2.2 GB system file cache from buffered pack reads, measured on an
-             * i5-12450H with 16 GB; SN_XS_PIN_MARGIN_MB is the deliberate override, e.g. 1536 for unattended runs).
-             * Otherwise run unpinned: the same bytes come from disk, output unchanged.
-             * SN_XS_PIN_AVAIL_MB overrides the measured Available (tests only). */
+             * kept free + up to ~2.75 GB that Available fell beyond pin + cache in pinned runs on an i5-12450H with
+             * 16 GB (engine buffers and the system file cache from buffered pack reads, at caches of 512 and 1024 MB)
+             * + ~0.5 GB headroom; SN_XS_PIN_MARGIN_MB is the deliberate override, e.g. 1536 for unattended runs).
+             * If that does not fit and the caller set a smaller step (sn_model_pin_step: the default cache stepping
+             * from 1024 to 512 MB), pin with the step as the reserve instead. Otherwise run unpinned: the same bytes
+             * come from disk, output unchanged. SN_XS_PIN_AVAIL_MB overrides the measured Available (tests only). */
             uint64_t need = 0, margin = 4800ull << 20, avail = sn_avail_phys();
             for (int k = 0; k < nl; k++) {
                 int dup = 0; for (int j = 0; j < k && !dup; j++) dup = list[j] == list[k];
@@ -686,14 +691,24 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
             }
             if ((v = getenv("SN_XS_PIN_MARGIN_MB")) && *v && atoll(v) >= 0) margin = (uint64_t)atoll(v) << 20;
             if ((v = getenv("SN_XS_PIN_AVAIL_MB")) && *v && atoll(v) >= 0) avail = (uint64_t)atoll(v) << 20;
-            if (avail < need + g_pin_reserve + margin) {
-                fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; running unpinned (output unchanged)\n",
-                        m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0);
+            int stepped = 0;
+            if (avail < need + g_pin_reserve + margin && g_pin_step && g_pin_step < g_pin_reserve && avail >= need + g_pin_step + margin) {
+                fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; expert cache stepped down to %.0f MB so pinning fits\n",
+                        m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0, g_pin_step / 1048576.0);
+                g_pin_used = g_pin_step; stepped = 1;
+            }
+            if (!stepped && avail < need + g_pin_reserve + margin) {
+                if (g_pin_step && g_pin_step < g_pin_reserve)
+                    fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB (or %.0f MB) + margin %.0f MB at load; running unpinned with the %.0f MB cache (output unchanged)\n",
+                            m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, g_pin_step / 1048576.0, margin / 1048576.0, g_pin_reserve / 1048576.0);
+                else
+                    fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; running unpinned (output unchanged)\n",
+                            m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0);
                 m->pin_on = 0; m->pin_fallback = 1;
             } else {
                 for (int k = 0; k < nl; k++) { if (sn_pack_pin(&m->pack, &m->main_rd, list[k]) == 0) m->pin_n++; else failed++; }
                 fprintf(stderr, "sn_model: SN_XS_PIN=%d: %d non-expert tensors pinned in RAM, %.1f MB (Available at load %.0f MB >= pin + cache %.0f MB + margin %.0f MB)%s\n", m->pin_on, m->pin_n,
-                        m->pack.pin_bytes / 1048576.0, avail / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
+                        m->pack.pin_bytes / 1048576.0, avail / 1048576.0, g_pin_used / 1048576.0, margin / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
             }
             free(list);
         }

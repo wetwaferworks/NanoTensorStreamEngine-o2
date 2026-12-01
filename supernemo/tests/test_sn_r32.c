@@ -170,7 +170,8 @@ int main(int argc, char **argv)
     printf("  prefill disk bytes (300 tokens), 4 lanes: 128-token chunks %.2f MB, whole prompt %.2f MB (%.1f%%)\n", io_off[1].disk_pf / 1048576.0,
            io_whole.disk_pf / 1048576.0, 100.0 * io_whole.disk_pf / (double)io_off[1].disk_pf);
     /* PIN on by default for lane=cpu, SN_XS_PIN=0 off, off by default with the CUDA lane,
-     * fallback to unpinned when Available at load < pin + cache + SN_XS_PIN_MARGIN_MB (default 4800).
+     * fallback to unpinned when Available at load < pin + cache + SN_XS_PIN_MARGIN_MB (default 4800), and the default
+     * cache's step from 1024 to 512 MB when that is what lets pinning fit.
      * avail: a number = that many MB; "+N" / "-N" = the PIN=1 size (rounded up to whole MB) plus / minus N MB. */
     {
         const struct { const char *name, *pin, *avail, *margin; int want_pin; } D[] = {
@@ -219,6 +220,42 @@ int main(int argc, char **argv)
             }
             printf("  %-40s hash %016llx %016llx %016llx | pinned %.2f MB\n", D[c].name, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2], io[1].pinned / 1048576.0);
         }
+        /* The default expert cache steps down from 1024 to 512 MB when that is what lets pinning fit (sn_model_pin_step).
+         * avail is relative to the PIN=1 size as above; margin is the default 4800 MB unless set. */
+        const struct { const char *name, *pin, *avail, *margin; long long cache_mb, step_mb; int gpu, want_pin; long long want_used_mb; } S[] = {
+            { "cache 1024 step 512, fits at 1024",        NULL, "+5824",   NULL,  1024, 512, 0, 1, 1024 },
+            { "cache 1024 step 512, fits only at 512",    NULL, "+5823",   NULL,  1024, 512, 0, 1,  512 },
+            { "cache 1024 step 512, fits at 512 exactly", NULL, "+5312",   NULL,  1024, 512, 0, 1,  512 },
+            { "cache 1024 step 512, fits at neither",     NULL, "+5310",   NULL,  1024, 512, 0, 0, 1024 },
+            { "cache 1024 no step, fits only at 512",     NULL, "+5823",   NULL,  1024,   0, 0, 0, 1024 },
+            { "cache 1024 step 512, margin 0, at 512",    NULL, "+512",    "0",   1024, 512, 0, 1,  512 },
+            { "cache 1024 step 512, PIN=0",               "0",  "+5312",   NULL,  1024, 512, 0, 0, 1024 },
+            { "cache 1024 step 512, GPU lane planned",    NULL, "+5312",   NULL,  1024, 512, 1, 0, 1024 },
+            { "cache 1024 step 512, PIN=1, at 512",       "1",  "+5312",   NULL,  1024, 512, 0, 1,  512 },
+            { "cache 1024 step 512, ample",               NULL, "1000000", NULL,  1024, 512, 0, 1, 1024 },
+        };
+        for (size_t c = 0; c < sizeof S / sizeof S[0]; c++) {
+            const char *av = S[c].avail; char avb[32];
+            if (av && (av[0] == '+' || av[0] == '-')) {
+                long long d = atoll(av + 1), v = av[0] == '+' ? (long long)pmb + d : (long long)pmb - d;
+                snprintf(avb, sizeof avb, "%lld", v < 0 ? 0 : v); av = avb;
+            }
+            sn_model_pin_plan(S[c].cache_mb << 20, S[c].gpu); sn_model_pin_step(S[c].step_mb << 20);
+            env_set("SN_XS_PIN", S[c].pin); env_set("SN_XS_PIN_AVAIL_MB", av); env_set("SN_XS_PIN_MARGIN_MB", S[c].margin); env_set("SN_XS_PFX_WHOLE", "0");
+            uint64_t h[3];
+            for (int k = 0; k < 3; k++) {
+                memset(&io[k], 0, sizeof io[k]);
+                h[k] = run(argv[1], argv[2], argv[3], TH[k], 0, &io[k]);
+                long long used = sn_model_pin_reserve_used() >> 20;
+                CHECK(h[k] == ref, "%s at %d lanes: hash %016llx differs from flags-off %016llx", S[c].name, TH[k], (unsigned long long)h[k], (unsigned long long)ref);
+                if (S[c].want_pin) CHECK(io[k].pinned == io_pin.pinned && io[k].pin_all > 0, "%s at %d lanes: expected pinned, got %llu bytes", S[c].name, TH[k], io[k].pinned);
+                else CHECK(io[k].pinned == 0 && io[k].pin_all == 0 && io[k].disk_all == io_off[k].disk_all, "%s at %d lanes: expected unpinned, got %llu bytes", S[c].name, TH[k], io[k].pinned);
+                CHECK(used == S[c].want_used_mb, "%s at %d lanes: cache settled on %lld MB, expected %lld", S[c].name, TH[k], used, S[c].want_used_mb);
+            }
+            printf("  %-40s hash %016llx %016llx %016llx | pinned %.2f MB, cache %lld MB\n", S[c].name, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2],
+                   io[1].pinned / 1048576.0, sn_model_pin_reserve_used() >> 20);
+        }
+        sn_model_pin_step(0);
         env_set("SN_XS_PIN", NULL); env_set("SN_XS_PIN_AVAIL_MB", NULL); env_set("SN_XS_PIN_MARGIN_MB", NULL); env_set("SN_XS_PFX_WHOLE", NULL); sn_model_pin_plan(0, 0);
     }
     router_bench(512, 4096);
