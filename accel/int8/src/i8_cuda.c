@@ -231,10 +231,14 @@ static int cu_gemm(void *vb, const int8_t *A, const int8_t *B, int64_t *Y,
         for (int r = 0; r < reps; r++) {
             if (r == 0 || r == 1) { b->cu.cuCtxSynchronize(); t0 = ntse_i8_now_s(); }
             CUresult e;
+            unsigned gx, gy;
+            if (use_tile) { gx = (unsigned)((N + 63) / 64); gy = (unsigned)((M + 63) / 64); }
+            else if (use_v4) { gx = (unsigned)M; gy = (unsigned)((N + 7) / 8); }
+            else { gx = (unsigned)M; gy = (unsigned)N; }
+            if (gx > 65535u || gy > 65535u) { rc = NTSE_I8_E_NODEV; goto done; }
             if (use_tile) {
                 void *args[] = { &da, &db, &dy, &M, &N, &k4, &tile_chunks };
-                e = b->cu.cuLaunchKernel(b->f_tile, (unsigned)((N + 63) / 64),
-                                         (unsigned)((M + 63) / 64), 1, 256, 1, 1,
+                e = b->cu.cuLaunchKernel(b->f_tile, gx, gy, 1, 256, 1, 1,
                                          0, NULL, args, NULL);
             } else if (use_v4) {
                 unsigned t = block > 0 ? (unsigned)block : 128;
@@ -242,7 +246,7 @@ static int cu_gemm(void *vb, const int8_t *A, const int8_t *B, int64_t *Y,
                 if (t > 1024) t = 1024;
                 t &= ~31u;
                 void *args[] = { &da, &db, &dy, &M, &N, &k16, &chunk16 };
-                e = b->cu.cuLaunchKernel(b->f_gemv4n, (unsigned)M, (unsigned)((N + 7) / 8), 1,
+                e = b->cu.cuLaunchKernel(b->f_gemv4n, gx, gy, 1,
                                          t, 1, 1, 0, NULL, args, NULL);
             } else {
                 unsigned t = block > 0 ? (unsigned)block : 256;
@@ -250,7 +254,7 @@ static int cu_gemm(void *vb, const int8_t *A, const int8_t *B, int64_t *Y,
                 if (t > 1024) t = 1024;
                 t &= ~31u;
                 void *args[] = { &da, &db, &dy, &M, &N, &k4, &chunk4 };
-                e = b->cu.cuLaunchKernel(b->f_gemv, (unsigned)M, (unsigned)N, 1,
+                e = b->cu.cuLaunchKernel(b->f_gemv, gx, gy, 1,
                                          t, 1, 1, 0, NULL, args, NULL);
             }
             if (e != CU_OK) goto done;

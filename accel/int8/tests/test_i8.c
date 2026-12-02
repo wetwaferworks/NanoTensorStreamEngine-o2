@@ -68,6 +68,10 @@ static void cert_tests(void)
     CHECK(ntse_i8_certify(128, 128, kmax, 0, &c) == 0 && c.kmax_total == kmax, "kmax total ok");
     CHECK(ntse_i8_certify(128, 128, kmax + 1, 0, &c) == NTSE_I8_E_CERT && !c.ok, "refuse past int64 total");
     CHECK(ntse_i8_certify(129, 1, 10, 0, &c) == NTSE_I8_E_ARG, "bad bound");
+    memset(&c, 0xA5, sizeof c);
+    CHECK(ntse_i8_gemm_ref(NULL, NULL, NULL, 1, 1, 8, 1, 0, &c) == NTSE_I8_E_ARG
+          && c.why[0] != 0 && (unsigned char)c.why[0] != 0xA5u,
+          "invalid arguments fill why");
     char hex[65];
     ntse_i8_sha256_hex("abc", 3, hex);
     CHECK(!strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "sha256 abc");

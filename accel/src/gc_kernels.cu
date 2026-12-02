@@ -62,7 +62,7 @@ __device__ u16 f2h(float f)
         if (rem > half || (rem == half && (hm & 1))) hm++;
         return (u16)(s | hm);
     }
-    if (e >= 31) return (u16)(s | 0x7c00u);
+    if (e >= 31) return (u16)(s | 0x7bffu);   /* saturate overflow of a finite value */
     u32 hm = m >> 13, rem = m & 0x1fffu; u32 h = s | ((u32)e << 10) | hm;
     if (rem > 0x1000u || (rem == 0x1000u && (hm & 1))) h++;
     return (u16)h;

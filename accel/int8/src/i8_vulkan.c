@@ -114,7 +114,7 @@ static void vk_destroy(void *vb)
     if (!b) return;
     if (b->dev) {
         vk_api *f = &b->f;
-        f->vkDeviceWaitIdle(b->dev);
+        if (f->vkDeviceWaitIdle) f->vkDeviceWaitIdle(b->dev);
         for (int i = 0; i < NBLK; i++) if (b->p_gemv[i]) f->vkDestroyPipeline(b->dev, b->p_gemv[i], NULL);
         for (int i = 0; i < NBLK; i++) if (b->p_gemv4[i]) f->vkDestroyPipeline(b->dev, b->p_gemv4[i], NULL);
         if (b->mod_gemv4) f->vkDestroyShaderModule(b->dev, b->mod_gemv4, NULL);
@@ -127,7 +127,7 @@ static void vk_destroy(void *vb)
         if (b->dpool) f->vkDestroyDescriptorPool(b->dev, b->dpool, NULL);
         if (b->pl) f->vkDestroyPipelineLayout(b->dev, b->pl, NULL);
         if (b->dsl) f->vkDestroyDescriptorSetLayout(b->dev, b->dsl, NULL);
-        f->vkDestroyDevice(b->dev, NULL);
+        if (f->vkDestroyDevice) f->vkDestroyDevice(b->dev, NULL);
     }
     if (b->inst && b->f.vkDestroyInstance) b->f.vkDestroyInstance(b->inst, NULL);
     i8_dl_close(b->lib);
@@ -299,6 +299,7 @@ static int vk_gemm(void *vb, const int8_t *A, const int8_t *B, int64_t *Y,
     VkHandle_ pipe;
     if (use_tile) {
         pipe = b->p_tile;
+        if ((uint32_t)((N + 63) / 64) > b->max_wg[0]) return NTSE_I8_E_NODEV;
     } else if (use_v4) {
         int bi = blk_index(bs);
         if (bi < 0 || (uint32_t)bs > b->max_invoc) return NTSE_I8_E_ARG;
@@ -384,7 +385,10 @@ static int vk_gemm(void *vb, const int8_t *A, const int8_t *B, int64_t *Y,
         VkSubmitInfo_ si = { I8VK_ST_SUBMIT, NULL, 0, NULL, NULL, 1, &b->cb, 0, NULL };
         double t0 = ntse_i8_now_s();
         if (f->vkQueueSubmit(b->q, 1, &si, b->fence) != 0) goto done;
-        if (f->vkWaitForFences(b->dev, 1, &b->fence, 1, 600ull * 1000000000ull) != 0) goto done;
+        if (f->vkWaitForFences(b->dev, 1, &b->fence, 1, 600ull * 1000000000ull) != 0) {
+            if (f->vkDeviceWaitIdle) f->vkDeviceWaitIdle(b->dev);
+            goto done;
+        }
         double th = ntse_i8_now_s() - t0;
         if (kernel_s) {
             uint64_t ts[2] = { 0, 0 };
@@ -538,7 +542,7 @@ void *i8_vk_open(const i8_ops **ops, unsigned flags, char *name, size_t nl,
     VkPhysicalDeviceIntDotFeatures_ en = { I8VK_ST_INTDOT, NULL, 1 };
     const char *exts[1] = { "VK_KHR_shader_integer_dot_product" };
     VkDeviceCreateInfo_ dci = { I8VK_ST_DEVICE, b->dotext ? &en : NULL, 0, 1, &qci, 0, NULL,
-                                (b->dotext && !core13) ? 1u : 0u, exts, NULL };
+                                b->dotext ? 1u : 0u, exts, NULL };
     if (b->f.vkCreateDevice(b->pd, &dci, NULL, &b->dev) != 0) { b->dev = NULL; snprintf(why, wl, "vkCreateDevice failed"); goto fail; }
     if (load_dev(b) != 0) { snprintf(why, wl, "device entry points missing"); goto fail; }
     b->f.vkGetDeviceQueue(b->dev, b->qfam, 0, &b->q);

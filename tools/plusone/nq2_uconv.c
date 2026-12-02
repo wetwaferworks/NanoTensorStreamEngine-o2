@@ -160,23 +160,23 @@ int main(int argc, char **argv) {
     uint64_t hdr = 4 + 4 * 3 + 8 * 2 + 4 + 8ull * n + 8 + 4 + 4 * 6 + 8; for (int i = 0; i < n; i++) hdr += 2 + strlen(T[i].name) + 4 * 3 + 8 * 4;
     uint64_t body = al(hdr), tw = 0, tg = 0;
     for (int i = 0; i < n; i++) { tw += (uint64_t)T[i].rows * T[i].cols; tg += (uint64_t)T[i].rows * ((T[i].cols + 127) / 128); }
-    FILE *F[3] = {0}; uint64_t gen[3], pos[3]; static uint64_t cofs[3][MAXT], sofs[3][MAXT], cby[3][MAXT], sby[3][MAXT], cfnv[3][MAXT], sfnv[3][MAXT];
+    FILE *F[3] = {0}; FILE *TS = NULL, *LT = NULL; uint64_t gen[3], pos[3]; static uint64_t cofs[3][MAXT], sofs[3][MAXT], cby[3][MAXT], sby[3][MAXT], cfnv[3][MAXT], sfnv[3][MAXT];
     static int chosen[3][MAXT]; static double tsse[3][MAXT], tbytes[3][MAXT]; static uc_stats tst[3][MAXT];
     char path[3][1300], tmpp[3][1310], tag[3][80];
     for (int b = 0; b < nb; b++) {
         if (pool) snprintf(tag[b], sizeof tag[b], "-pool"); else if (!uc_any(&E[b][0])) tag[b][0] = 0; else { char r[64]; uc_name(&E[b][0], r, sizeof r); for (char *c = r; *c; c++) if (*c == '+') *c = '-'; snprintf(tag[b], sizeof tag[b], "-%s", r); }
         if (stats) continue;
         snprintf(path[b], sizeof path[b], "%s/%s-u%d%s.nq2", odir, nm, B[b], tag[b]); snprintf(tmpp[b], sizeof tmpp[b], "%s.tmp", path[b]);
-        if (exists(path[b]) || exists(tmpp[b])) { fprintf(stderr, "refusing: %s or its .tmp already exists\n", path[b]); return 1; }
-        F[b] = fopen(tmpp[b], "wb+"); if (!F[b]) { fprintf(stderr, "cannot write %s\n", tmpp[b]); return 1; }
+        if (exists(path[b]) || exists(tmpp[b])) { fprintf(stderr, "refusing: %s or its .tmp already exists\n", path[b]); goto fail; }
+        F[b] = fopen(tmpp[b], "wb+"); if (!F[b]) { fprintf(stderr, "cannot write %s\n", tmpp[b]); goto fail; }
     }
     for (int b = 0; b < nb; b++) {
         gen[b] = UP_FNV0; gen[b] = up_fnv(gen[b], "NQ2U", 4); uint32_t bb = (uint32_t)B[b], nn = (uint32_t)n; gen[b] = up_fnv(gen[b], &bb, 4); gen[b] = up_fnv(gen[b], &nn, 4);
         for (int i = 0; i < n; i++) { uint32_t r = (uint32_t)T[i].rows, c = (uint32_t)T[i].cols; gen[b] = up_fnv(gen[b], T[i].name, strlen(T[i].name)); gen[b] = up_fnv(gen[b], &r, 4); gen[b] = up_fnv(gen[b], &c, 4); }
         pos[b] = body;
     }
-    FILE *TS = tsv ? fopen(tsv, "w") : NULL, *LT = ltsv ? fopen(ltsv, "w") : NULL;
-    if ((tsv && !TS) || (ltsv && !LT)) { fprintf(stderr, "cannot write a report file\n"); return 1; }
+    TS = tsv ? fopen(tsv, "w") : NULL; LT = ltsv ? fopen(ltsv, "w") : NULL;
+    if ((tsv && !TS) || (ltsv && !LT)) { fprintf(stderr, "cannot write a report file\n"); goto fail; }
     if (TS) fprintf(TS, "tensor\tclass\trows\tcols\tbits\tmember\trel_l2\trel_l2_absmax\tgain\tgroups\tchanged\tby_search\tby_lattice\tneg_groups\texact_groups\tclip_groups\tclip_weights\tclip_steps_max\tclip_rel_max\tbest_so_far\n");
     if (LT) fprintf(LT, "tensor\tclass\tweights\tzeros\toccupied_mantissas_of_128\tmantissa_entropy_bits\tlow1_zero\tlow2_zero\tlow3_zero\tlow4_zero\tgroups\tgroups_exact_on_U4\tgroups_exact_on_U6\tgroups_exact_on_U8\n");
     double l2n[3][5] = {{0}}, l2b[3][5] = {{0}}, l2d[5] = {0}; uint64_t cw[5] = {0}, ccb[3][5] = {{0}}, csb[3][5] = {{0}}; uc_stats tot[3][MAXE]; memset(tot, 0, sizeof tot);
@@ -197,7 +197,7 @@ int main(int argc, char **argv) {
         } else
 #endif
         load_tensor(&LD);
-        float *w = LD.w; if (!w) { fprintf(stderr, "load %s failed\n", T[i].name); return 1; }
+        float *w = LD.w; if (!w) { fprintf(stderr, "load %s failed\n", T[i].name); goto fail; }
         int R = LD.R, C = T[i].cols, NG = (C + 127) / 128; double dn = LD.dn, rscale = LD.rscale;
         l2d[T[i].cls] += dn; cw[T[i].cls] += (uint64_t)R * C;
         int *bad = calloc(R, sizeof(int)); uc_stats *st = malloc((size_t)R * sizeof(uc_stats));
@@ -205,7 +205,7 @@ int main(int argc, char **argv) {
         tp_load += now_s() - tq0; tq0 = now_s();
         int gres = gpu && gc_set_tensor(w, R, C) == 0; if (gpu && !gres) g_fail++;
         tp_lane += now_s() - tq0;
-        uc_pick *pick = gres ? malloc((size_t)R * NG * sizeof(uc_pick)) : NULL; if (gres && !pick) { fprintf(stderr, "out of memory\n"); return 1; }
+        uc_pick *pick = gres ? malloc((size_t)R * NG * sizeof(uc_pick)) : NULL; if (gres && !pick) { fprintf(stderr, "out of memory\n"); goto fail; }
 #endif
         if (LT) { uc_lat *L = calloc(R, sizeof(uc_lat)); ljob J = {L, w, C}; pk_parallel(nt, R, run_lat, &J); uc_lat S; memset(&S, 0, sizeof S);
             for (int r = 0; r < R; r++) { S.n += L[r].n; S.zeros += L[r].zeros; for (int m = 0; m < 128; m++) S.mant[m] += L[r].mant[m]; for (int z = 0; z < 8; z++) S.lowz[z] += L[r].lowz[z]; S.groups += L[r].groups; for (int g = 0; g < 3; g++) S.grp_on_grid[g] += L[r].grp_on_grid[g]; }
@@ -219,7 +219,7 @@ int main(int argc, char **argv) {
             uint8_t *bc = NULL; uint16_t *bs = NULL; double bsse = 0, base = 0; int be = -1;
             for (int e = 0; e < ne; e++) {
                 if (!eok[b][e]) continue;
-                uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb); if (!cd || !sc) { fprintf(stderr, "out of memory\n"); return 1; }
+                uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb); if (!cd || !sc) { fprintf(stderr, "out of memory\n"); goto fail; }
                 job J = {&E[b][e], w, C, NG, cd, sc, st, bad, NULL};
 #ifdef NQ2_GPU
                 if (gres && uc_any(&E[b][e])) { const uc_opts *o = &E[b][e]; int qm = up_qmax(o->bits);
@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
                     if (gc_upick(&go, (gc_pick *)pick) == 0) J.pk = pick; else { g_fail++; fprintf(stderr, "note: CUDA lane failed on %s; this member runs on the CPU\n", T[i].name); }
                     tp_lane += now_s() - tq1; }
                 if (J.pk && gpu_verify) {   /* the CPU search into separate buffers, compared byte for byte */
-                    uint8_t *cd2 = malloc(cb); uint16_t *sc2 = malloc(sb); uc_stats *st2 = malloc((size_t)R * sizeof(uc_stats)); if (!cd2 || !sc2 || !st2) { fprintf(stderr, "out of memory\n"); return 1; }
+                    uint8_t *cd2 = malloc(cb); uint16_t *sc2 = malloc(sb); uc_stats *st2 = malloc((size_t)R * sizeof(uc_stats)); if (!cd2 || !sc2 || !st2) { fprintf(stderr, "out of memory\n"); goto fail; }
                     job J2 = J; J2.cd = cd2; J2.sc = sc2; J2.st = st2; J2.pk = NULL; pk_parallel(nt, R, run_rows, &J2); pk_parallel(nt, R, run_rows, &J);
                     int same = !memcmp(cd, cd2, cb) && !memcmp(sc, sc2, sb); for (int r = 0; r < R && same; r++) if (!bad[r] && memcmp(&st[r], &st2[r], sizeof(uc_stats))) same = 0;
                     if (same) gv_same++; else { gv_diff++; fprintf(stderr, "GPU VERIFY: %s U%d %s differs from the CPU search\n", T[i].name, B[b], ename[e]); }
@@ -237,7 +237,7 @@ int main(int argc, char **argv) {
 #else
                 pk_parallel(nt, R, run_rows, &J);
 #endif
-                uc_stats S; memset(&S, 0, sizeof S); for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf weight; refusing\n", T[i].name, r); for (int q = 0; q < nb; q++) if (F[q]) { fclose(F[q]); remove(tmpp[q]); } return 1; } uc_stats_add(&S, &st[r]); }
+                uc_stats S; memset(&S, 0, sizeof S); for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf!geight; refusing\n", T[i].name, r); goto fail; } uc_stats_add(&S, &st[r]); }
                 uc_stats_add(&tot[b][e], &S); if (be < 0) base = S.sse_base;
                 int take = be < 0 || (pool ? (S.sse < bsse && (base - S.sse) >= min_gain * base) : 0);
                 if (TS) fprintf(TS, "%s\t%s\t%d\t%d\t%d\t%s\t%.6f\t%.6f\t%.5f\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t", T[i].name, cls_name[T[i].cls], R, C, B[b], ename[e], sqrt(S.sse / (dn > 0 ? dn : 1)), sqrt(S.sse_base / (dn > 0 ? dn : 1)),
@@ -258,9 +258,9 @@ int main(int argc, char **argv) {
             ccb[b][T[i].cls] += cb; csb[b][T[i].cls] += sb;
             if (F[b]) {
                 cofs[b][i] = pos[b]; cby[b][i] = cb; sofs[b][i] = al(pos[b] + cb); sby[b][i] = sb; pos[b] = al(sofs[b][i] + sb);
-                if (FSEEK(F[b], (long long)cofs[b][i], SEEK_SET) || fwrite(bc, 1, cb, F[b]) != cb) { fprintf(stderr, "write failed\n"); return 1; }
+                if (FSEEK(F[b], (long long)cofs[b][i], SEEK_SET) || fwrite(bc, 1, cb, F[b]) != cb) { fprintf(stderr, "write failed\n"); goto fail; }
                 if (sofs[b][i] > cofs[b][i] + cb) fwrite(zero, 1, sofs[b][i] - cofs[b][i] - cb, F[b]);
-                if (fwrite(bs, 1, sb, F[b]) != sb) { fprintf(stderr, "write failed\n"); return 1; }
+                if (fwrite(bs, 1, sb, F[b]) != sb) { fprintf(stderr, "write failed\n"); goto fail; }
                 if (pos[b] > sofs[b][i] + sb) fwrite(zero, 1, pos[b] - sofs[b][i] - sb, F[b]);
             }
             free(bc); free(bs);
@@ -347,4 +347,15 @@ int main(int argc, char **argv) {
 #endif
     printf("total %.0f s\n", now_s() - t0);
     return rc;
+#ifdef NQ2_GPU
+fail:
+    gc_pf_join(&pf);
+    if (gpu) gc_shutdown();
+#else
+fail:
+#endif
+    if (!stats) for (int q = 0; q < nb; q++) if (F[q]) { fclose(F[q]); F[q] = NULL; remove(tmpp[q]); }
+    if (TS) fclose(TS);
+    if (LT) fclose(LT);
+    return 1;
 }

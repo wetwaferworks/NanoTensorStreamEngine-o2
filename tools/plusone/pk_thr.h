@@ -2,6 +2,7 @@
  * disjoint slice [lo, hi) and its own outputs, so results do not depend on the thread count. */
 #ifndef PK_THR_H
 #define PK_THR_H
+#include <stdint.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -18,14 +19,25 @@ static inline void pk_parallel(int nt, long n, void (*fn)(void *, long, long), v
     if (nt > 64) nt = 64;
     if (n < nt) nt = n > 0 ? (int)n : 1;
     pk_job J[64];
-    for (int t = 0; t < nt; t++) { J[t].fn = fn; J[t].ctx = ctx; J[t].lo = n * t / nt; J[t].hi = n * (t + 1) / nt; }
+    int64_t N = n;
+    for (int t = 0; t < nt; t++) { J[t].fn = fn; J[t].ctx = ctx; J[t].lo = (long)(N * t / nt); J[t].hi = (long)(N * (t + 1) / nt); }
     if (nt == 1) { fn(ctx, 0, n); return; }
 #ifdef _WIN32
-    HANDLE H[64]; for (int t = 1; t < nt; t++) H[t] = CreateThread(NULL, 0, pk_job_run, &J[t], 0, NULL);
-    pk_job_run(&J[0]); WaitForMultipleObjects((DWORD)(nt - 1), H + 1, TRUE, INFINITE); for (int t = 1; t < nt; t++) CloseHandle(H[t]);
+    HANDLE H[64]; int live[64];
+    for (int t = 1; t < nt; t++) { H[t] = CreateThread(NULL, 0, pk_job_run, &J[t], 0, NULL); live[t] = H[t] != NULL; }
+    pk_job_run(&J[0]);
+    for (int t = 1; t < nt; t++) {
+        if (live[t]) { WaitForSingleObject(H[t], INFINITE); CloseHandle(H[t]); }
+        else pk_job_run(&J[t]);
+    }
 #else
-    pthread_t H[64]; for (int t = 1; t < nt; t++) pthread_create(&H[t], NULL, pk_job_run, &J[t]);
-    pk_job_run(&J[0]); for (int t = 1; t < nt; t++) pthread_join(H[t], NULL);
+    pthread_t H[64]; int live[64];
+    for (int t = 1; t < nt; t++) live[t] = pthread_create(&H[t], NULL, pk_job_run, &J[t]) == 0;
+    pk_job_run(&J[0]);
+    for (int t = 1; t < nt; t++) {
+        if (live[t]) pthread_join(H[t], NULL);
+        else pk_job_run(&J[t]);
+    }
 #endif
 }
 #endif

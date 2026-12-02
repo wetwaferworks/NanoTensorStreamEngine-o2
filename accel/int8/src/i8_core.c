@@ -127,7 +127,11 @@ int ntse_i8_certify(int amax, int bmax, int64_t K, int64_t chunk_cap,
 static int scan_certify(const int8_t *A, const int8_t *B, int M, int N,
                         int64_t K, int64_t chunk_cap, ntse_i8_cert *c)
 {
-    if (!A || !B || M < 0 || N < 0 || K < 0) return NTSE_I8_E_ARG;
+    if (c) memset(c, 0, sizeof *c);
+    if (!A || !B || M < 0 || N < 0 || K < 0) {
+        if (c) snprintf(c->why, sizeof c->why, "invalid arguments");
+        return NTSE_I8_E_ARG;
+    }
     int am = ntse_i8_absmax(A, (size_t)M * (size_t)K);
     int bm = ntse_i8_absmax(B, (size_t)N * (size_t)K);
     return ntse_i8_certify(am, bm, K, chunk_cap, c);
@@ -713,10 +717,15 @@ int ntse_i8_bench(ntse_i8_ctx *c, const int8_t *A, const int8_t *B,
                   int64_t *Y, int M, int N, int64_t K, int reps,
                   double *kernel_s, double *total_s)
 {
-    if (!c || reps < 1) return NTSE_I8_E_ARG;
+    if (!c || !Y || reps < 1) return NTSE_I8_E_ARG;
     ntse_i8_cert ce;
     int rc = scan_certify(A, B, M, N, K, 0, &ce);
     if (rc != NTSE_I8_OK) return rc;
+    if (M == 0 || N == 0) {
+        if (kernel_s) *kernel_s = 0;
+        if (total_s) *total_s = 0;
+        return NTSE_I8_OK;
+    }
     if (c->lane == NTSE_I8_LANE_CPU) {
         double t0 = ntse_i8_now_s();
         for (int r = 0; r < reps; r++) ref_run(A, B, Y, M, N, K, ce.chunk, c->threads);

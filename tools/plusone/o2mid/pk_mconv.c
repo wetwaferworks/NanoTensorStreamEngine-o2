@@ -211,8 +211,8 @@ int main(int argc, char **argv) {
         char suf[32]; pk_fmt_file(&F[f], suf, sizeof suf);
         snprintf(path[f], sizeof path[f], "%s/%s-%s%s%s%s.nq2", odir, nm, suf, O.search ? "-" : "", O.search ? rec : "", only ? "-only-" : "");
         if (only) { size_t L = strlen(path[f]) - 4; char b[256]; snprintf(b, sizeof b, "%s", only); for (char *p = b; *p; p++) if (*p == ',') *p = '-'; snprintf(path[f] + L, sizeof path[f] - L, "%s.nq2", b); }
-        if (pk_writer_begin(&W[f], path[f], &F[f], (uint32_t)n, np, rows, cols, why, sizeof why)) { fprintf(stderr, "refusing: %s\n", why); for (int g = 0; g < f; g++) pk_writer_abort(&W[g]); return 1; } }
-    FILE *T = tsv ? fopen(tsv, "w") : NULL; if (tsv && !T) { fprintf(stderr, "cannot write %s\n", tsv); return 1; }
+        if (pk_writer_begin(&W[f], path[f], &F[f], (uint32_t)n, np, rows, cols, why, sizeof why)) { fprintf(stderr, "refusing: %s\n", why); goto fail; } }
+    FILE *T = tsv ? fopen(tsv, "w") : NULL; if (tsv && !T) { fprintf(stderr, "cannot write %s\n", tsv); goto fail; }
     if (T) fprintf(T, "tensor\tclass\trows\tcols\tformat\trecipe\trel_l2\trel_l2_absmax\tgroups\tchanged\tclip_groups\tclip_weights\tclip_steps_max\tclip_rel_max\treverted\n");
     mstat tot[MAXF][5]; memset(tot, 0, sizeof tot); static mstat tlog[MAXF][NEMO_LAYERS * 4]; double l2d[5] = {0}; uint64_t tw = 0; double t0 = now_s(); int vsame = 0, vdiff = 0;
     for (int i = 0; i < n; i++) {
@@ -226,7 +226,7 @@ int main(int argc, char **argv) {
         } else
 #endif
         load_tensor(&LD);
-        float *w = LD.w; if (!w) { fprintf(stderr, "load %s failed\n", names[i]); return 1; }
+        float *w = LD.w; if (!w) { fprintf(stderr, "load %s failed\n", names[i]); goto fail; }
         int R = (int)rows[i], C = (int)cols[i], NG = (C + 127) / 128; double dn = LD.dn;
 #ifdef NQ2_GPU
         tp_load += now_s() - tq0; tq0 = now_s();
@@ -236,10 +236,10 @@ int main(int argc, char **argv) {
 #ifdef NQ2_GPU
         int gres = gpu && gc_set_tensor(w, R, C) == 0; if (gpu && !gres) g_fail++;
         tp_lane += now_s() - tq0;
-        mpick *pick = gres ? malloc((size_t)R * NG * sizeof(mpick)) : NULL; if (gres && !pick) { fprintf(stderr, "out of memory\n"); return 1; }
+        mpick *pick = gres ? malloc((size_t)R * NG * sizeof(mpick)) : NULL; if (gres && !pick) { fprintf(stderr, "out of memory\n"); goto fail; }
 #endif
         for (int f = 0; f < nf; f++) {
-            size_t cbz = (size_t)R * NG * F[f].gbytes, sbz = (size_t)R * NG * 2; uint8_t *cd = malloc(cbz); uint16_t *sc = malloc(sbz); if (!cd || !sc || !st || !bad) { fprintf(stderr, "out of memory\n"); return 1; }
+            size_t cbz = (size_t)R * NG * F[f].gbytes, sbz = (size_t)R * NG * 2; uint8_t *cd = malloc(cbz); uint16_t *sc = malloc(sbz); if (!cd || !sc || !st || !bad) { fprintf(stderr, "out of memory\n"); goto fail; }
             job J = {&F[f], &O, w, C, NG, cd, sc, st, bad, NULL, 0};
 #ifdef NQ2_GPU
             if (gres) {
@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
                 tp_lane += now_s() - tq1;
             }
             if (J.pk && gpu_verify) {   /* the CPU scan into separate buffers, compared byte for byte */
-                uint8_t *cd2 = malloc(cbz); uint16_t *sc2 = malloc(sbz); mstat *st2 = malloc((size_t)R * sizeof(mstat)); if (!cd2 || !sc2 || !st2) { fprintf(stderr, "out of memory\n"); return 1; }
+                uint8_t *cd2 = malloc(cbz); uint16_t *sc2 = malloc(sbz); mstat *st2 = malloc((size_t)R * sizeof(mstat)); if (!cd2 || !sc2 || !st2) { fprintf(stderr, "out of memory\n"); goto fail; }
                 job J2 = J; J2.cd = cd2; J2.sc = sc2; J2.st = st2; J2.pk = NULL; J2.phase = 0; pk_parallel(nt, R, run_rows, &J2); pk_parallel(nt, R, run_rows, &J);
                 int same = !memcmp(cd, cd2, cbz) && !memcmp(sc, sc2, sbz); for (int r = 0; r < R && same; r++) if (!bad[r] && memcmp(&st[r], &st2[r], sizeof(mstat))) same = 0;
                 char fn2[32]; pk_fmt_name(&F[f], fn2, sizeof fn2);
@@ -263,11 +263,11 @@ int main(int argc, char **argv) {
             pk_parallel(nt, R, run_rows, &J);
 #endif
             mstat S; memset(&S, 0, sizeof S);
-            for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf weight; refusing\n", names[i], r); if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; }
+            for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf weight; refusing\n", names[i], r); goto fail; }
                 S.groups += st[r].groups; S.changed += st[r].changed; S.clip_groups += st[r].clip_groups; S.clip_weights += st[r].clip_weights; S.reverted += st[r].reverted; S.sse += st[r].sse; S.sse_base += st[r].sse_base; if (st[r].clip_max > S.clip_max) S.clip_max = st[r].clip_max; if (st[r].clip_rel > S.clip_rel) S.clip_rel = st[r].clip_rel; }
             mstat *A = &tot[f][cls[i]]; A->groups += S.groups; A->changed += S.changed; A->clip_groups += S.clip_groups; A->clip_weights += S.clip_weights; A->reverted += S.reverted; A->sse += S.sse; A->sse_base += S.sse_base; if (S.clip_max > A->clip_max) A->clip_max = S.clip_max; if (S.clip_rel > A->clip_rel) A->clip_rel = S.clip_rel; tlog[f][i] = S;
             if (vok && f == 0) { const pk_tensor *vt = pk_find(&V, names[i]); uint8_t *vc = NULL; uint16_t *vs = NULL; int same = vt && vt->rows == (uint32_t)R && vt->cols == (uint32_t)C && !pk_read_tensor(&V, vt, &vc, &vs) && !memcmp(vc, cd, cbz) && !memcmp(vs, sc, sbz); free(vc); free(vs); if (same) vsame++; else vdiff++; }
-            if (!stats && pk_writer_add(&W[f], (uint32_t)i, cd, sc)) { fprintf(stderr, "write failed: %s\n", path[f]); for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; }
+            if (!stats && pk_writer_add(&W[f], (uint32_t)i, cd, sc)) { fprintf(stderr, "write(failed: %s\n", path[f]); goto fail; }
             char fn[32]; pk_fmt_name(&F[f], fn, sizeof fn);
             if (T) fprintf(T, "%s\t%s\t%d\t%d\t%s\t%s\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%.4f\t%.5f\t%llu\n", names[i], cls_name[cls[i]], R, C, fn, rec, sqrt(S.sse / (dn > 0 ? dn : 1)), sqrt(S.sse_base / (dn > 0 ? dn : 1)),
                 (unsigned long long)S.groups, (unsigned long long)S.changed, (unsigned long long)S.clip_groups, (unsigned long long)S.clip_weights, S.clip_max, S.clip_rel, (unsigned long long)S.reverted);
@@ -311,4 +311,14 @@ int main(int argc, char **argv) {
 #endif
     printf("total %.0f s\n", now_s() - t0);
     return rc;
+#ifdef NQ2_GPU
+fail:
+    gc_pf_join(&pf);
+    if (gpu) gc_shutdown();
+#else
+fail:
+#endif
+    if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]);
+    if (T) fclose(T);
+    return 1;
 }

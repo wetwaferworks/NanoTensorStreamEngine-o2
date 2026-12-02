@@ -37,7 +37,7 @@ static inline uint16_t up_f2h(float f) {
     uint32_t x; memcpy(&x, &f, 4); uint32_t s = (x >> 16) & 0x8000u; int e = (int)((x >> 23) & 255) - 127 + 15; uint32_t m = x & 0x7fffffu;
     if (((x >> 23) & 255) == 255) return (uint16_t)(s | 0x7c00u | (m ? 0x200u : 0));
     if (e <= 0) { if (e < -10) return (uint16_t)s; m |= 0x800000u; int sh = 14 - e; uint32_t hm = m >> sh, rem = m & ((1u << sh) - 1), half = 1u << (sh - 1); if (rem > half || (rem == half && (hm & 1))) hm++; return (uint16_t)(s | hm); }
-    if (e >= 31) return (uint16_t)(s | 0x7c00u);
+    if (e >= 31) return (uint16_t)(s | 0x7bffu);   /* saturate overflow of a finite value; Inf/NaN inputs stay above */
     uint32_t hm = m >> 13, rem = m & 0x1fffu; uint32_t h = s | ((uint32_t)e << 10) | hm;
     if (rem > 0x1000u || (rem == 0x1000u && (hm & 1))) h++;
     return (uint16_t)h;
