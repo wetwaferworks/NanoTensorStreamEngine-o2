@@ -1,4 +1,7 @@
 /* sn_cuda.c - see sn_cuda.h. Pure C99; the device code is a string compiled by NVRTC at run time. */
+#ifndef CU_STREAM_NON_BLOCKING
+#define CU_STREAM_NON_BLOCKING 1u
+#endif
 #include "sn_cuda.h"
 #include "sn_pqk.h"
 #include "../../accel/sn_stream_kernels.h"
@@ -630,7 +633,7 @@ int sn_cuda_xs_open(sn_cuda *c, const sn_pack *p, const sn_xs_geom *g, char *why
     for (int i = 0; i < g->nkeys; i++) x->key_slot[i] = -1;
     for (int i = 0; i < x->nslots; i++) if (c->cuEventCreate(&x->ev_ready[i], 2) != 0 || c->cuEventCreate(&x->ev_free[i], 2) != 0) bad = 1;
     for (int i = 0; i < x->nstage; i++) if (c->cuEventCreate(&x->ev_staged[i], 2) != 0) bad = 1;
-    if (bad || c->cuStreamCreate(&x->s_copy, 0) != 0 || c->cuStreamCreate(&x->s_comp, 0) != 0) { snprintf(why, (size_t)whylen, "cannot create CUDA streams or events"); xs_free(c); return -1; }
+    if (bad || c->cuStreamCreate(&x->s_copy, CU_STREAM_NON_BLOCKING) != 0 || c->cuStreamCreate(&x->s_comp, CU_STREAM_NON_BLOCKING) != 0) { snprintf(why, (size_t)whylen, "cannot create CUDA streams or events"); xs_free(c); return -1; }
     x->pin = 1;
     {   /* slot policy: least recently used (default); SN_XS_POLICY=hot keeps the experts used most often in their slots
          * (measured on the real pack: more slot hits, no clear speed change at about 100 slots; results identical) */

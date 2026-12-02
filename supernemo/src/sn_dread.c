@@ -243,7 +243,7 @@ static int run_jobs(sn_dr *d, const dr_job *jb, int nj)
         s->j = &jb[k];
         if (!ReadFile(d->h[jb[k].file], jb[k].dst, (DWORD)jb[k].clen, NULL, &s->ov)) {
             DWORD e = GetLastError();
-            if (e != ERROR_IO_PENDING) { if (!(e == ERROR_HANDLE_EOF && jb[k].need == 0)) ok = 0; break; }
+            if (e != ERROR_IO_PENDING) { if (!(e == ERROR_HANDLE_EOF && jb[k].need == 0)) { ok = 0; break; } continue; }
         }
         s->busy = 1;
         next = (next + 1) % d->qd;

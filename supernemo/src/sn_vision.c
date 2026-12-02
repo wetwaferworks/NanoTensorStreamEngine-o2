@@ -105,8 +105,9 @@ struct sn_vision {
 static int lane_of(int n_items, int nthreads, int begin)
 {
     int lanes = nthreads < n_items ? nthreads : n_items;
+    if (lanes < 1) return 0;
     for (int l = 0; l < lanes; l++)
-        if ((int)((long)l * n_items / lanes) == begin) return l;
+        if ((int)((int64_t)l * n_items / lanes) == begin) return l;
     return 0;
 }
 

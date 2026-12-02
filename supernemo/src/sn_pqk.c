@@ -171,10 +171,14 @@ static int pqk_init(pqk_st *S, const sn_pack *p, const sn_tensor *t, const float
     S->p = p; S->book = book; S->cols = cols; S->r0 = r0; S->mv = mv;
     S->flat0 = (uint64_t)r0 * (uint64_t)cols;
     S->flat1 = (uint64_t)r1 * (uint64_t)cols;
-    if (mv->T[0]) {
+    int dtc = 0;
+    for (int v = 0; v < mv->nv; v++) {
+        if (mv->T[v]) dtc++;
+    }
+    if (dtc && dtc != mv->nv) return -1;          /* mixed tables would apply the wrong DTC phase */
+    if (dtc) {
         if (p->entries != 256 || sn_dtc_geom(p, cols, &S->nph, &S->ng) != 0) return -1;
         S->gph = 256 / S->nph;
-        for (int v = 1; v < mv->nv; v++) if (!mv->T[v]) return -1;
     }
     return 0;
 }
