@@ -13,12 +13,50 @@
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #include <math.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "loader.h"
+
+static int hdr_grow(char **hdr, size_t *cap, size_t need)
+{
+    if (need <= *cap) return 0;
+    size_t ncap = *cap ? *cap : 256;
+    while (ncap < need) {
+        if (ncap > (size_t)-1 / 2) return -1;
+        ncap *= 2;
+    }
+    char *p = realloc(*hdr, ncap);
+    if (!p) return -1;
+    *hdr = p; *cap = ncap;
+    return 0;
+}
+
+static int hdr_add(char **hdr, size_t *len, size_t *cap, const char *fmt, ...)
+{
+    for (;;) {
+        va_list ap;
+        va_start(ap, fmt);
+        int n = vsnprintf(*hdr + *len, *cap > *len ? *cap - *len : 0, fmt, ap);
+        va_end(ap);
+        if (n < 0) return -1;
+        if (*len + (size_t)n + 1 <= *cap) { *len += (size_t)n; return 0; }
+        if (hdr_grow(hdr, cap, *len + (size_t)n + 9) != 0) return -1;
+    }
+}
+
+static int hdr_pad8(char **hdr, size_t *len, size_t *cap)
+{
+    while (*len % 8) {
+        if (hdr_grow(hdr, cap, *len + 2) != 0) return -1;
+        (*hdr)[(*len)++] = ' ';
+        (*hdr)[*len] = 0;
+    }
+    return 0;
+}
 
 int main(int argc, char **argv) {
     const char *ref = NULL, *pck = NULL, *out = NULL;
@@ -38,12 +76,12 @@ int main(int argc, char **argv) {
     if (nemo_checkpoint_open(&A, ref) || nemo_checkpoint_open(&B, pck)) { fprintf(stderr, "checkpoint open failed\n"); return 1; }
     const nemo_tensor_info **ta = malloc(sizeof(*ta) * (size_t)n), **tb = malloc(sizeof(*tb) * (size_t)n);
     if (!ta || !tb) return 1;
-    /* header */
+    /* header: grow as needed so a long tensor name cannot truncate and overflow */
     size_t cap = 256 + (size_t)n * 400, len = 0;
     char *hdr = malloc(cap);
     if (!hdr) return 1;
-    len += (size_t)snprintf(hdr + len, cap - len, "{");
     uint64_t off = 0;
+    if (hdr_add(&hdr, &len, &cap, "{") != 0) { free(hdr); return 1; }
     for (int k = 0; k < n; k++) {
         const char *nm = argv[first + k];
         ta[k] = nemo_find(&A, nm); tb[k] = nemo_find(&B, nm);
@@ -52,13 +90,13 @@ int main(int argc, char **argv) {
             fprintf(stderr, "%s: missing, not 2-D bf16, or shapes differ\n", nm); return 1;
         }
         uint64_t bytes = ta[k]->count * 4;
-        len += (size_t)snprintf(hdr + len, cap - len, "%s\"%s.refine\":{\"dtype\":\"F32\",\"shape\":[%llu,%llu],\"data_offsets\":[%llu,%llu]}",
-                                k ? "," : "", nm, (unsigned long long)ta[k]->shape[0], (unsigned long long)ta[k]->shape[1],
-                                (unsigned long long)off, (unsigned long long)(off + bytes));
+        if (hdr_add(&hdr, &len, &cap, "%s\"%s.refine\":{\"dtype\":\"F32\",\"shape\":[%llu,%llu],\"data_offsets\":[%llu,%llu]}",
+                    k ? "," : "", nm, (unsigned long long)ta[k]->shape[0], (unsigned long long)ta[k]->shape[1],
+                    (unsigned long long)off, (unsigned long long)(off + bytes)) != 0) { free(hdr); return 1; }
         off += bytes;
     }
-    len += (size_t)snprintf(hdr + len, cap - len, "}");
-    while (len % 8) hdr[len++] = ' ';
+    if (hdr_add(&hdr, &len, &cap, "}") != 0) { free(hdr); return 1; }
+    if (hdr_pad8(&hdr, &len, &cap) != 0) { free(hdr); return 1; }
     FILE *f = fopen(out, "wb");
     if (!f) { fprintf(stderr, "cannot write %s\n", out); return 1; }
     uint8_t lb[8]; for (int i = 0; i < 8; i++) lb[i] = (uint8_t)((uint64_t)len >> (8 * i));
