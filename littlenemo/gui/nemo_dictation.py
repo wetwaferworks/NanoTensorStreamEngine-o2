@@ -110,10 +110,14 @@ class ParakeetProc:
             return
         flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
         self.ready = False
-        self.p = subprocess.Popen(
-            [self.exe, "--stdio"] + (["--model", self.model_dir] if self.model_dir else []),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, creationflags=flags, bufsize=0)
+        try:
+            self.p = subprocess.Popen(
+                [self.exe, "--stdio"] + (["--model", self.model_dir] if self.model_dir else []),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, creationflags=flags, bufsize=0)
+        except OSError:
+            self.p = None
+            return
         threading.Thread(target=self._reader, args=(self.p,), daemon=True).start()
 
     def _reader(self, p):
@@ -262,6 +266,8 @@ class Dictation:
         model = _model_dir()
         if self.proc and self.proc.exe == exe and self.proc.model_dir == model:
             return
+        if getattr(self, "state", "idle") in ("rec", "loading", "finishing"):
+            self.state = "idle"
         if self.proc:
             self.proc.close()
         self.proc = ParakeetProc(exe, model) if exe else None

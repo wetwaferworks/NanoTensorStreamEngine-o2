@@ -137,19 +137,20 @@ class Console(tk.Tk):
         return True
 
     def _run_async(self, args, label):
-        # Tkinter is not thread-safe: the worker thread must never
-        # touch the widgets directly. emit() marshals every update
-        # back onto the UI thread through after().
+        # Tkinter is not thread-safe: the worker must not touch widgets
+        # or call after(). Capture widget state here; marshal text
+        # through the queue that _drain already polls on the UI thread.
+        show = bool(self.show_console.get()) if os.name == "nt" else False
+
         def emit(text):
-            self.after(0, self._say, text)
+            self.q.put(("line", text.rstrip("\n")))
 
         def work():
             emit("\n--- %s ---\n" % label)
             try:
                 kw = {}
                 if os.name == "nt":
-                    kw["creationflags"] = nq.process_flags(
-                        self.show_console.get())
+                    kw["creationflags"] = nq.process_flags(show)
                 proc = subprocess.run([RUNNER] + args, capture_output=True,
                                       text=True, timeout=3600, **kw)
                 emit(proc.stdout or "")

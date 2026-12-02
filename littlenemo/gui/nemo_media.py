@@ -179,15 +179,30 @@ def extract_frames(meta, out_dir=None, max_frames=8):
     max_frames = max(1, min(int(max_frames), proto.MAX_FRAMES))
     if meta.get("type") != "video":
         return [], "not a video"
+    created = out_dir is None
     out_dir = out_dir or tempfile.mkdtemp(prefix="nemo-frames-")
     src = meta["path"]
     if meta.get("mime") in ("image/gif", "image/webp"):
-        return _pil_frames(src, out_dir, max_frames)
-    ff = ffmpeg_path()
-    if ff:
-        return _ffmpeg_frames(ff, src, out_dir, max_frames)
-    return [], ("no frame extractor installed (ffmpeg/OpenCV); sent by "
-                "path for the engine to decode")
+        frames, note = _pil_frames(src, out_dir, max_frames)
+    else:
+        ff = ffmpeg_path()
+        if ff:
+            frames, note = _ffmpeg_frames(ff, src, out_dir, max_frames)
+        else:
+            frames, note = [], ("no frame extractor installed (ffmpeg/OpenCV); sent by "
+                                "path for the engine to decode")
+    if created:
+        if isinstance(frames, list):
+            for fr in frames:
+                if isinstance(fr, dict):
+                    fr["tmp_dir"] = out_dir
+        if not frames:
+            try:
+                import shutil
+                shutil.rmtree(out_dir, ignore_errors=True)
+            except Exception:
+                pass
+    return frames, note
 
 
 def _pil_frames(src, out_dir, max_frames):

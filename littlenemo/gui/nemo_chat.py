@@ -1068,6 +1068,8 @@ def apply_settings(raw, ini_path):
     content) and return ({}, result), where result carries the
     engine argument list and the remote target to respawn with,
     plus the parsed values."""
+    if raw is None:
+        return {"settings": "No settings were given."}, None
     parsed, errors = parse_settings(raw)
     if errors:
         return errors, None

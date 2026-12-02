@@ -2017,6 +2017,9 @@ class ChatApp:
             return "break"
         try:
             d = tempfile.mkdtemp(prefix="nemo-paste-")
+            if not hasattr(self, "_tmp_dirs"):
+                self._tmp_dirs = []
+            self._tmp_dirs.append(d)
             p = os.path.join(d, f"pasted-{time.strftime('%H%M%S')}.png")
             clip.save(p, "PNG")
             self.add_attachment(p, "image")
@@ -2024,7 +2027,47 @@ class ChatApp:
             self.sys_line(f"Could not paste the image: {exc}", "err")
         return "break"
 
+    def _forget_tmp(self, a):
+        import shutil
+        dirs = set()
+        p = a.get("path") or ""
+        for d in list(getattr(self, "_tmp_dirs", [])):
+            if p.startswith(d + os.sep) or p.startswith(d + "/"):
+                dirs.add(d)
+        for fr in a.get("frames") or []:
+            if isinstance(fr, dict) and fr.get("tmp_dir"):
+                dirs.add(fr["tmp_dir"])
+        for d in dirs:
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except Exception:
+                pass
+            td = getattr(self, "_tmp_dirs", [])
+            if d in td:
+                td.remove(d)
+
+    def _cleanup_tmp_dirs(self):
+        for a in list(getattr(self, "attachments", [])):
+            self._forget_tmp(a)
+        import shutil
+        for d in list(getattr(self, "_tmp_dirs", [])):
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except Exception:
+                pass
+        self._tmp_dirs = []
+
+    def destroy(self):
+        try:
+            self._cleanup_tmp_dirs()
+        except Exception:
+            pass
+        super().destroy()
+
     def remove_attachment(self, aid):
+        gone = [a for a in self.attachments if a["id"] == aid]
+        for a in gone:
+            self._forget_tmp(a)
         self.attachments = [a for a in self.attachments if a["id"] != aid]
         self._refresh_chips()
 
