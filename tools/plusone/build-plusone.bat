@@ -32,4 +32,5 @@ gcc %FLAGS% -o "%OUT%\mk_u.exe" "%SRC%mk_u.c" -lm || (echo build failed: mk_u & 
 gcc %FLAGS% -o "%OUT%\u_conv_test.exe" "%SRC%u_conv_test.c" -lm || (echo build failed: u_conv_test & exit /b 1)
 gcc %FLAGS% -o "%OUT%\u_crt_audit.exe" "%SRC%u_crt_audit.c" -lm || (echo build failed: u_crt_audit & exit /b 1)
 gcc %FLAGS% -o "%OUT%\u_kmax.exe" "%SRC%u_kmax.c" -lm || (echo build failed: u_kmax & exit /b 1)
+gcc %FLAGS% -o "%OUT%\u_io_test.exe" "%SRC%u_io_test.c" -lm || (echo build failed: u_io_test & exit /b 1)
 echo built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv and the Ozaki II conversion tools in %OUT%

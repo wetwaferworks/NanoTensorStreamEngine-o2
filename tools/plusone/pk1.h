@@ -253,7 +253,7 @@ static inline int pk_open(pk_pack *P, const char *path, char *why, size_t wl) {
         if ((uint64_t)T->rows * T->ngr != gc[i]) { free(gc); PK_BAD("%s: %s group count disagrees with the group table", path, T->name); }
         if (T->cbytes != (uint64_t)T->rows * T->ngr * P->F.gbytes || T->sbytes != (uint64_t)T->rows * T->ngr * 2) { free(gc); PK_BAD("%s: %s byte counts do not match its shape", path, T->name); }
         if (T->coff % PK_ALIGN || T->soff % PK_ALIGN) { free(gc); PK_BAD("%s: %s offset not 256-byte aligned", path, T->name); }
-        if (T->coff < P->body || T->soff < T->coff + T->cbytes || T->soff + T->sbytes > P->fsize) { free(gc); PK_BAD("%s: %s data lies outside the body or past the end of the file", path, T->name); }
+        if (T->coff < P->body || T->cbytes > (uint64_t)-1 - T->coff || T->soff < T->coff + T->cbytes || T->sbytes > (uint64_t)-1 - T->soff || T->soff + T->sbytes > P->fsize) { free(gc); PK_BAD("%s: %s data lies outside the body or past the end of the file", path, T->name); }
         if (i > 0 && T->coff < P->t[i - 1].soff + P->t[i - 1].sbytes) { free(gc); PK_BAD("%s: %s overlaps the previous tensor", path, T->name); }
         for (uint32_t k = 0; k < i; k++) if (!strcmp(P->t[k].name, T->name)) { free(gc); PK_BAD("%s: tensor name %s appears twice", path, T->name); }
         sw += (uint64_t)T->rows * T->cols; sg += gc[i];
@@ -269,10 +269,14 @@ static inline int pk_open(pk_pack *P, const char *path, char *why, size_t wl) {
 static inline const pk_tensor *pk_find(const pk_pack *P, const char *name) { for (uint32_t i = 0; i < P->n; i++) if (!strcmp(P->t[i].name, name)) return &P->t[i]; return NULL; }
 /* read one tensor's codes and scales (caller frees) */
 static inline int pk_read_tensor(const pk_pack *P, const pk_tensor *T, uint8_t **codes, uint16_t **scales) {
-    *codes = (uint8_t *)malloc((size_t)T->cbytes); *scales = (uint16_t *)malloc((size_t)T->sbytes); if (!*codes || !*scales) return -1;
-    FILE *f = fopen(P->path, "rb"); if (!f) return -1;
-    int bad = pk_seek(f, (long long)T->coff, SEEK_SET) || fread(*codes, 1, (size_t)T->cbytes, f) != (size_t)T->cbytes || pk_seek(f, (long long)T->soff, SEEK_SET) || fread(*scales, 1, (size_t)T->sbytes, f) != (size_t)T->sbytes;
-    fclose(f); return bad ? -1 : 0;
+    *codes = NULL; *scales = NULL;
+    uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint16_t *sc = (uint16_t *)malloc((size_t)T->sbytes);
+    if (!cd || !sc) { free(cd); free(sc); return -1; }
+    FILE *f = fopen(P->path, "rb"); if (!f) { free(cd); free(sc); return -1; }
+    int bad = pk_seek(f, (long long)T->coff, SEEK_SET) || fread(cd, 1, (size_t)T->cbytes, f) != (size_t)T->cbytes || pk_seek(f, (long long)T->soff, SEEK_SET) || fread(sc, 1, (size_t)T->sbytes, f) != (size_t)T->sbytes;
+    fclose(f);
+    if (bad) { free(cd); free(sc); return -1; }
+    *codes = cd; *scales = sc; return 0;
 }
 /* Deep check of one tensor's payload: scales finite and non-negative, codes legal and canonical,
  * zero-scale groups and padding all zero code. 0 or -1 with a reason. */
@@ -311,11 +315,11 @@ static inline int pk_writer_begin(pk_writer *W, const char *path, const pk_fmt *
     if (pk_exists(path)) { snprintf(why, wl, "%s already exists; the writer never overwrites a pack", path); return -1; }
     if (pk_exists(W->tmp)) { snprintf(why, wl, "%s exists (an earlier write was interrupted); remove it by hand first", W->tmp); return -1; }
     W->t = (pk_tensor *)calloc(n, sizeof(pk_tensor)); W->cfnv = (uint64_t *)calloc(n, 8); W->sfnv = (uint64_t *)calloc(n, 8);
-    if (!W->t || !W->cfnv || !W->sfnv) { snprintf(why, wl, "out of memory"); return -1; }
-    for (uint32_t i = 0; i < n; i++) { if (strlen(names[i]) >= sizeof W->t[i].name || !names[i][0]) { snprintf(why, wl, "tensor name length out of range"); return -1; }
+    if (!W->t || !W->cfnv || !W->sfnv) { snprintf(why, wl, "out of memory"); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
+    for (uint32_t i = 0; i < n; i++) { if (strlen(names[i]) >= sizeof W->t[i].name || !names[i][0]) { snprintf(why, wl, "tensor name length out of range"); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
         snprintf(W->t[i].name, sizeof W->t[i].name, "%s", names[i]); W->t[i].rows = rows[i]; W->t[i].cols = cols[i]; W->t[i].ngr = (cols[i] + PK_G - 1) / PK_G; }
     W->body = pk_al(pk_hdr_size(n, W->t)); W->pos = W->body; W->gen = pk_gen_prefix(F, n, W->t);
-    W->f = fopen(W->tmp, "wb+"); if (!W->f) { snprintf(why, wl, "cannot write %s", W->tmp); return -1; }
+    W->f = fopen(W->tmp, "wb+"); if (!W->f) { snprintf(why, wl, "cannot write %s", W->tmp); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
     return 0;
 }
 static inline int pk_writer_add(pk_writer *W, uint32_t i, const uint8_t *codes, const uint16_t *sc) {
@@ -340,15 +344,19 @@ static inline int pk_writer_end(pk_writer *W, uint64_t *fsize, char *why, size_t
     uint64_t tw = 0, tg = 0; for (uint32_t i = 0; i < W->n; i++) { tw += (uint64_t)W->t[i].rows * W->t[i].cols; tg += (uint64_t)W->t[i].rows * W->t[i].ngr; }
     uint32_t ver = 3, blk = PK_G, ent = 1u << F->bits, nn = W->n, flags = PK_FLAG_PLUSONE;
     uint32_t p[11] = {(uint32_t)F->kind, (uint32_t)F->base, (uint32_t)F->bits, (uint32_t)F->rnum, (uint32_t)F->rden, (uint32_t)F->bbytes, (uint32_t)F->gbytes, 1u, PK_ALIGN, (uint32_t)F->zcode, 0u};
-    fwrite("NQ2\0", 1, 4, f); fwrite(&ver, 4, 1, f); fwrite(&blk, 4, 1, f); fwrite(&ent, 4, 1, f); fwrite(&tw, 8, 1, f); fwrite(&tg, 8, 1, f); fwrite(&nn, 4, 1, f);
-    for (uint32_t i = 0; i < W->n; i++) { uint64_t g = (uint64_t)W->t[i].rows * W->t[i].ngr; fwrite(&g, 8, 1, f); }
-    fwrite(&W->gen, 8, 1, f); fwrite(&flags, 4, 1, f); fwrite(F->tag, 1, 4, f); fwrite(p, 4, 11, f); fwrite(&W->body, 8, 1, f);
+#define PK_WR(ptr, sz, cnt) do { if (fwrite((ptr), (sz), (cnt), f) != (size_t)(cnt)) { snprintf(why, wl, "header write failed on %s", W->tmp); fclose(f); W->f = NULL; return -1; } } while (0)
+    PK_WR("NQ2\0", 1, 4); PK_WR(&ver, 4, 1); PK_WR(&blk, 4, 1); PK_WR(&ent, 4, 1); PK_WR(&tw, 8, 1); PK_WR(&tg, 8, 1); PK_WR(&nn, 4, 1);
+    for (uint32_t i = 0; i < W->n; i++) { uint64_t g = (uint64_t)W->t[i].rows * W->t[i].ngr; PK_WR(&g, 8, 1); }
+    PK_WR(&W->gen, 8, 1); PK_WR(&flags, 4, 1); PK_WR(F->tag, 1, 4); PK_WR(p, 4, 11); PK_WR(&W->body, 8, 1);
     for (uint32_t i = 0; i < W->n; i++) { const pk_tensor *T = &W->t[i]; uint16_t L = (uint16_t)strlen(T->name);
-        fwrite(&L, 2, 1, f); fwrite(T->name, 1, L, f); fwrite(&T->rows, 4, 1, f); fwrite(&T->cols, 4, 1, f); fwrite(&T->ngr, 4, 1, f);
-        fwrite(&T->coff, 8, 1, f); fwrite(&T->cbytes, 8, 1, f); fwrite(&T->soff, 8, 1, f); fwrite(&T->sbytes, 8, 1, f); }
-    if ((uint64_t)pk_tell(f) != pk_hdr_size(W->n, W->t)) { snprintf(why, wl, "header size mismatch"); fclose(f); return -1; }
+        PK_WR(&L, 2, 1); PK_WR(T->name, 1, L); PK_WR(&T->rows, 4, 1); PK_WR(&T->cols, 4, 1); PK_WR(&T->ngr, 4, 1);
+        PK_WR(&T->coff, 8, 1); PK_WR(&T->cbytes, 8, 1); PK_WR(&T->soff, 8, 1); PK_WR(&T->sbytes, 8, 1); }
+#undef PK_WR
+    if ((uint64_t)pk_tell(f) != pk_hdr_size(W->n, W->t)) { snprintf(why, wl, "header size mismatch"); fclose(f); W->f = NULL; return -1; }
     pk_seek(f, 0, SEEK_END); *fsize = (uint64_t)pk_tell(f);
-    if (fflush(f) || fclose(f)) { snprintf(why, wl, "close failed on %s", W->tmp); return -1; }
+    if (fflush(f)) { snprintf(why, wl, "close failed on %s", W->tmp); fclose(f); W->f = NULL; return -1; }
+    if (fclose(f)) { W->f = NULL; snprintf(why, wl, "close failed on %s", W->tmp); return -1; }
+    W->f = NULL;
     if (pk_exists(W->path)) { snprintf(why, wl, "%s appeared while writing; left the new pack as %s", W->path, W->tmp); return -1; }
     if (rename(W->tmp, W->path)) { snprintf(why, wl, "rename %s -> %s failed", W->tmp, W->path); return -1; }
     char mp[1200]; snprintf(mp, sizeof mp, "%smanifest", W->path); FILE *M = fopen(mp, "wx");

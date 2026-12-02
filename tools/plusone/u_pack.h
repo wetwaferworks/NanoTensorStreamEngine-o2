@@ -103,23 +103,27 @@ static inline int up_open(up_pack *P, const char *path, char *why, size_t wl) {
     memset(P, 0, sizeof *P); snprintf(P->path, sizeof P->path, "%s", path);
     FILE *f = fopen(path, "rb"); if (!f) { snprintf(why, wl, "cannot open %s", path); return -1; }
     char mg[4]; uint32_t ver, blk, ent, n, flags; uint64_t tw, tg;
-#define RD(p, s) if (fread(p, s, 1, f) != 1) { fclose(f); snprintf(why, wl, "%s: header truncated", path); return -1; }
-    RD(mg, 4); if (memcmp(mg, "NQ2\0", 4)) { fclose(f); snprintf(why, wl, "%s: not an NQ2 stream", path); return -1; }
+#define UP_FAIL(...) do { snprintf(why, wl, __VA_ARGS__); fclose(f); free(P->t); P->t = NULL; P->n = 0; return -1; } while (0)
+#define RD(p, s) if (fread(p, s, 1, f) != 1) UP_FAIL("%s: header truncated", path)
+    RD(mg, 4); if (memcmp(mg, "NQ2\0", 4)) UP_FAIL("%s: not an NQ2 stream", path);
     RD(&ver, 4); RD(&blk, 4); RD(&ent, 4); RD(&tw, 8); RD(&tg, 8); RD(&n, 4);
-    if (ver != 3 || blk != UP_G) { fclose(f); snprintf(why, wl, "%s: need version 3, block 128 (got %u, %u)", path, ver, blk); return -1; }
+    if (ver != 3 || blk != UP_G) UP_FAIL("%s: need version 3, block 128 (got %u, %u)", path, ver, blk);
+    if (n == 0 || n > 100000u) UP_FAIL("%s: tensor count %u out of range", path, n);
     P->n = n; P->total_w = tw; P->total_g = tg; P->t = (up_tensor *)calloc(n, sizeof(up_tensor));
+    if (!P->t) UP_FAIL("%s: out of memory", path);
     for (uint32_t i = 0; i < n; i++) { uint64_t g; RD(&g, 8); }
     RD(&P->gen, 8); RD(&flags, 4);
-    if (flags != UP_FLAG_UNIFORM) { fclose(f); snprintf(why, wl, "%s: flags %u, not a uniform (flag 8) pack", path, flags); return -1; }
+    if (flags != UP_FLAG_UNIFORM) UP_FAIL("%s: flags %u, not a uniform (flag 8) pack", path, flags);
     uint32_t bits, qmax, off, sfmt, al, rsv; RD(&bits, 4); RD(&qmax, 4); RD(&off, 4); RD(&sfmt, 4); RD(&al, 4); RD(&rsv, 4); RD(&P->body, 8);
-    if (!(bits == 4 || bits == 6 || bits == 8) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || ent != (1u << bits)) { fclose(f); snprintf(why, wl, "%s: inconsistent uniform header", path); return -1; }
+    if (!(bits == 4 || bits == 6 || bits == 8) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
     P->bits = (int)bits; P->qmax = (int)qmax; P->off = (int)off;
     for (uint32_t i = 0; i < n; i++) {
-        uint16_t L; RD(&L, 2); if (L >= sizeof P->t[i].name) { fclose(f); snprintf(why, wl, "%s: tensor name too long", path); return -1; }
+        uint16_t L; RD(&L, 2); if (L >= sizeof P->t[i].name) UP_FAIL("%s: tensor name too long", path);
         RD(P->t[i].name, L); P->t[i].name[L] = 0;
         RD(&P->t[i].rows, 4); RD(&P->t[i].cols, 4); RD(&P->t[i].ngr, 4); RD(&P->t[i].coff, 8); RD(&P->t[i].cbytes, 8); RD(&P->t[i].soff, 8); RD(&P->t[i].sbytes, 8);
     }
 #undef RD
+#undef UP_FAIL
     fclose(f); return 0;
 }
 static inline const up_tensor *up_find(const up_pack *P, const char *name) { for (uint32_t i = 0; i < P->n; i++) if (!strcmp(P->t[i].name, name)) return &P->t[i]; return NULL; }

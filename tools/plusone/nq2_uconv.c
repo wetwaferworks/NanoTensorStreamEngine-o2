@@ -250,7 +250,7 @@ int main(int argc, char **argv) {
             l2n[b][T[i].cls] += bsse; l2b[b][T[i].cls] += base;
             if (vok[b]) { const up_tensor *vt = up_find(&VP[b], T[i].name); int same = 0;
                 if (vt && vt->cbytes == cb && vt->sbytes == sb) { FILE *vf = fopen(VP[b].path, "rb"); uint8_t *tc = malloc(cb); uint16_t *ts = malloc(sb);
-                    if (vf && !FSEEK(vf, (long long)vt->coff, SEEK_SET) && fread(tc, 1, cb, vf) == cb && !FSEEK(vf, (long long)vt->soff, SEEK_SET) && fread(ts, 1, sb, vf) == sb) same = !memcmp(tc, bc, cb) && !memcmp(ts, bs, sb);
+                    if (vf && tc && ts && !FSEEK(vf, (long long)vt->coff, SEEK_SET) && fread(tc, 1, cb, vf) == cb && !FSEEK(vf, (long long)vt->soff, SEEK_SET) && fread(ts, 1, sb, vf) == sb) same = !memcmp(tc, bc, cb) && !memcmp(ts, bs, sb);
                     if (vf) fclose(vf); free(tc); free(ts); }
                 if (same) vsame[b]++; else vdiff[b]++; }
             cfnv[b][i] = up_fnv(UP_FNV0, bc, cb); sfnv[b][i] = up_fnv(UP_FNV0, bs, sb);
@@ -259,9 +259,9 @@ int main(int argc, char **argv) {
             if (F[b]) {
                 cofs[b][i] = pos[b]; cby[b][i] = cb; sofs[b][i] = al(pos[b] + cb); sby[b][i] = sb; pos[b] = al(sofs[b][i] + sb);
                 if (FSEEK(F[b], (long long)cofs[b][i], SEEK_SET) || fwrite(bc, 1, cb, F[b]) != cb) { fprintf(stderr, "write failed\n"); goto fail; }
-                if (sofs[b][i] > cofs[b][i] + cb) fwrite(zero, 1, sofs[b][i] - cofs[b][i] - cb, F[b]);
+                if (sofs[b][i] > cofs[b][i] + cb && fwrite(zero, 1, (size_t)(sofs[b][i] - cofs[b][i] - cb), F[b]) != (size_t)(sofs[b][i] - cofs[b][i] - cb)) { fprintf(stderr, "write failed\n"); goto fail; }
                 if (fwrite(bs, 1, sb, F[b]) != sb) { fprintf(stderr, "write failed\n"); goto fail; }
-                if (pos[b] > sofs[b][i] + sb) fwrite(zero, 1, pos[b] - sofs[b][i] - sb, F[b]);
+                if (pos[b] > sofs[b][i] + sb && fwrite(zero, 1, (size_t)(pos[b] - sofs[b][i] - sb), F[b]) != (size_t)(pos[b] - sofs[b][i] - sb)) { fprintf(stderr, "write failed\n"); goto fail; }
             }
             free(bc); free(bs);
         }
@@ -285,17 +285,21 @@ int main(int argc, char **argv) {
         if (F[b]) {
             FILE *f = F[b]; FSEEK(f, 0, SEEK_SET);
             uint32_t ver = 3, blk = 128, ent = 1u << B[b], nn = (uint32_t)n, flags = UP_FLAG_UNIFORM, bits = (uint32_t)B[b], qmax = (uint32_t)up_qmax(B[b]), off = (uint32_t)up_off(B[b]), sfmt = 1, aln = UP_ALIGN, rsv = 0;
-            fwrite("NQ2\0", 1, 4, f); fwrite(&ver, 4, 1, f); fwrite(&blk, 4, 1, f); fwrite(&ent, 4, 1, f); fwrite(&tw, 8, 1, f); fwrite(&tg, 8, 1, f); fwrite(&nn, 4, 1, f);
-            for (int i = 0; i < n; i++) { uint64_t g = (uint64_t)T[i].rows * ((T[i].cols + 127) / 128); fwrite(&g, 8, 1, f); }
-            fwrite(&gen[b], 8, 1, f); fwrite(&flags, 4, 1, f);
-            fwrite(&bits, 4, 1, f); fwrite(&qmax, 4, 1, f); fwrite(&off, 4, 1, f); fwrite(&sfmt, 4, 1, f); fwrite(&aln, 4, 1, f); fwrite(&rsv, 4, 1, f); fwrite(&body, 8, 1, f);
+#define UW(ptr, sz, cnt) do { if (fwrite((ptr), (sz), (cnt), f) != (size_t)(cnt)) { fprintf(stderr, "write failed\n"); fclose(f); F[b] = NULL; remove(tmpp[b]); rc = 1; goto after_pack; } } while (0)
+            UW("NQ2\0", 1, 4); UW(&ver, 4, 1); UW(&blk, 4, 1); UW(&ent, 4, 1); UW(&tw, 8, 1); UW(&tg, 8, 1); UW(&nn, 4, 1);
+            for (int i = 0; i < n; i++) { uint64_t g = (uint64_t)T[i].rows * ((T[i].cols + 127) / 128); UW(&g, 8, 1); }
+            UW(&gen[b], 8, 1); UW(&flags, 4, 1);
+            UW(&bits, 4, 1); UW(&qmax, 4, 1); UW(&off, 4, 1); UW(&sfmt, 4, 1); UW(&aln, 4, 1); UW(&rsv, 4, 1); UW(&body, 8, 1);
             for (int i = 0; i < n; i++) { uint16_t L = (uint16_t)strlen(T[i].name); uint32_t r = (uint32_t)T[i].rows, c = (uint32_t)T[i].cols, g = (uint32_t)((T[i].cols + 127) / 128);
-                fwrite(&L, 2, 1, f); fwrite(T[i].name, 1, L, f); fwrite(&r, 4, 1, f); fwrite(&c, 4, 1, f); fwrite(&g, 4, 1, f);
-                fwrite(&cofs[b][i], 8, 1, f); fwrite(&cby[b][i], 8, 1, f); fwrite(&sofs[b][i], 8, 1, f); fwrite(&sby[b][i], 8, 1, f); }
-            if ((uint64_t)FTELL(f) != hdr) { fprintf(stderr, "header size mismatch\n"); fclose(f); remove(tmpp[b]); rc = 1; continue; }
-            if (FTELL(f) < (long long)body) fwrite(zero, 1, body - hdr, f);
+                UW(&L, 2, 1); UW(T[i].name, 1, L); UW(&r, 4, 1); UW(&c, 4, 1); UW(&g, 4, 1);
+                UW(&cofs[b][i], 8, 1); UW(&cby[b][i], 8, 1); UW(&sofs[b][i], 8, 1); UW(&sby[b][i], 8, 1); }
+#undef UW
+            if ((uint64_t)FTELL(f) != hdr) { fprintf(stderr, "header size mismatch\n"); fclose(f); F[b] = NULL; remove(tmpp[b]); rc = 1; continue; }
+            if (FTELL(f) < (long long)body && fwrite(zero, 1, (size_t)(body - hdr), f) != (size_t)(body - hdr)) { fprintf(stderr, "write failed\n"); fclose(f); F[b] = NULL; remove(tmpp[b]); rc = 1; continue; }
             FSEEK(f, 0, SEEK_END); uint64_t fsz = (uint64_t)FTELL(f);
-            if (fclose(f) || rename(tmpp[b], path[b])) { fprintf(stderr, "could not finish %s\n", path[b]); rc = 1; continue; }
+            if (fclose(f)) { F[b] = NULL; fprintf(stderr, "could not finish %s\n", path[b]); rc = 1; continue; }
+            F[b] = NULL;
+            if (rename(tmpp[b], path[b])) { fprintf(stderr, "could not finish %s\n", path[b]); rc = 1; continue; }
             char mp[1320]; snprintf(mp, sizeof mp, "%smanifest", path[b]); FILE *M = fopen(mp, "w");
             if (M) { fprintf(M, "nq2-uniform-manifest 1\ngeneration %016llx\nbits %d\ngroup 128\ntensors %d\n", (unsigned long long)gen[b], B[b], n);
                 for (int i = 0; i < n; i++) fprintf(M, "tensor %d %s %d %d codes_fnv=%016llx scales_fnv=%016llx\n", i, T[i].name, T[i].rows, T[i].cols, (unsigned long long)cfnv[b][i], (unsigned long long)sfnv[b][i]);
@@ -305,6 +309,7 @@ int main(int argc, char **argv) {
                     for (int i = 0; i < n; i++) { const uc_stats *Q = &tst[b][i]; fprintf(Rf, "%s\t%s\t%llu\t%llu\t%llu\t%.4f\t%.5f\n", T[i].name, ename[chosen[b][i] < 0 ? 0 : chosen[b][i]], (unsigned long long)Q->groups, (unsigned long long)Q->clip_groups, (unsigned long long)Q->clip_weights, Q->clip_steps_max, Q->clip_rel_max); } fclose(Rf); } }
             printf("U%d pack %s\n  generation %016llx  file %llu B (%.3f GiB)\n", B[b], path[b], (unsigned long long)gen[b], (unsigned long long)fsz, fsz / 1073741824.0);
         } else printf("U%d (stats only)\n", B[b]);
+        after_pack: ;
         uint64_t Cb = 0, Sb = 0; double a = 0, ab = 0, d = 0; for (int c = 0; c < 5; c++) { Cb += ccb[b][c]; Sb += csb[b][c]; a += l2n[b][c]; ab += l2b[b][c]; d += l2d[c]; }
         if (tstride > 1 || rsample > 0) printf("  tensors %d  weights %llu  BPW not measured on a sample (the recipe never changes it)\n", n, (unsigned long long)tw);
         else printf("  tensors %d  weights %llu  COMPLETE BPW %.4f (unchanged by the recipe)\n", n, (unsigned long long)tw, (Cb + Sb) * 8.0 / tw);
