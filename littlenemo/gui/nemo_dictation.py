@@ -138,6 +138,10 @@ class ParakeetProc:
                 self.p.wait(timeout=1.5)
             except subprocess.TimeoutExpired:
                 self.p.kill()
+                try:
+                    self.p.wait(timeout=1)
+                except Exception:
+                    pass
 
 
 class Dictation:

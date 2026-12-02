@@ -62,6 +62,9 @@ def main():
         os.remove(pack + ".nq2book")
         expect("nq2book" in (raises(chat.pack_prefix, pack) or ""),
                "a pack without its book is refused")
+        expect(raises(chat.pack_prefix, "") is not None
+               and raises(chat.pack_prefix, "   ") is not None,
+               "an empty pack path is refused")
         touch(pack + ".nq2book")
         expect(chat.shapes_file(pack) == pack + ".shapes.tsv", "shapes found")
 
@@ -80,6 +83,13 @@ def main():
         expect(chat.find_checkpoint(pack, explicit=tmp) is None
                or chat.find_checkpoint(pack, explicit=tmp) != tmp,
                "a folder without config.json is not accepted")
+        env_ck = os.path.join(tmp, "env-ck")
+        touch(env_ck, "config.json")
+        touch(env_ck, "tokenizer.json")
+        os.environ["NTSE_SUPERNEMO_CHECKPOINT"] = env_ck
+        expect(chat.find_checkpoint(pack, explicit=os.path.dirname(ck)) == ck,
+               "explicit/original beats the environment folder")
+        del os.environ["NTSE_SUPERNEMO_CHECKPOINT"]
 
         print("-- 3. the engine command")
         c = chat.engine_command(eng, pack, ck)

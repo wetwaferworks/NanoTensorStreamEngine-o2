@@ -2,6 +2,7 @@
 # NTSE int8 lanes - POSIX, gcc or clang.
 # Run from accel/int8. Builds only into accel/int8/bin. No GPU SDK needed.
 set -e
+cd "$(dirname "$0")"
 CC=${CC:-gcc}
 FLAGS="-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64"
 SRC="src/i8_core.c src/i8_sha256.c src/i8_cuda.c src/i8_vulkan.c"

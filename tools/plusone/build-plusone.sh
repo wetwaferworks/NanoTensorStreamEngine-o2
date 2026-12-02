@@ -14,7 +14,7 @@ LN="$ROOT/littlenemo/src"
 if [ ! -f "$SRC/u_pack.h" ]; then echo "build-plusone: u_pack.h missing from $SRC"; exit 1; fi
 CC=${CC:-cc}
 mkdir -p "$OUT/obj"
-FLAGS="-O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64"
+FLAGS="-O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64"
 SIMD=""
 case "$(uname -m)" in x86_64|amd64) SIMD="-mavx2" ;; esac
 for f in forward attn mamba loader json pool tokenizer nn; do

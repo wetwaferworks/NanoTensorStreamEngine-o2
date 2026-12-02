@@ -84,7 +84,8 @@ LAYER_TYPES = [
 
 
 def escape(text):
-    return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+    return (text.replace("\\", "\\\\").replace("\r", "\\r")
+                .replace("\n", "\\n").replace("\t", "\\t"))
 
 
 def unescape(text):
@@ -410,9 +411,11 @@ class NemoClient:
         # healthy idle connections (Codex Astra review M-I1,
         # 2026-11-25). Reads now block until data or close.
         self._sock.settimeout(None)
-        f = self._sock.makefile("rw", encoding="utf-8", newline="\n")
-        self._w = f
-        self._start_reader(f)
+        # Separate wrappers: a shared "rw" TextIOWrapper is not safe for
+        # a reader thread and the Tk thread writing at the same time.
+        self._w = self._sock.makefile("w", encoding="utf-8", newline="\n")
+        r = self._sock.makefile("r", encoding="utf-8", newline="\n")
+        self._start_reader(r)
 
     def _start_log_reader(self, r):
         """Forward the engine's stderr, line by line, as "log" events. The
@@ -483,17 +486,37 @@ class NemoClient:
     def close(self):
         """Retire this client: QUIT, then end the process / socket."""
         self.quit()
-        try:
-            if self._proc is not None:
-                self._proc.terminate()
-        except Exception:
-            pass
-        try:
-            if self._sock is not None:
-                self._sock.close()
-        except Exception:
-            pass
+        proc, sock, w = self._proc, self._sock, self._w
         self._w = None
+        try:
+            if w is not None:
+                w.close()
+        except Exception:
+            pass
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if pipe is not None:
+                        pipe.close()
+                except Exception:
+                    pass
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
 
 
 # --------------------------------------------------------------- models ---
@@ -1048,6 +1071,8 @@ def apply_settings(raw, ini_path):
     parsed, errors = parse_settings(raw)
     if errors:
         return errors, None
+    if not ini_path:
+        return {"ini": "No settings file path was given."}, None
     updates = [
         ("paths", "engine", parsed["engine"]),
         ("paths", "checkpoint", parsed["checkpoint"]),

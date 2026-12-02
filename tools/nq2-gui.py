@@ -47,9 +47,13 @@ sys.path.insert(0, HERE)
 import nq2_chat as chat  # noqa: E402
 import nq2_quant as nq  # noqa: E402
 
-RUNNER = os.path.join(HERE, "nq2-run.exe" if os.name == "nt" else "nq2-run")
-if not os.path.exists(RUNNER):
-    RUNNER = "nq2-run.exe" if os.name == "nt" else "nq2-run"
+_RUN = "nq2-run.exe" if os.name == "nt" else "nq2-run"
+_RUN_CANDS = (
+    os.path.join(HERE, _RUN),
+    os.path.join(HERE, "..", _RUN),
+    os.path.join(HERE, "..", "build", _RUN),
+)
+RUNNER = next((os.path.abspath(p) for p in _RUN_CANDS if os.path.isfile(p)), _RUN)
 
 
 class Console(tk.Tk):
@@ -489,6 +493,9 @@ class QuantizeDialog(tk.Toplevel):
                         self._set_status("%.1f%%" % pct)
                     elif phase:
                         self._set_status(phase)
+                elif kind == "sum_done":
+                    if self.winfo_exists():
+                        self.btn_sum.configure(state="normal")
                 else:
                     self._finished(*data)
         except queue.Empty:
@@ -518,9 +525,14 @@ class QuantizeDialog(tk.Toplevel):
         self._say("Hashing %s ...\n" % pre)
 
         def work():
-            for ext, h in nq.hash_outputs(pre).items():
-                self.q.put(("line", "  sha256 %s  %s%s"
-                            % (h, os.path.basename(pre), ext)))
+            try:
+                items = list(nq.hash_outputs(pre).items())
+                for ext, h in items:
+                    self.q.put(("line", "  sha256 %s  %s%s"
+                                % (h, os.path.basename(pre), ext)))
+            except OSError as exc:
+                self.q.put(("line", "Could not hash the pack: %s" % exc))
+            self.q.put(("sum_done", None))
         threading.Thread(target=work, daemon=True).start()
 
     def _save(self):

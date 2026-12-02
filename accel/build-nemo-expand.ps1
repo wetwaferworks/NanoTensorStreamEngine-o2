@@ -8,7 +8,7 @@ param([string]$Out = 'build\expand')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
-$F = '-O2','-std=c99','-Wall','-Wextra','-static','-D_FILE_OFFSET_BITS=64','-D_POSIX_C_SOURCE=200809L'
+$F = '-O2','-std=c99','-ffp-contract=off','-Wall','-Wextra','-static','-D_FILE_OFFSET_BITS=64','-D_POSIX_C_SOURCE=200809L'
 $obj = Join-Path $Out 'obj'
 $bin = Join-Path $Out 'bin'
 New-Item -ItemType Directory -Force $obj, $bin | Out-Null

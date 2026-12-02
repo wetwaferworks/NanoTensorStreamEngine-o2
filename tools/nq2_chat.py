@@ -45,9 +45,12 @@ def default_threads():
 def pack_prefix(path):
     """The pack's prefix (path without .nq2 / .nq2book / .nq2manifest) from a
     prefix, one of the pack files, or a folder holding exactly one pack."""
-    path = os.path.abspath(path.strip().strip('"'))
+    path = (path or "").strip().strip('"')
+    if not path:
+        raise ChatSetupError("Pick a pack file or folder.")
+    path = os.path.abspath(path)
     if os.path.isdir(path):
-        found = sorted(glob.glob(os.path.join(path, "*.nq2")))
+        found = sorted(glob.glob(os.path.join(glob.escape(path), "*.nq2")))
         if len(found) != 1:
             raise ChatSetupError(
                 "Pick the pack's .nq2 file; %s holds %d of them." %
@@ -82,6 +85,7 @@ def find_checkpoint(prefix, explicit=None, saved=None):
     cands = []
     if explicit:
         cands.append(explicit)
+        cands.append(os.path.join(explicit, "original"))
     env = os.environ.get("NTSE_SUPERNEMO_CHECKPOINT")
     if env:
         cands.append(env)
@@ -89,16 +93,12 @@ def find_checkpoint(prefix, explicit=None, saved=None):
         cands.append(saved)
     top = os.path.dirname(os.path.dirname(prefix))
     for base in (os.path.dirname(prefix), top):
-        for d in sorted(glob.glob(os.path.join(base, "*super*vl*"))):
+        for d in sorted(glob.glob(os.path.join(glob.escape(base), "*super*vl*"))):
             cands.extend([os.path.join(d, "original"), d])
     for d in cands:
         d = os.path.abspath(d.strip().strip('"'))
         if os.path.isdir(d) and _has_checkpoint(d):
             return d
-    if explicit and os.path.isdir(explicit):
-        sub = os.path.join(explicit, "original")
-        if os.path.isdir(sub) and _has_checkpoint(sub):
-            return os.path.abspath(sub)
     return None
 
 
@@ -134,7 +134,10 @@ def engine_command(engine, prefix, checkpoint, threads=None, gpu_mb=0,
 
 
 def cmdline(argv):
-    return subprocess.list2cmdline(argv)
+    if os.name == "nt":
+        return subprocess.list2cmdline(argv)
+    import shlex
+    return shlex.join(argv)
 
 
 def plan(pack, checkpoint=None, saved_checkpoint=None, threads=None,

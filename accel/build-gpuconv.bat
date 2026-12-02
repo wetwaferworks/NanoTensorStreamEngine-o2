@@ -12,7 +12,7 @@ rem Headers live in tools\plusone (u_pack.h, pk1.h with the U4M / U6M kind).
 setlocal
 set OUT=build\gpuconv
 set LN=littlenemo\src
-set FLAGS=-O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -static
+set FLAGS=-O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -static
 if not exist build mkdir build
 if not exist %OUT%\obj mkdir %OUT%\obj
 if not exist %OUT%\gen mkdir %OUT%\gen
