@@ -129,9 +129,15 @@ int main(int argc, char **argv)
     }
     const char *stream_path = argv[1];
     const char *book_path = argv[2];
-    long peek = -1;
-    if (argc >= 5 && strcmp(argv[3], "peek") == 0)
-        peek = strtol(argv[4], NULL, 10);
+    long long peek = -1;
+    if (argc >= 5 && strcmp(argv[3], "peek") == 0) {
+        char *end = NULL;
+        peek = strtoll(argv[4], &end, 10);
+        if (!end || end == argv[4] || *end) {
+            fprintf(stderr, "peek: not a block number\n");
+            return 1;
+        }
+    }
 
     /* ---- the index stream header first: its format version
      * decides how the memory file is laid out ---- */
@@ -161,6 +167,10 @@ int main(int argc, char **argv)
     int per_tensor_books = 0;
     if (version == 2) {
         n_books = rd_u32(sf);
+        if (n_books == 0 || n_books > (1u << 24)) {
+            fprintf(stderr, "%s: book/tensor count %u is not supported\n", stream_path, n_books);
+            return 1;
+        }
         seg_blocks = (uint64_t *)malloc(sizeof(uint64_t) * n_books);
         if (!seg_blocks) { fprintf(stderr, "out of memory\n"); return 1; }
         for (uint32_t i = 0; i < n_books; i++) seg_blocks[i] = rd_u64(sf);
@@ -173,6 +183,10 @@ int main(int argc, char **argv)
          * verifies flat packs, and the engines read the
          * rest. */
         n_books = rd_u32(sf);
+        if (n_books == 0 || n_books > (1u << 24)) {
+            fprintf(stderr, "%s: tensor count %u is not supported\n", stream_path, n_books);
+            return 1;
+        }
         seg_blocks = (uint64_t *)malloc(sizeof(uint64_t) * n_books);
         if (!seg_blocks) { fprintf(stderr, "out of memory\n"); return 1; }
         for (uint32_t i = 0; i < n_books; i++) seg_blocks[i] = rd_u64(sf);
@@ -228,6 +242,11 @@ int main(int argc, char **argv)
                     "nq2-infer and nq2-infer-lab read it. "
                     "Refusing rather than misreading.\n",
                     v3_flags);
+            return 1;
+        }
+        if (b_books == 0 || (b_books != 1 && b_books != n_books)) {
+            fprintf(stderr, "book count %u does not match the stream's %u tensors\n",
+                    b_books, n_books);
             return 1;
         }
         stored_books = b_books;
@@ -294,7 +313,7 @@ int main(int argc, char **argv)
          * exactly one texture tile. Seek math: indexes start at
          * header_bytes; mins follow the indexes; scales follow mins. */
         if ((uint64_t)peek >= n_blocks) {
-            fprintf(stderr, "block %ld out of range\n", peek);
+            fprintf(stderr, "block %lld out of range\n", peek);
             return 1;
         }
         uint8_t idx;
@@ -322,10 +341,10 @@ int main(int argc, char **argv)
                 seg++;
             }
             book_base = book + (size_t)seg * entries * block;
-            printf("block %ld is in tensor segment %u of %u\n",
+            printf("block %lld is in tensor segment %u of %u\n",
                    peek, seg, stored_books);
         }
-        printf("block %ld: index %u, min %.6f, scale %.6f\n",
+        printf("block %lld: index %u, min %.6f, scale %.6f\n",
                peek, idx, mn, sc);
         printf("first weights:");
         for (uint32_t i = 0; i < 8 && i < block; i++)

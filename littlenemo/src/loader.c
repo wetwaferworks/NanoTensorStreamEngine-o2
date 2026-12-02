@@ -116,29 +116,40 @@ static int index_shard(nemo_checkpoint *cp, const char *path) {
     hdr[hlen] = 0;
     fclose(f);
 
-    const char *p = hdr;
-    if (*p == '{') p++;
-    while (*p) {
-        while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t') p++;
-        if (*p == '}' || *p == 0) break;
+    const char *p = hdr, *hend = hdr + hlen;
+    if (p < hend && *p == '{') p++;
+    while (p < hend && *p) {
+        while (p < hend && (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t')) p++;
+        if (p >= hend || *p == '}' || *p == 0) break;
         if (*p != '"') { free(hdr); return -1; }
         const char *ns = ++p;
-        while (*p && *p != '"') p++;
+        while (p < hend && *p && *p != '"') p++;
         /* A truncated header leaves the scan sitting on the buffer's
          * terminating NUL, not on a quote: stepping past it would walk
          * off the allocation. Refuse instead. */
-        if (*p != '"') { free(hdr); return -1; }
+        if (p >= hend || *p != '"') { free(hdr); return -1; }
         size_t nlen = (size_t)(p - ns);
         char name[512];
         if (nlen >= sizeof name) { free(hdr); return -1; }
         memcpy(name, ns, nlen);
         name[nlen] = 0;
         p++;
-        while (*p == ' ' || *p == ':') p++;
-        int depth = 0;
+        while (p < hend && (*p == ' ' || *p == ':')) p++;
         const char *obj = p;
-        do { if (*p == '{') depth++; else if (*p == '}') depth--; p++; } while (*p && depth > 0);
-        if (depth != 0) { free(hdr); return -1; }
+        /* Walk one JSON object, staying inside the header and ignoring
+         * braces that appear inside quoted strings. */
+        if (p >= hend || *p != '{') { free(hdr); return -1; }
+        int depth = 0, in_str = 0;
+        do {
+            if (p >= hend) { free(hdr); return -1; }
+            char c = *p++;
+            if (in_str) {
+                if (c == '\\') { if (p < hend) p++; }
+                else if (c == '"') in_str = 0;
+            } else if (c == '"') in_str = 1;
+            else if (c == '{') depth++;
+            else if (c == '}') depth--;
+        } while (depth > 0);
         const char *obj_end = p;
         if (!strcmp(name, "__metadata__")) continue;
         char dtype[16];

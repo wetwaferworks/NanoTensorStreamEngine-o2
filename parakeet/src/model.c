@@ -251,12 +251,14 @@ int pk_model_load(pk_model *m, const char *dir) {
     } else { fprintf(stderr, "parakeet-c: no decoder found\n"); return -1; }
     /* mel: use the checkpoint's own filterbank/window when present */
     t = pk_st_get(&m->st, "preprocessor.featurizer.fb");
-    if (t && (t->ndim < 2 || dim(t, t->ndim - 2) != m->feat_in)) {
-        fprintf(stderr, "parakeet-c: mel filterbank does not match the encoder's %d features\n", m->feat_in); return -1;
-    }
     int nmel = m->feat_in;
+    if (t && (t->ndim < 2 || dim(t, t->ndim - 2) != nmel
+              || dim(t, t->ndim - 1) != PK_NBIN
+              || pk_tensor_numel(t) != (int64_t)nmel * PK_NBIN)) {
+        fprintf(stderr, "parakeet-c: mel filterbank does not match the encoder's %d features\n", nmel); return -1;
+    }
     pk_mel_default_fb(&m->mel, nmel);
-    if (t && t->shape[t->ndim - 1] == PK_NBIN) { pk_free(m->mel.fb); m->mel.fb = pk_tensor_f32(t); }
+    if (t) { pk_free(m->mel.fb); m->mel.fb = pk_tensor_f32(t); }
     t = pk_st_get(&m->st, "preprocessor.featurizer.window");
     if (t && pk_tensor_numel(t) == PK_WIN) { pk_free(m->mel.window); m->mel.window = pk_tensor_f32(t); }
     /* tokenizer */

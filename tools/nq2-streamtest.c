@@ -306,7 +306,17 @@ static void unpack_tensor(int ord, const uint8_t *idx, const uint16_t *fr,
         uint32_t counts[256] = {0};
         uint32_t start[257];
         uint32_t pos[256];
-        for (uint64_t b = 0; b < nb; b++) counts[idx[b]]++;
+        for (uint64_t b = 0; b < nb; b++) {
+            if (idx[b] >= g_entries) {
+            if (!g_io_fail)
+                snprintf(g_io_msg, sizeof g_io_msg,
+                         "nq2-streamtest: index %u is out of range (entries %u) in tensor %s\n",
+                         idx[b], g_entries, t->name);
+            g_io_fail = 1;
+            return;
+        }
+            counts[idx[b]]++;
+        }
         start[0] = 0;
         for (uint32_t e = 0; e < g_entries; e++) {
             start[e + 1] = start[e] + counts[e];
@@ -327,6 +337,14 @@ static void unpack_tensor(int ord, const uint8_t *idx, const uint16_t *fr,
         return;
     }
     for (uint64_t b = 0; b < nb; b++) {
+        if (idx[b] >= g_entries) {
+            if (!g_io_fail)
+                snprintf(g_io_msg, sizeof g_io_msg,
+                         "nq2-streamtest: index %u is out of range (entries %u) in tensor %s\n",
+                         idx[b], g_entries, t->name);
+            g_io_fail = 1;
+            return;
+        }
         float mn = half_to_float(fr[b]);
         float sc = half_to_float(fr[nb + b]);
         const float *proto;
@@ -459,7 +477,13 @@ int main(int argc, char **argv)
             while (i + 1 < argc && argv[i + 1][0] != '-' && n_shards < 8)
                 shards[n_shards++] = argv[++i];
         }
-        else if (strcmp(argv[i], "--unpackers") == 0 && i + 1 < argc) unpackers = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--unpackers") == 0 && i + 1 < argc) {
+            unpackers = atoi(argv[++i]);
+            if (unpackers < 0) {
+                fprintf(stderr, "--unpackers must be >= 0 (0 = sequential)\n");
+                return 1;
+            }
+        }
         else if (strcmp(argv[i], "--variant") == 0 && i + 1 < argc) g_variant = atoi(argv[++i]);
         else if (strcmp(argv[i], "--lookahead") == 0 && i + 1 < argc) g_lookahead = atoi(argv[++i]);
         else if (strcmp(argv[i], "--prefetch-dist") == 0 && i + 1 < argc) g_prefetch_dist = atoi(argv[++i]);
@@ -492,6 +516,11 @@ int main(int argc, char **argv)
     g_nb_total = rd64(hdr + 24);
     g_header = version == 2 ? 36 : 32;
     if (version != 1) { fprintf(stderr, "streamtest takes v1 packs\n"); return 1; }
+    if (g_block == 0 || g_entries == 0 || g_entries > 256) {
+        fprintf(stderr, "nq2-streamtest: unsupported pack geometry (block %u, entries %u)\n",
+                g_block, g_entries);
+        return 1;
+    }
     /* M-P8, upfront: the stream must actually hold the bytes
      * its header promises (header + 1 index byte and 2 frame
      * halves of 2 bytes per block). A truncated pack fails

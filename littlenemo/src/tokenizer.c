@@ -406,10 +406,14 @@ nemo_tokenizer *nemo_tokenizer_load(const char *path) {
         int id;
         if (!idj || json_id(idj, &id) != 0
             || !content || content->type != NEMO_JSON_STR) continue;
-        if (!tk->id_str[id]) {
-            tk->id_str[id] = (char *)malloc(strlen(content->str) + 1);
-            if (!tk->id_str[id]) goto fail;
-            strcpy(tk->id_str[id], content->str);
+        if (!tk->id_str[id] || strcmp(tk->id_str[id], content->str) != 0) {
+            /* added_tokens is authoritative: keep id_str in sync with
+             * content so added_len cannot over-read a shorter vocab string. */
+            char *ns = (char *)malloc(strlen(content->str) + 1);
+            if (!ns) goto fail;
+            memcpy(ns, content->str, strlen(content->str) + 1);
+            free(tk->id_str[id]);
+            tk->id_str[id] = ns;
         }
         /* Honor "special": false (Archie Round 4 P2-2): an
          * added token the file marks non-special must not be
@@ -424,7 +428,7 @@ nemo_tokenizer *nemo_tokenizer_load(const char *path) {
         if (smap_put(&tk->vocab, content->str, id) != 0) goto fail;
         tk->added_str[tk->n_added] = tk->id_str[id];
         tk->added_id[tk->n_added] = id;
-        tk->added_len[tk->n_added] = strlen(content->str);
+        tk->added_len[tk->n_added] = strlen(tk->id_str[id]);
         tk->n_added++;
     }
     if (merges && merges->type == NEMO_JSON_ARR) {

@@ -123,13 +123,17 @@ void pk_pool_start(int nthreads) {
     P.nworkers = nthreads - 1;
     atomic_store(&P.quit, 0);
     atomic_store(&P.gen, 0);
+    int started = 0;
     for (int i = 0; i < P.nworkers; i++) {
 #ifdef _WIN32
         P.th[i] = CreateThread(NULL, 0, worker_main, NULL, 0, NULL);
+        if (!P.th[i]) break;
 #else
-        pthread_create(&P.th[i], NULL, worker_main, NULL);
+        if (pthread_create(&P.th[i], NULL, worker_main, NULL) != 0) break;
 #endif
+        started++;
     }
+    P.nworkers = started;   /* fewer workers: the caller thread still runs tasks */
 }
 void pk_pool_stop(void) {
     atomic_store_explicit(&P.quit, 1, memory_order_release);
@@ -175,16 +179,30 @@ static const char *read_str(const char *p, const char *e, char *out, int cap) {
 }
 static const char *skip_value(const char *p, const char *e) {
     p = skip_ws(p, e);
-    if (p >= e) return e;
-    if (*p == '"') { char tmp[4]; (void)tmp; p++; while (p < e && *p != '"') { if (*p == '\\') p++; p++; } return p + 1; }
+    if (p >= e) return NULL;
+    if (*p == '"') {
+        p++;
+        while (p < e && *p != '"') {
+            if (*p == '\\') { p++; if (p >= e) return NULL; }
+            p++;
+        }
+        return p < e ? p + 1 : NULL;
+    }
     if (*p == '{' || *p == '[') {
         int depth = 0;
         do {
-            if (*p == '"') { p++; while (p < e && *p != '"') { if (*p == '\\') p++; p++; } }
-            else if (*p == '{' || *p == '[') depth++;
+            if (p >= e) return NULL;
+            if (*p == '"') {
+                p++;
+                while (p < e && *p != '"') {
+                    if (*p == '\\') { p++; if (p >= e) return NULL; }
+                    p++;
+                }
+                if (p >= e) return NULL;
+            } else if (*p == '{' || *p == '[') depth++;
             else if (*p == '}' || *p == ']') depth--;
             p++;
-        } while (p < e && depth > 0);
+        } while (depth > 0);
         return p;
     }
     while (p < e && *p != ',' && *p != '}' && *p != ']') p++;
@@ -211,62 +229,84 @@ int pk_st_open(pk_st *st, const char *path) {
     st->file_handle = (void *)(intptr_t)fd; st->size = sb.st_size;
 #endif
     st->base = base;
+    if (st->size < 8) { pk_st_close(st); return -2; }
     uint64_t hl; memcpy(&hl, base, 8);
-    if (st->size < 8 || hl > st->size - 8) return -2;
+    if (hl > st->size - 8) { pk_st_close(st); return -2; }
     const char *p = (const char *)base + 8, *e = p + hl;
     const uint8_t *data0 = base + 8 + hl;
-    int cap = 1024; st->t = calloc(cap, sizeof(pk_tensor));
+    int cap = 1024; st->t = calloc((size_t)cap, sizeof(pk_tensor));
+    if (!st->t) { pk_st_close(st); return -4; }
     p = skip_ws(p, e);
-    if (*p != '{') return -3;
+    if (p >= e || *p != '{') { pk_st_close(st); return -3; }
     p++;
     for (;;) {
         p = skip_ws(p, e);
         if (p >= e || *p == '}') break;
         char key[160];
         p = read_str(p, e, key, sizeof key);
-        if (!p) return -4;
+        if (!p) { pk_st_close(st); return -4; }
         p = skip_ws(p, e);
-        if (!strcmp(key, "__metadata__")) { p = skip_value(p, e); continue; }
-        if (st->n == cap) { cap *= 2; st->t = realloc(st->t, cap * sizeof(pk_tensor)); }
+        if (!strcmp(key, "__metadata__")) {
+            p = skip_value(p, e);
+            if (!p) { pk_st_close(st); return -4; }
+            continue;
+        }
+        if (st->n == cap) {
+            if (cap > 1 << 20) { pk_st_close(st); return -4; }
+            cap *= 2;
+            pk_tensor *nt = realloc(st->t, (size_t)cap * sizeof(pk_tensor));
+            if (!nt) { pk_st_close(st); return -4; }
+            st->t = nt;
+        }
         pk_tensor *t = &st->t[st->n]; memset(t, 0, sizeof *t);
         strncpy(t->name, key, sizeof t->name - 1);
-        if (*p != '{') return -5;
+        if (p >= e || *p != '{') { pk_st_close(st); return -5; }
         p++;
         uint64_t off0 = 0, off1 = 0;
         for (;;) {
             p = skip_ws(p, e);
+            if (p >= e) { pk_st_close(st); return -6; }
             if (*p == '}') { p++; break; }
-            char f[32]; p = read_str(p, e, f, sizeof f); if (!p) return -6;
+            char f[32]; p = read_str(p, e, f, sizeof f); if (!p) { pk_st_close(st); return -6; }
             p = skip_ws(p, e);
             if (!strcmp(f, "dtype")) {
                 char d[16]; p = read_str(p, e, d, sizeof d);
+                if (!p) { pk_st_close(st); return -6; }
                 t->dtype = !strcmp(d, "F32") ? PK_F32 : !strcmp(d, "BF16") ? PK_BF16 : !strcmp(d, "F16") ? PK_F16 : !strcmp(d, "I64") ? PK_I64 : PK_OTHER;
             } else if (!strcmp(f, "shape") || !strcmp(f, "data_offsets")) {
                 int isshape = f[0] == 's'; int k = 0;
-                p++; /* [ */
+                if (p >= e || *p != '[') { pk_st_close(st); return -6; }
+                p++;
                 for (;;) {
                     p = skip_ws(p, e);
+                    if (p >= e) { pk_st_close(st); return -6; }
                     if (*p == ']') { p++; break; }
+                    if (*p < '0' || *p > '9') { pk_st_close(st); return -6; }
+                    const char *s0 = p;
                     uint64_t v = strtoull(p, (char **)&p, 10);
+                    if (p == s0) { pk_st_close(st); return -6; }
                     if (isshape) { if (k < 4) t->shape[k] = (int64_t)v; k++; }
                     else { if (k == 0) off0 = v; else off1 = v; k++; }
                 }
                 if (isshape) t->ndim = k;
-            } else p = skip_value(p, e);
+            } else {
+                p = skip_value(p, e);
+                if (!p) { pk_st_close(st); return -6; }
+            }
         }
-        if (off0 > off1 || off1 > (uint64_t)st->size - 8 - hl) return -7;
+        if (off0 > off1 || off1 > (uint64_t)st->size - 8 - hl) { pk_st_close(st); return -7; }
         t->data = data0 + off0; t->nbytes = (size_t)(off1 - off0);
         /* The shape must fit the four stored dimensions and describe
          * exactly the bytes the offsets name, or a later copy-out reads
          * past the tensor (or the mapping). */
-        if (t->ndim > 4) return -8;
+        if (t->ndim > 4) { pk_st_close(st); return -8; }
         {
             uint64_t n = 1, es = t->dtype == PK_F32 ? 4 : (t->dtype == PK_BF16 || t->dtype == PK_F16) ? 2 : t->dtype == PK_I64 ? 8 : 0;
             for (int i = 0; i < t->ndim; i++) {
-                if (t->shape[i] < 0 || (t->shape[i] && n > UINT64_MAX / (uint64_t)t->shape[i])) return -9;
+                if (t->shape[i] < 0 || (t->shape[i] && n > UINT64_MAX / (uint64_t)t->shape[i])) { pk_st_close(st); return -9; }
                 n *= (uint64_t)t->shape[i];
             }
-            if (es && (n > UINT64_MAX / es || n * es != (uint64_t)t->nbytes)) return -9;
+            if (es && (n > UINT64_MAX / es || n * es != (uint64_t)t->nbytes)) { pk_st_close(st); return -9; }
         }
         st->n++;
     }

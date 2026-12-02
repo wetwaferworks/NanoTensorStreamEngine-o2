@@ -96,7 +96,10 @@ static char *parse_string_raw(parser *ps) {
     /* First pass: find the closing quote, honoring backslash escapes. */
     const char *q = start;
     while (q < ps->end && *q != '"') {
-        if (*q == '\\') q++;
+        if (*q == '\\') {
+            q++;
+            if (q >= ps->end) break;
+        }
         q++;
     }
     if (q >= ps->end) return NULL;
@@ -292,12 +295,36 @@ static nemo_json *parse_value(parser *ps) {
             j = node_new(NEMO_JSON_NULL);
         }
     } else if (c == '-' || (c >= '0' && c <= '9')) {
-        char *endp = NULL;
-        double v = strtod(ps->p, &endp);
-        if (endp && endp != ps->p) {
-            ps->p = endp;
-            j = node_new(NEMO_JSON_NUM);
-            if (j) j->num = v;
+        /* Copy the numeral into a terminated buffer so strtod cannot
+         * read past ps->end on a slice that is not NUL-terminated. */
+        const char *s = ps->p, *n = s;
+        if (*n == '-') n++;
+        if (n < ps->end && *n >= '0' && *n <= '9') {
+            while (n < ps->end && *n >= '0' && *n <= '9') n++;
+            if (n < ps->end && *n == '.') {
+                n++;
+                while (n < ps->end && *n >= '0' && *n <= '9') n++;
+            }
+            if (n < ps->end && (*n == 'e' || *n == 'E')) {
+                const char *exp = n + 1;
+                if (exp < ps->end && (*exp == '+' || *exp == '-')) exp++;
+                if (exp < ps->end && *exp >= '0' && *exp <= '9') {
+                    n = exp;
+                    while (n < ps->end && *n >= '0' && *n <= '9') n++;
+                }
+            }
+            size_t nl = (size_t)(n - s);
+            char tmp[128], *endp = NULL;
+            if (nl < sizeof tmp) {
+                memcpy(tmp, s, nl);
+                tmp[nl] = 0;
+                double v = strtod(tmp, &endp);
+                if (endp && endp != tmp) {
+                    ps->p = s + (size_t)(endp - tmp);
+                    j = node_new(NEMO_JSON_NUM);
+                    if (j) j->num = v;
+                }
+            }
         }
     }
 done:
