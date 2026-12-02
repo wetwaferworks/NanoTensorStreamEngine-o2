@@ -338,6 +338,12 @@ int sn_cuda_resident(const sn_cuda *c, const sn_pack *p, const sn_tensor *t)
     return i >= 0 && i < c->nres && c->res[i].kind != 0;
 }
 
+/* The packed PQ kernel (pq_rows) is compiled for this geometry only. */
+static int pq4_256(const sn_pack *p)
+{
+    return p && p->pq_d == 4 && p->block == 256 && p->entries == 256 && p->nsub == 64;
+}
+
 int sn_cuda_load(sn_cuda *c, const sn_pack *p, sn_rd *rd, const sn_tensor *t)
 {
     long ti = (long)(t - p->t);
@@ -354,6 +360,7 @@ int sn_cuda_load(sn_cuda *c, const sn_pack *p, sn_rd *rd, const sn_tensor *t)
         if (c->cuMemAlloc(&r.idx, (size_t)need) != 0) return -1;
         if (seek64(rd->fs, t->raw_off) != 0 || upload_stream(c, rd->fs, r.idx, t->count * 2) != 0) { c->cuMemFree(r.idx); return -1; }
     } else {
+        if (!pq4_256(p)) return -1;
         r.kind = 1; r.bytes = need;
         uint64_t nidx = t->nblocks * nsub, nh = t->nblocks * 2;
         float *book = (float *)malloc(p->book_floats * 4);
@@ -382,6 +389,7 @@ int sn_cuda_matvec(sn_cuda *c, const sn_pack *p, const sn_tensor *t, int cols, i
     if (c->cuMemcpyHtoD(c->dx, x, (size_t)cols * 4) != 0) return -1;
     CUresult rc;
     if (r->kind == 1) {
+        if (!pq4_256(p)) return -1;
         void *args[] = { (void *)&r->idx, (void *)&r->mn, (void *)&r->sc, (void *)&r->book, &c->dx, &c->dy, &c_, &r_, &rpb };
         rc = c->cuLaunchKernel(c->f_pq, grid, 1, 1, 128, 1, 1, (unsigned)cols * 4, NULL, args, NULL);
     } else {
