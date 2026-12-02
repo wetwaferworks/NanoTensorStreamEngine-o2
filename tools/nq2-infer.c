@@ -515,12 +515,13 @@ static int pk_verify_manifest(const char *stream_path)
     char mpath[1200];
     snprintf(mpath, sizeof(mpath), "%s", stream_path);
     size_t L = strlen(mpath);
-    if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0)
+    if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0) {
         if (L - 4 + sizeof ".nq2manifest" > sizeof mpath) return -1;
-    memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
-    else
-        if (L + sizeof ".nq2manifest" > sizeof(mpath)) return -1;
+        memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
+    } else {
+        if (L + sizeof ".nq2manifest" > sizeof mpath) return -1;
         memcpy(mpath + L, ".nq2manifest", sizeof ".nq2manifest");
+    }
     FILE *mf = fopen(mpath, "r");
     if (!mf) {
         fprintf(stderr, "notice: no manifest beside this pack; "
@@ -1271,8 +1272,12 @@ static void pipe_init(int layers)
     g_pipe.stat_hits = g_pipe.stat_miss = 0;
 #ifdef _WIN32
     g_pipe.thread = CreateThread(NULL, 0, pipe_worker, NULL, 0, NULL);
+    if (!g_pipe.thread) { fprintf(stderr, "pipe: cannot start worker\n"); exit(1); }
 #else
-    pthread_create(&g_pipe.thread, NULL, pipe_worker, NULL);
+    if (pthread_create(&g_pipe.thread, NULL, pipe_worker, NULL) != 0) {
+        fprintf(stderr, "pipe: cannot start worker\n");
+        exit(1);
+    }
 #endif
 }
 

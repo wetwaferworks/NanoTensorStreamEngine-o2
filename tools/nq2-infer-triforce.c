@@ -565,12 +565,13 @@ static int pk_verify_manifest(const char *stream_path)
     char mpath[1200];
     snprintf(mpath, sizeof(mpath), "%s", stream_path);
     size_t L = strlen(mpath);
-    if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0)
+    if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0) {
         if (L - 4 + sizeof ".nq2manifest" > sizeof mpath) return -1;
-    memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
-    else
-        if (L + sizeof ".nq2manifest" > sizeof(mpath)) return -1;
+        memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
+    } else {
+        if (L + sizeof ".nq2manifest" > sizeof mpath) return -1;
         memcpy(mpath + L, ".nq2manifest", sizeof ".nq2manifest");
+    }
     FILE *mf = fopen(mpath, "r");
     if (!mf) {
         fprintf(stderr, "notice: no manifest beside this pack; "
@@ -2464,12 +2465,13 @@ static void gate_calib_load(const char *stream_path)
         char mpath[1200];
         snprintf(mpath, sizeof(mpath), "%s", stream_path);
         size_t L = strlen(mpath);
-        if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0)
-            if (L - 4 + sizeof ".nq2manifest" > sizeof mpath) return -1;
-    memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
-        else
-            if (L + sizeof ".nq2manifest" > sizeof(mpath)) return -1;
-        memcpy(mpath + L, ".nq2manifest", sizeof ".nq2manifest");
+        if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0) {
+            if (L - 4 + sizeof ".nq2manifest" > sizeof mpath) return;
+            memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
+        } else {
+            if (L + sizeof ".nq2manifest" > sizeof mpath) return;
+            memcpy(mpath + L, ".nq2manifest", sizeof ".nq2manifest");
+        }
         FILE *mf = fopen(mpath, "r");
         if (!mf) return;
         char line[1200];

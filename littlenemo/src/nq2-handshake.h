@@ -341,7 +341,8 @@ static void pool_init(int nworkers)
      * before the first dispatch. */
     int started = 0;
 #ifdef _WIN32
-    g_pool.threads = (HANDLE *)malloc(sizeof(HANDLE) * nworkers);
+    g_pool.threads = (HANDLE *)malloc(sizeof(HANDLE) * (size_t)nworkers);
+    if (!g_pool.threads) { g_pool.nworkers = 1; g_pool.started = 0; return; }
     for (int i = 0; i < nworkers; i++) {
         g_pool.threads[i] = CreateThread(NULL, 0, pool_worker,
                                          (LPVOID)(intptr_t)i, 0, NULL);
@@ -349,7 +350,8 @@ static void pool_init(int nworkers)
         started++;
     }
 #else
-    g_pool.threads = (pthread_t *)malloc(sizeof(pthread_t) * nworkers);
+    g_pool.threads = (pthread_t *)malloc(sizeof(pthread_t) * (size_t)nworkers);
+    if (!g_pool.threads) { g_pool.nworkers = 1; g_pool.started = 0; return; }
     for (int i = 0; i < nworkers; i++) {
         if (pthread_create(&g_pool.threads[i], NULL, pool_worker,
                            (void *)(intptr_t)i) != 0)
@@ -397,6 +399,9 @@ static void pool_shutdown(void)
     for (int i = 0; i < g_pool.started; i++)
         pthread_join(g_pool.threads[i], NULL);
 #endif
+    free(g_pool.threads);
+    g_pool.threads = NULL;
+    g_pool.started = 0;
 }
 #endif /* NQ2HS_ENGINE_POOL */
 
