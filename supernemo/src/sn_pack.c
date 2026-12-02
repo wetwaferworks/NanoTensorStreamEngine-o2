@@ -6,6 +6,7 @@
 #include <windows.h>
 #endif
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -85,12 +86,20 @@ const sn_tensor *sn_pack_find(const sn_pack *p, const char *name)
  * so build a temporary table. */
 typedef struct { char *name; uint64_t count; uint32_t cols; } shape_ent;
 
+static void free_shapes(shape_ent *e, int n)
+{
+    if (!e) return;
+    for (int i = 0; i < n; i++) free(e[i].name);
+    free(e);
+}
+
 static int load_shapes(const char *path, shape_ent **out, int *nout)
 {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "sn_pack: cannot open %s\n", path); return -1; }
     int cap = 1024, n = 0;
-    shape_ent *e = (shape_ent *)malloc(sizeof(shape_ent) * cap);
+    shape_ent *e = (shape_ent *)malloc(sizeof(shape_ent) * (size_t)cap);
+    if (!e) { fclose(f); return -1; }
     char line[2048];
     while (fgets(line, sizeof(line), f)) {
         if (strncmp(line, "name\t", 5) == 0) continue;
@@ -98,9 +107,16 @@ static int load_shapes(const char *path, shape_ent **out, int *nout)
         char *t2 = strchr(t1 + 1, '\t'); if (!t2) continue;
         char *t3 = strchr(t2 + 1, '\t'); if (!t3) continue;
         *t1 = 0;
-        if (n == cap) { cap *= 2; e = (shape_ent *)realloc(e, sizeof(shape_ent) * cap); }
+        if (n == cap) {
+            if (cap > INT_MAX / 2) { free_shapes(e, n); fclose(f); return -1; }
+            cap *= 2;
+            shape_ent *ne = (shape_ent *)realloc(e, sizeof(shape_ent) * (size_t)cap);
+            if (!ne) { free_shapes(e, n); fclose(f); return -1; }
+            e = ne;
+        }
         e[n].name = (char *)malloc(strlen(line) + 1);
-        strcpy(e[n].name, line);
+        if (!e[n].name) { free_shapes(e, n); fclose(f); return -1; }
+        memcpy(e[n].name, line, strlen(line) + 1);
         e[n].count = strtoull(t3 + 1, NULL, 10);
         {   /* last dimension of "AxBxC" */
             char *sh = t2 + 1; char *lx = strrchr(sh, 'x');
@@ -122,11 +138,12 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     }
     char path[1100];
     p->prefix = (char *)malloc(strlen(prefix) + 1);
-    strcpy(p->prefix, prefix);
+    if (!p->prefix) return -1;
+    memcpy(p->prefix, prefix, strlen(prefix) + 1);
 
     snprintf(path, sizeof(path), "%s.nq2", prefix);
     FILE *fs = fopen(path, "rb");
-    if (!fs) { fprintf(stderr, "sn_pack: cannot open %s\n", path); return -1; }
+    if (!fs) { fprintf(stderr, "sn_pack: cannot open %s\n", path); sn_pack_close(p); return -1; }
     char magic[4];
     uint32_t version, nseg, flags;
     uint64_t tot_weights, gen;
@@ -136,38 +153,38 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
         || rd64(fs, &tot_weights) || rd64(fs, &p->tot_blocks)
         || rd32(fs, &nseg)) {
         fprintf(stderr, "sn_pack: %s is not an NQ2 v3 stream\n", path);
-        fclose(fs); return -1;
+        fclose(fs); sn_pack_close(p); return -1;
     }
     /* nseg is checked against the manifest below; cap it here so a hostile
        header cannot ask for an absurd allocation first. */
     if (nseg > (1u << 24)) {
         fprintf(stderr, "sn_pack: %s claims %u tensors\n", path, nseg);
-        fclose(fs); return -1;
+        fclose(fs); sn_pack_close(p); return -1;
     }
     uint64_t *nb = (uint64_t *)malloc(sizeof(uint64_t) * (nseg ? nseg : 1));
-    if (!nb) { fclose(fs); return -1; }
+    if (!nb) { fclose(fs); sn_pack_close(p); return -1; }
     if (fread(nb, 8, nseg, fs) != nseg || rd64(fs, &gen) || rd32(fs, &flags)) {
         fprintf(stderr, "sn_pack: truncated stream header\n");
-        free(nb); fclose(fs); return -1;
+        free(nb); fclose(fs); sn_pack_close(p); return -1;
     }
     p->gen = gen;
     p->pq_d = 0;
-    if (flags & 1u) { if (rd32(fs, &p->pq_d)) { free(nb); fclose(fs); return -1; } }
-    if (flags & 2u) { fprintf(stderr, "sn_pack: per-tensor block sizes (--budgets) are not supported by SuperNemo\n"); free(nb); fclose(fs); return -1; }
+    if (flags & 1u) { if (rd32(fs, &p->pq_d)) { free(nb); fclose(fs); sn_pack_close(p); return -1; } }
+    if (flags & 2u) { fprintf(stderr, "sn_pack: per-tensor block sizes (--budgets) are not supported by SuperNemo\n"); free(nb); fclose(fs); sn_pack_close(p); return -1; }
     uint32_t n_raw = 0;
     uint32_t *raw_ix = NULL;
     if (flags & 4u) {
-        if (rd32(fs, &n_raw)) { free(nb); fclose(fs); return -1; }
+        if (rd32(fs, &n_raw)) { free(nb); fclose(fs); sn_pack_close(p); return -1; }
         /* every raw index names one tensor, so there can be at most nseg */
         if (n_raw > nseg) {
             fprintf(stderr, "sn_pack: raw tensor count %u exceeds the tensor count %u\n", n_raw, nseg);
-            free(nb); fclose(fs); return -1;
+            free(nb); fclose(fs); sn_pack_close(p); return -1;
         }
         raw_ix = (uint32_t *)malloc(sizeof(uint32_t) * (n_raw ? n_raw : 1));
-        if (!raw_ix) { free(nb); fclose(fs); return -1; }
+        if (!raw_ix) { free(nb); fclose(fs); sn_pack_close(p); return -1; }
         if (fread(raw_ix, 4, n_raw, fs) != n_raw) {
             fprintf(stderr, "sn_pack: truncated raw tensor index\n");
-            free(nb); free(raw_ix); fclose(fs); return -1;
+            free(nb); free(raw_ix); fclose(fs); sn_pack_close(p); return -1;
         }
     }
     p->body_off = (uint64_t)
@@ -179,15 +196,15 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     fclose(fs);
     if (p->block == 0 || p->block > (1u << 20)) {
         fprintf(stderr, "sn_pack: block size %u is not supported\n", p->block);
-        free(nb); free(raw_ix); return -1;
+        free(nb); free(raw_ix); sn_pack_close(p); return -1;
     }
     if (p->entries != 256) {
         fprintf(stderr, "sn_pack: codebook has %u entries; SuperNemo needs 256\n", p->entries);
-        free(nb); free(raw_ix); return -1;
+        free(nb); free(raw_ix); sn_pack_close(p); return -1;
     }
     if ((flags & 1u) && (p->pq_d == 0 || p->block % p->pq_d != 0)) {
         fprintf(stderr, "sn_pack: residual width %u does not divide the block size %u\n", p->pq_d, p->block);
-        free(nb); free(raw_ix); return -1;
+        free(nb); free(raw_ix); sn_pack_close(p); return -1;
     }
     p->nsub = p->pq_d ? p->block / p->pq_d : 1;
     p->book_floats = (uint64_t)p->entries * p->block;
@@ -195,40 +212,42 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     /* book header: NQ2B version block entries nbooks gen [d] */
     snprintf(path, sizeof(path), "%s.nq2book", prefix);
     FILE *fb = fopen(path, "rb");
-    if (!fb) { fprintf(stderr, "sn_pack: cannot open %s\n", path); free(nb); free(raw_ix); return -1; }
+    if (!fb) { fprintf(stderr, "sn_pack: cannot open %s\n", path); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     uint32_t bver, bblk, bent, nbooks, bd = 0; uint64_t bgen;
     if (fread(magic, 1, 4, fb) != 4 || memcmp(magic, "NQ2B", 4) != 0
         || rd32(fb, &bver) || rd32(fb, &bblk) || rd32(fb, &bent)
         || rd32(fb, &nbooks) || rd64(fb, &bgen)
         || ((flags & 1u) && rd32(fb, &bd))) {
         fprintf(stderr, "sn_pack: bad book header in %s\n", path);
-        fclose(fb); free(nb); free(raw_ix); return -1;
+        fclose(fb); free(nb); free(raw_ix); sn_pack_close(p); return -1;
     }
     fclose(fb);
     if (bgen != gen || bblk != p->block || bent != p->entries || bd != p->pq_d) {
         fprintf(stderr, "sn_pack: stream (generation %016llx) and book (%016llx) do not belong together\n",
                 (unsigned long long)gen, (unsigned long long)bgen);
-        free(nb); free(raw_ix); return -1;
+        free(nb); free(raw_ix); sn_pack_close(p); return -1;
     }
     uint64_t book_hdr = 28 + ((flags & 1u) ? 4 : 0);
 
     /* manifest */
     snprintf(path, sizeof(path), "%s.nq2manifest", prefix);
     FILE *mf = fopen(path, "r");
-    if (!mf) { fprintf(stderr, "sn_pack: cannot open %s\n", path); free(nb); free(raw_ix); return -1; }
+    if (!mf) { fprintf(stderr, "sn_pack: cannot open %s\n", path); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     char line[2048];
-    if (!fgets(line, sizeof(line), mf) || strncmp(line, "NQ2MANIFEST", 11) != 0) { fclose(mf); free(nb); free(raw_ix); return -1; }
+    if (!fgets(line, sizeof(line), mf) || strncmp(line, "NQ2MANIFEST", 11) != 0) { fclose(mf); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     unsigned long long mgen = 0; int mn = 0;
     if (!fgets(line, sizeof(line), mf) || sscanf(line, "generation %llx", &mgen) != 1 || mgen != gen) {
-        fprintf(stderr, "sn_pack: manifest generation does not match the stream\n"); fclose(mf); free(nb); free(raw_ix); return -1; }
+        fprintf(stderr, "sn_pack: manifest generation does not match the stream\n"); fclose(mf); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     if (!fgets(line, sizeof(line), mf) || sscanf(line, "tensors %d", &mn) != 1 || (uint32_t)mn != nseg) {
-        fprintf(stderr, "sn_pack: manifest tensor count differs from the stream\n"); fclose(mf); free(nb); free(raw_ix); return -1; }
+        fprintf(stderr, "sn_pack: manifest tensor count differs from the stream\n"); fclose(mf); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     p->t = (sn_tensor *)calloc((size_t)mn, sizeof(sn_tensor));
+    if (!p->t) { fclose(mf); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     p->n = mn;
     shape_ent *se = NULL; int nse = 0;
-    if (load_shapes(shapes_tsv, &se, &nse) != 0) { fclose(mf); free(nb); free(raw_ix); return -1; }
+    if (load_shapes(shapes_tsv, &se, &nse) != 0) { fclose(mf); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     int se_cap = 1; while (se_cap < nse * 2) se_cap <<= 1;
     int *seh = (int *)malloc(sizeof(int) * (size_t)se_cap);
+    if (!seh) { free_shapes(se, nse); fclose(mf); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     for (int i = 0; i < se_cap; i++) seh[i] = -1;
     for (int i = 0; i < nse; i++) {
         uint64_t h = name_hash(se[i].name) & (uint64_t)(se_cap - 1);
@@ -243,7 +262,9 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
             || sscanf(line, "tensor %1023s %llu %llu %u %llx %llx %15s", nm, &b0, &nbl, &bk, &d1, &d2, kind) != 7) {
             fprintf(stderr, "sn_pack: bad manifest line %d\n", i); bad = 1; break; }
         sn_tensor *t = &p->t[i];
-        t->name = (char *)malloc(strlen(nm) + 1); strcpy(t->name, nm);
+        t->name = (char *)malloc(strlen(nm) + 1);
+        if (!t->name) { bad = 1; break; }
+        memcpy(t->name, nm, strlen(nm) + 1);
         t->raw = strcmp(kind, "raw") == 0;
         if (strcmp(kind, "raw") != 0 && strcmp(kind, "packed") != 0) {
             fprintf(stderr, "sn_pack: %s has unknown kind %s\n", nm, kind); bad = 1; break; }
@@ -286,8 +307,7 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
         }
     }
     fclose(mf);
-    for (int i = 0; i < nse; i++) free(se[i].name);
-    free(se); free(seh);
+    free_shapes(se, nse); free(seh);
     if (!bad && blk_acc != p->tot_blocks) {
         fprintf(stderr, "sn_pack: manifest covers %llu blocks, stream header says %llu\n",
                 (unsigned long long)blk_acc, (unsigned long long)p->tot_blocks);
@@ -325,6 +345,7 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
 
     p->ht_cap = 1; while (p->ht_cap < p->n * 2) p->ht_cap <<= 1;
     p->ht = (int *)malloc(sizeof(int) * (size_t)p->ht_cap);
+    if (!p->ht) { sn_pack_close(p); return -1; }
     for (int i = 0; i < p->ht_cap; i++) p->ht[i] = -1;
     for (int i = 0; i < p->n; i++) {
         uint64_t h = name_hash(p->t[i].name) % (uint64_t)p->ht_cap;
@@ -434,6 +455,12 @@ int sn_pq_read_blocks(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g
     return 0;
 }
 
+/* first+n must not wrap: reject first > count or n > count-first. */
+static int span_ok(uint64_t first, uint64_t n, uint64_t count)
+{
+    return first <= count && n <= count - first;
+}
+
 /* raw fp16 words [first, first+n) of t: pinned RAM, else unbuffered, else seek+fread. 0 / -1. */
 static int raw_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
 {
@@ -470,7 +497,7 @@ int sn_pin_pq(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint6
 int sn_pin_raw(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
 {
     const sn_pin *q = sn_pin_of(p, t);
-    if (!q || !q->raw || first + n > t->count) return 0;
+    if (!q || !q->raw || !span_ok(first, n, t->count)) return 0;
     memcpy(out, q->raw + first, (size_t)n * 2);
     r->n_pin += n * 2;
     return 1;
@@ -534,7 +561,7 @@ int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t)
 int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
               uint64_t first, uint64_t n, float *out)
 {
-    if (first + n > t->count) return -1;
+    if (!span_ok(first, n, t->count)) return -1;
     if (n == 0) return 0;
     if (t->raw) {
         uint16_t *tmp = (uint16_t *)malloc(n * 2);
@@ -595,7 +622,7 @@ int sn_pq_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t,
                int r0, int r1, float *y)
 {
     const uint32_t B = p->block, nsub = p->nsub, E = p->entries;
-    if (t->raw || p->pq_d != 4 || cols <= 0 || (cols & 3) || r1 <= r0) return -1;
+    if (t->raw || p->pq_d != 4 || cols <= 0 || (cols & 3) || r0 < 0 || r1 <= r0) return -1;
     if ((uint64_t)r1 * (uint64_t)cols > t->count) return -1;
     const uint64_t flat0 = (uint64_t)r0 * (uint64_t)cols;
     const uint64_t flat1 = (uint64_t)r1 * (uint64_t)cols;
@@ -645,7 +672,7 @@ int sn_raw_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols,
                 const float *x, int r0, int r1, float *y)
 {
     (void)p;
-    if (!t->raw || cols <= 0 || r1 <= r0 || (uint64_t)r1 * (uint64_t)cols > t->count) return -1;
+    if (!t->raw || cols <= 0 || r0 < 0 || r1 <= r0 || (uint64_t)r1 * (uint64_t)cols > t->count) return -1;
     int rows_per = (1 << 20) / cols; if (rows_per < 1) rows_per = 1;
     uint16_t *buf = (uint16_t *)malloc((size_t)rows_per * (size_t)cols * 2);
     if (!buf) return -1;
@@ -667,7 +694,7 @@ int sn_raw_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols,
 
 int sn_raw_read16(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
 {
-    if (!t->raw || first + n > t->count) return -1;
+    if (!t->raw || !span_ok(first, n, t->count)) return -1;
     return raw_read(p, r, t, first, n, out);
 }
 
@@ -699,7 +726,7 @@ static void expand_blocks(const sn_pack *p, const float *book, uint64_t b_lo, ui
 int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *book,
                    uint64_t first, uint64_t n, float *out)
 {
-    if (first + n > t->count) return -1;
+    if (!span_ok(first, n, t->count)) return -1;
     if (n == 0) return 0;
     if (t->raw) {
         enum { CH = 8192 };
@@ -729,7 +756,7 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
 int sn_expand_mem(const sn_pack *p, const sn_tensor *t, const float *book, uint64_t blk0, uint64_t nbk,
                   const uint8_t *idx, const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out)
 {
-    if (t->raw || first + n > t->count) return -1;
+    if (t->raw || !span_ok(first, n, t->count)) return -1;
     if (n == 0) return 0;
     uint32_t B = p->block;
     uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B;

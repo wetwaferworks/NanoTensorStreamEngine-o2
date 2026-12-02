@@ -201,6 +201,20 @@ static void media_err(int id, const char *reason)
     printf("MEDIA_ERR id=%d reason=%s\n", id, q); fflush(stdout);
 }
 
+/* fopen that accepts UTF-8 paths on Windows (stbi in sn_image.c already does). */
+static FILE *fopen_utf8(const char *path, const char *mode)
+{
+#if defined(_WIN32)
+    wchar_t wpath[2048], wmode[16];
+    if (!path || !mode) return NULL;
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 2048)) return NULL;
+    if (!MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 16)) return NULL;
+    return _wfopen(wpath, wmode);
+#else
+    return fopen(path, mode);
+#endif
+}
+
 /* MEDIA id=<n> type=<image|video> mime=<m> bytes=<n> [w= h=] name=<pct> path=<pct> */
 static void handle_media(engine *e, char *line)
 {
@@ -215,10 +229,16 @@ static void handle_media(engine *e, char *line)
     if (strcmp(type, "image")) { media_err(id, "this engine accepts images only; video is not supported yet"); return; }
     if (e->n_media >= MAX_MEDIA) { media_err(id, "too many attachments for one turn (limit 8)"); return; }
     for (int i = 0; i < e->n_media; i++) if (e->media[i].id == id) { media_err(id, "duplicate attachment id"); return; }
-    FILE *f = path[0] ? fopen(path, "rb") : NULL;
+    FILE *f = path[0] ? fopen_utf8(path, "rb") : NULL;
     if (!f) { media_err(id, "the file does not exist on the engine's machine (it needs a shared path)"); return; }
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fclose(f);
-    if (bytes >= 0 && sz != bytes) { media_err(id, "the file size does not match bytes="); return; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); media_err(id, "the file does not exist on the engine's machine (it needs a shared path)"); return; }
+#ifdef _WIN32
+    __int64 sz = _ftelli64(f);
+#else
+    long sz = ftell(f);
+#endif
+    fclose(f);
+    if (sz < 0 || (bytes >= 0 && sz != bytes)) { media_err(id, "the file size does not match bytes="); return; }
     media_t *mt = &e->media[e->n_media];
     memset(mt, 0, sizeof *mt);
     char why[256];

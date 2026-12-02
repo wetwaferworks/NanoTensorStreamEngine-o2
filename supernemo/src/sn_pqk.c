@@ -165,7 +165,7 @@ static void pqk_blocks(pqk_st *S, uint64_t bs, uint64_t nb, const uint8_t *idx, 
 
 static int pqk_init(pqk_st *S, const sn_pack *p, const sn_tensor *t, const float *book, int cols, const sn_mv *mv, int r0, int r1)
 {
-    if (t->raw || p->pq_d != 4 || cols <= 0 || (cols & 3) || r1 <= r0 || !mv || mv->nv < 1 || mv->nv > SN_NV) return -1;
+    if (t->raw || p->pq_d != 4 || cols <= 0 || (cols & 3) || r0 < 0 || r1 <= r0 || !mv || mv->nv < 1 || mv->nv > SN_NV) return -1;
     if ((uint64_t)r1 * (uint64_t)cols > t->count) return -1;
     memset(S, 0, sizeof(*S));
     S->p = p; S->book = book; S->cols = cols; S->r0 = r0; S->mv = mv;
@@ -215,7 +215,7 @@ int sn_pqk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *boo
 int sn_rawk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols, const sn_mv *mv, int r0, int r1)
 {
     (void)p;
-    if (!t->raw || cols <= 0 || r1 <= r0 || !mv || mv->nv < 1 || mv->nv > SN_NV || (uint64_t)r1 * (uint64_t)cols > t->count) return -1;
+    if (!t->raw || cols <= 0 || r0 < 0 || r1 <= r0 || !mv || mv->nv < 1 || mv->nv > SN_NV || (uint64_t)r1 * (uint64_t)cols > t->count) return -1;
     int rows_per = (1 << 20) / cols; if (rows_per < 1) rows_per = 1;
     uint16_t *buf = (uint16_t *)malloc((size_t)rows_per * (size_t)cols * 2);
     if (!buf) return -1;

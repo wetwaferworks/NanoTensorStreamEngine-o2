@@ -40,7 +40,14 @@ int sn_geom_load(sn_geom *g, const char *path)
     memset(g, 0, sizeof(*g));
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "sn_geom: cannot open %s\n", path); return -1; }
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+#ifdef _WIN32
+    __int64 sz = _ftelli64(f);
+#else
+    long sz = ftell(f);
+#endif
+    if (sz < 0 || (unsigned long long)sz >= (unsigned long long)SIZE_MAX) { fclose(f); return -1; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
     char *t = (char *)malloc((size_t)sz + 1);
     if (!t || fread(t, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(t); return -1; }
     t[sz] = 0; fclose(f);
@@ -98,7 +105,12 @@ int sn_geom_load(sn_geom *g, const char *path)
     }
     g->n_layers = n;
     free(t);
-    if (n == 0 || g->m_groups <= 0 || g->m_heads % g->m_groups || g->m_inner % g->m_groups
+    if (n == 0 || g->hidden <= 0 || g->vocab <= 0
+        || g->m_heads <= 0 || g->m_head_dim <= 0 || g->m_state <= 0 || g->m_groups <= 0
+        || g->a_heads <= 0 || g->a_kv <= 0 || g->a_hd <= 0
+        || g->moe_experts <= 0 || g->moe_topk <= 0 || g->moe_inter <= 0 || g->moe_latent <= 0
+        || g->moe_shared < 0
+        || g->m_heads % g->m_groups || g->m_inner % g->m_groups
         || g->a_heads % g->a_kv || g->moe_topk > g->moe_experts) {
         fprintf(stderr, "sn_geom: inconsistent geometry\n"); return -1;
     }
@@ -848,17 +860,31 @@ static int fws_open(sn_model *m, fws *w, int n)
     return 0;
 }
 
+static void snap_drop_slot(sn_model *m, int t)
+{
+    const sn_geom *g = &m->g;
+    if (t < 0 || t >= (int)(sizeof m->snap_ssm / sizeof m->snap_ssm[0])) return;
+    if (m->snap_ssm[t]) {
+        for (int i = 0; i < g->n_layers; i++) free(m->snap_ssm[t][i]);
+        free(m->snap_ssm[t]); m->snap_ssm[t] = NULL;
+    }
+    if (m->snap_conv[t]) {
+        for (int i = 0; i < g->n_layers; i++) free(m->snap_conv[t][i]);
+        free(m->snap_conv[t]); m->snap_conv[t] = NULL;
+    }
+}
+
 static int snap_ensure(sn_model *m, int cnt)
 {
     const sn_geom *g = &m->g;
     for (int t = m->snap_n; t < cnt; t++) {
         m->snap_ssm[t] = (float **)calloc((size_t)g->n_layers, sizeof(float *));
         m->snap_conv[t] = (float **)calloc((size_t)g->n_layers, sizeof(float *));
-        if (!m->snap_ssm[t] || !m->snap_conv[t]) return -1;
+        if (!m->snap_ssm[t] || !m->snap_conv[t]) { snap_drop_slot(m, t); return -1; }
         for (int i = 0; i < g->n_layers; i++) if (g->types[i] == 'M') {
             m->snap_ssm[t][i] = (float *)xalloc((size_t)g->m_heads * g->m_head_dim * g->m_state * 4);
             m->snap_conv[t][i] = (float *)xalloc((size_t)g->m_conv_dim * 4 * 4);
-            if (!m->snap_ssm[t][i] || !m->snap_conv[t][i]) return -1;
+            if (!m->snap_ssm[t][i] || !m->snap_conv[t][i]) { snap_drop_slot(m, t); return -1; }
         }
         m->snap_n = t + 1;
     }
@@ -1468,7 +1494,11 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
         m->xs_oidx = (int *)xalloc((size_t)PF_CHUNK * g->moe_topk * sizeof(int));
         m->xs_list = (int *)xalloc((size_t)E * sizeof(int)); m->xs_slot = (int *)xalloc((size_t)E * sizeof(int));
         m->xs_done = (unsigned char *)xalloc((size_t)E);
-        if (!m->xs_oidx || !m->xs_list || !m->xs_slot || !m->xs_done) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
+        if (!m->xs_oidx || !m->xs_list || !m->xs_slot || !m->xs_done) {
+            free(m->xs_oidx); free(m->xs_list); free(m->xs_slot); free(m->xs_done);
+            m->xs_oidx = m->xs_list = m->xs_slot = NULL; m->xs_done = NULL;
+            snprintf(why, (size_t)whylen, "out of memory"); return -1;
+        }
     }
     {   /* switches for the three stream speed-ups (all on by default; tests and the engine's flags may turn them off) */
         const char *v;
@@ -1492,9 +1522,17 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
         m->xs_pfres = (sn_pq_res *)xalloc((size_t)K * 2 * sizeof(sn_pq_res)); if (!m->xs_pfmode) m->xs_pfmode = 4;
         m->apf_ex = (int *)xalloc((size_t)K * sizeof(int)); m->apf_pb = (int *)xalloc((size_t)K * sizeof(int)); m->apf_ok = (int *)xalloc((size_t)K * sizeof(int));
         m->apf_res = (sn_pq_res *)xalloc((size_t)K * 2 * sizeof(sn_pq_res));
-        if (!m->apf_ex || !m->apf_pb || !m->apf_ok || !m->apf_res) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
-        if (!m->xs_pfpb || !m->xs_pfok || !m->xs_pfl_src || !m->xs_pfres) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
-        if (!m->xs_next || !m->xs_ph || !m->xs_ptw || !m->xs_ptop || !m->xs_pfx || !m->xs_pfl_keys) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
+        if (!m->xs_next || !m->xs_ph || !m->xs_ptw || !m->xs_ptop || !m->xs_pfx || !m->xs_pfl_keys
+            || !m->xs_pfpb || !m->xs_pfok || !m->xs_pfl_src || !m->xs_pfres
+            || !m->apf_ex || !m->apf_pb || !m->apf_ok || !m->apf_res) {
+            free(m->xs_next); free(m->xs_ph); free(m->xs_ptw); free(m->xs_ptop);
+            free(m->xs_pfx); free(m->xs_pfl_keys); free(m->xs_pfpb); free(m->xs_pfok);
+            free(m->xs_pfl_src); free(m->xs_pfres); free(m->apf_ex); free(m->apf_pb);
+            free(m->apf_ok); free(m->apf_res);
+            m->xs_next = m->xs_ptop = m->xs_pfx = m->xs_pfl_keys = m->xs_pfpb = m->xs_pfok = m->xs_pfl_src = m->apf_ex = m->apf_pb = m->apf_ok = NULL;
+            m->xs_ph = m->xs_ptw = NULL; m->xs_pfres = m->apf_res = NULL;
+            snprintf(why, (size_t)whylen, "out of memory"); return -1;
+        }
         for (int i = 0; i < m->n_all; i++) {      /* the next MoE layer of the main stack (none after the last, none for the MTP head) */
             m->xs_next[i] = -1;
             if (i < g->n_layers) for (int j = i + 1; j < g->n_layers; j++) if (m->L[j].eup) { m->xs_next[i] = j; break; }
@@ -1535,6 +1573,10 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
                 ln->ra_dn.nblocks = nbd;
                 if (!ln->ra_up.idx || !ln->ra_up.mn || !ln->ra_up.sc || !ln->ra_up.book
                     || !ln->ra_dn.idx || !ln->ra_dn.mn || !ln->ra_dn.sc || !ln->ra_dn.book) {
+                    free(ln->ra_up.idx); free(ln->ra_up.mn); free(ln->ra_up.sc); free(ln->ra_up.book);
+                    free(ln->ra_dn.idx); free(ln->ra_dn.mn); free(ln->ra_dn.sc); free(ln->ra_dn.book);
+                    memset(&ln->ra_up, 0, sizeof ln->ra_up);
+                    memset(&ln->ra_dn, 0, sizeof ln->ra_dn);
                     snprintf(why, (size_t)whylen, "out of memory"); return -1;
                 }
             }
@@ -1911,7 +1953,11 @@ int sn_model_cache(sn_model *m, long long ram_bytes, long long vram_bytes, char 
     if (!m->ec) {
         m->ec = (ecent *)calloc(n, sizeof(ecent)); m->rlist = (int *)calloc(n, sizeof(int));
         m->gmid = (float *)xalloc((size_t)m->g.moe_inter * 4 + 64); m->gpmid = (double *)xalloc(((size_t)m->g.moe_inter + 1) * 8);
-        if (!m->ec || !m->rlist || !m->gmid || !m->gpmid) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
+        if (!m->ec || !m->rlist || !m->gmid || !m->gpmid) {
+            free(m->ec); free(m->rlist); free(m->gmid); free(m->gpmid);
+            m->ec = NULL; m->rlist = NULL; m->gmid = NULL; m->gpmid = NULL;
+            snprintf(why, (size_t)whylen, "out of memory"); return -1;
+        }
     }
     m->ec_budget = (uint64_t)ram_bytes;
     m->gpu_tier = 0;
