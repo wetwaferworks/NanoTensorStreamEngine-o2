@@ -125,7 +125,9 @@ typedef struct {
 typedef struct {
     ntse_lane lane;            /* AUTO picks CUDA > CL_GPU > CL_IGPU > CPU */
     uint64_t vram_budget;      /* bytes; 0 = derive from the device       */
-    int allow_fallback;        /* 1: device failure -> CPU reference      */
+    int allow_fallback;        /* 1: any device failure may fall back to the CPU reference.
+                                 * 0: plan/open fails on every device failure
+                                 *    (budget, OOM, unsupported, or device error). No host fallback. */
     int verbose;               /* 1: print the startup / fault lines      */
 } ntse_accel_config;
 
@@ -135,7 +137,9 @@ typedef struct ntse_accel ntse_accel;
 typedef struct ntse_dtensor ntse_dtensor;
 
 /* Opening never fails for lack of a GPU when allow_fallback is
- * set: the context comes up on the CPU lane and says why. */
+ * set: the context comes up on the CPU lane and says why.
+ * When allow_fallback is 0, a device, budget, OOM, or unsupported
+ * failure is returned to the caller; there is no host fallback. */
 int ntse_accel_open(ntse_accel **out, const ntse_accel_config *cfg);
 void ntse_accel_close(ntse_accel *a);
 

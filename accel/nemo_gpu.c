@@ -1463,7 +1463,8 @@ int nemo_gpu_open(nemo_gpu **out, const char *ckpt_dir, const char *pack_path,
         const char *rspec = getenv("NEMO_GPU_REFINE");
         if (!rspec || !rspec[0]) rspec = "auto";
         g->head_host = force && !strcmp(force, "host");
-        size_t head_need = g->head_host ? 0 : (size_t)VOCAB * H; /* int8 */
+        size_t head_need = g->head_host ? 0 : (size_t)VOCAB * H; /* int8 default */
+        if (force && !strcmp(force, "bf16")) head_need = (size_t)VOCAB * H * 2; /* bf16 is twice the int8 plan */
         size_t head_mgn = g->head_host ? (16u << 20) : (64u << 20);
         size_t exp_rsv = (88u << 20) + (48u << 20);
         if (getenv("NEMO_GPU_NO_EXPAND") && getenv("NEMO_GPU_NO_EXPAND")[0] == '1') exp_rsv = (16u << 20);
@@ -1477,7 +1478,7 @@ int nemo_gpu_open(nemo_gpu **out, const char *ckpt_dir, const char *pack_path,
         }
         if (up_refine_fit(g, &k, &cp, pend, npend, budget)) goto ferr;
         fprintf(stderr, "nemo_gpu: VRAM plan: %.0f MiB free after the base pack; head %s %.0f + %.0f margin; EXPAND reserve %.0f; refine budget %.0f MiB; kept %d tensors (%.1f MiB), skipped %d\n",
-                fr / 1048576.0, g->head_host ? "host" : "int8", head_need / 1048576.0, head_mgn / 1048576.0,
+                fr / 1048576.0, g->head_host ? "host" : (force && !strcmp(force, "bf16") ? "bf16" : "int8"), head_need / 1048576.0, head_mgn / 1048576.0,
                 exp_rsv / 1048576.0, budget / 1048576.0, g->nref, g->ref_bytes / 1048576.0, g->info.refine_skipped);
     }
     if (g->nref && dalloc(g, &g->rt, PROJ * 4)) goto ferr;

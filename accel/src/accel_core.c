@@ -255,6 +255,7 @@ int ntse_cpu_matvec(const ntse_dtc_tensor *t, ntse_op op, const float *x,
     float *sc = (float *)malloc(nblk * sizeof(float));
     if (!mn || !sc) { free(mn); free(sc); return NTSE_E_NOMEM; }
     for (uint64_t b = 0; b < nblk; b++) {
+        if (t->idx[b] >= t->entries) { free(mn); free(sc); return NTSE_E_INVAL; }
         mn[b] = ntse_half_to_float(t->mn_h[b]);
         sc[b] = ntse_half_to_float(t->sc_h[b]);
     }
@@ -305,6 +306,9 @@ int ntse_cpu_oracle(const ntse_dtc_tensor *t, const float *x,
         || batch > NTSE_MAX_BATCH)
         return NTSE_E_INVAL;
     uint64_t nseg = t->cols / t->block;
+    for (uint64_t r = 0; r < t->rows; r++) for (uint64_t j = 0; j < nseg; j++) {
+        uint64_t b = r * nseg + j; if (t->idx[b] >= t->entries) return NTSE_E_INVAL;
+    }
     for (uint32_t bb = 0; bb < batch; bb++) {
         const float *xb = x + (size_t)bb * t->cols;
         for (uint64_t r = 0; r < t->rows; r++) {

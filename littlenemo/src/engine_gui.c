@@ -679,6 +679,7 @@ static void run_turn(engine *e, const char *user_text) {
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdin, NULL, _IONBF, 0);
     if (argc < 3) {
         fprintf(stderr,
                 "usage: nemo-engine <checkpoint_dir> <tokenizer.json> "

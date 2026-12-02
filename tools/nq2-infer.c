@@ -813,12 +813,16 @@ static int packed_open(const char *stream_path, const char *book_path)
             }
             g_pk_idxw = g_pk_block / g_pk_pq_d;
         }
+        if ((g_pk_flags & 1u) && (g_pk_flags & 2u)) {
+            fprintf(stderr, "packed stream header sets both PQ (flag 1) and per-tensor blocks (flag 2); those are mutually exclusive\n");
+            return -1;
+        }
         if (g_pk_flags & 2u) {
             g_pk_tblock = (uint32_t *)malloc(sizeof(uint32_t) * n_seg);
             if (!g_pk_tblock) return -1;
             for (uint32_t i = 0; i < n_seg; i++) {
                 g_pk_tblock[i] = pk_rd_u32(g_pk_stream);
-                if (g_pk_tblock[i] == 0 || g_pk_tblock[i] > 4096) {
+                if (g_pk_tblock[i] == 0 || g_pk_tblock[i] > 4096 || g_pk_tblock[i] > g_pk_block) {
                     fprintf(stderr, "packed stream header has "
                             "an unsupported per-tensor block %u\n",
                             g_pk_tblock[i]);

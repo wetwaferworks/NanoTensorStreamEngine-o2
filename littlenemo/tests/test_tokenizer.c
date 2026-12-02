@@ -127,6 +127,35 @@ int main(int argc, char **argv) {
     free(s);
 
     nemo_tokenizer_free(tk);
+
+    /* Non-special added tokens must be emitted literally, not GPT-2-unmapped. */
+    {
+        const char *path = "tmp-added-token.json";
+        const char *doc =
+            "{"
+            "\"model\": {\"type\": \"BPE\", \"vocab\": {\"a\": 0, \"b\": 1},"
+            " \"merges\": []},"
+            "\"added_tokens\": ["
+            " {\"id\": 2, \"content\": \"<unused_literal>\", \"special\": false},"
+            " {\"id\": 3, \"content\": \"<|bos|>\", \"special\": true}"
+            "]}";
+        FILE *f = fopen(path, "wb");
+        expect_true("added-token fixture writes", f != NULL);
+        if (f) { fputs(doc, f); fclose(f); }
+        nemo_tokenizer *tk2 = nemo_tokenizer_load(path);
+        expect_true("tokenizer loads added-token fixture", tk2 != NULL);
+        if (tk2) {
+            char *s = nemo_tokenizer_decode(tk2, (int[]){2}, 1, 0);
+            expect_str("decode non-special added token literally", s, "<unused_literal>");
+            free(s);
+            s = nemo_tokenizer_decode(tk2, (int[]){3, 2}, 2, 1);
+            expect_str("skip special, keep added", s, "<unused_literal>");
+            free(s);
+            nemo_tokenizer_free(tk2);
+        }
+        remove(path);
+    }
+
     printf("RESULT: %d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;
 }

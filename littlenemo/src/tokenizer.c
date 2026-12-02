@@ -214,6 +214,7 @@ struct nemo_tokenizer {
     smap vocab;      /* token string -> id */
     char **id_str;   /* id -> token string (owned) */
     char *is_special;
+    char *is_added;   /* added_tokens: emit literally, do not GPT-2-unmap */
     int n_ids;
     pmap merges; /* (idA, idB) -> rank */
     /* Pre-tokenizer configuration from tokenizer.json (H2):
@@ -377,7 +378,8 @@ nemo_tokenizer *nemo_tokenizer_load(const char *path) {
     tk->n_ids = max_id + 1;
     tk->id_str = (char **)calloc((size_t)tk->n_ids, sizeof(char *));
     tk->is_special = (char *)calloc((size_t)tk->n_ids, 1);
-    if (!tk->id_str || !tk->is_special) goto fail;
+    tk->is_added = (char *)calloc((size_t)tk->n_ids, 1);
+    if (!tk->id_str || !tk->is_special || !tk->is_added) goto fail;
     if (smap_init(&tk->vocab, map_cap_for(vocab->count + n_added)) != 0)
         goto fail;
     for (int i = 0; i < vocab->count; i++) {
@@ -424,6 +426,7 @@ nemo_tokenizer *nemo_tokenizer_load(const char *path) {
             tk->is_special[id] = (!sp
                 || (sp->type == NEMO_JSON_BOOL && sp->num != 0.0))
                 ? 1 : 0;
+            tk->is_added[id] = 1;
         }
         if (smap_put(&tk->vocab, content->str, id) != 0) goto fail;
         tk->added_str[tk->n_added] = tk->id_str[id];
@@ -481,6 +484,7 @@ void nemo_tokenizer_free(nemo_tokenizer *tk) {
         for (int i = 0; i < tk->n_ids; i++) free(tk->id_str[i]);
     free(tk->id_str);
     free(tk->is_special);
+    free(tk->is_added);
     free(tk->added_str);    /* strings owned by id_str */
     free(tk->added_id);
     free(tk->added_len);
@@ -922,9 +926,10 @@ char *nemo_tokenizer_decode(const nemo_tokenizer *tk, const int *ids, int n,
         if (id < 0 || id >= tk->n_ids || !tk->id_str[id]) continue;
         const char *s = tk->id_str[id];
         size_t sl = strlen(s);
-        if (tk->is_special[id]) {
-            if (skip_specials) continue;
-            /* Flush pending mapped text, then emit literally. */
+        if (tk->is_special[id] || tk->is_added[id]) {
+            if (tk->is_special[id] && skip_specials) continue;
+            /* Flush pending mapped text, then emit literally
+             * (specials and added tokens are already UTF-8, not GPT-2 mapped bytes). */
             size_t p = 0;
             while (p < len) {
                 unsigned cp;
