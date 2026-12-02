@@ -78,7 +78,8 @@ static int pk_open(pk *k, const char *path) {
     char mp[1200]; snprintf(mp, sizeof mp, "%s", path);
     size_t L = strlen(mp);
     if (L < 5 || strcmp(mp + L - 4, ".nq2")) { fprintf(stderr, "pack name must end in .nq2\n"); return -1; }
-    strcpy(mp + L - 4, ".nq2manifest");
+    if (L - 4 + sizeof ".nq2manifest" > sizeof mp) return -1;
+    memcpy(mp + L - 4, ".nq2manifest", sizeof ".nq2manifest");
     FILE *m = fopen(mp, "r");
     if (!m) { fprintf(stderr, "manifest %s missing\n", mp); return -1; }
     char line[1200]; unsigned long long g; int nt;
@@ -98,7 +99,8 @@ static int pk_open(pk *k, const char *path) {
     }
     fclose(m);
     if (cur != k->nblocks) { fprintf(stderr, "%s: block walk mismatch\n", path); return -1; }
-    strcpy(mp + L - 4, ".nq2book");
+    if (L - 4 + sizeof ".nq2book" > sizeof mp) return -1;
+    memcpy(mp + L - 4, ".nq2book", sizeof ".nq2book");
     k->b = fopen(mp, "rb");
     uint32_t bver, bblk, bent, bbooks, bpq; uint64_t bgen;
     if (!k->b || fread(mg, 1, 4, k->b) != 4 || memcmp(mg, "NQ2B", 4) || rd32(k->b, &bver) || bver != 3 || rd32(k->b, &bblk)

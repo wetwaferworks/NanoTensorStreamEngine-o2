@@ -15,15 +15,16 @@
 static int g_avx2 = -1;
 static int have_avx2(void)
 {
-    if (g_avx2 < 0) {
+    int v = __atomic_load_n(&g_avx2, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
 #ifdef SN_HAVE_X86
-        __builtin_cpu_init();
-        g_avx2 = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+    __builtin_cpu_init();
+    v = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") ? 1 : 0;
 #else
-        g_avx2 = 0;
+    v = 0;
 #endif
-    }
-    return g_avx2;
+    __atomic_store_n(&g_avx2, v, __ATOMIC_RELEASE);
+    return v;
 }
 
 static float apply_act(float x, int act)
@@ -178,6 +179,7 @@ void sn_gemm_io(const sn_gemm *g, unsigned long long *disk, unsigned long long *
 
 sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t max_cols)
 {
+    (void)have_avx2();   /* probe once on the caller thread; workers only atomic-load */
     sn_gemm *g = (sn_gemm *)calloc(1, sizeof *g);
     if (!g) return NULL;
     g->pack = p; g->pool = pool; g->nthreads = nthreads < 1 ? 1 : nthreads;
@@ -209,7 +211,7 @@ static void gemm_job(void *vc, int b, int e)
     int nchunks = (c->R + CHUNK_ROWS - 1) / CHUNK_ROWS;
     glane *ln = &g->lanes[lane_of(nchunks, g->nthreads, b)];
     if (!c->t->raw && ln->booked != c->t) {
-        if (sn_load_book(g->pack, &ln->rd, c->t, ln->book) != 0) { c->fail = 1; return; }
+        if (sn_load_book(g->pack, &ln->rd, c->t, ln->book) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
         ln->booked = c->t;
     }
     const uint32_t B = g->pack->block;
@@ -224,11 +226,11 @@ static void gemm_job(void *vc, int b, int e)
             if (ln->wt != c->t || b_lo < ln->wb0 || b_hi > ln->wb1) {
                 uint64_t nb = lane_end - b_lo < GW_BLOCKS ? lane_end - b_lo : GW_BLOCKS;
                 ln->wt = NULL;
-                if (sn_pq_read_blocks(g->pack, &ln->rd, c->t, c->t->block0 + b_lo, nb, ln->widx, ln->wmn, ln->wsc, NULL) != 0) { c->fail = 1; return; }
+                if (sn_pq_read_blocks(g->pack, &ln->rd, c->t, c->t->block0 + b_lo, nb, ln->widx, ln->wmn, ln->wsc, NULL) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
                 ln->wt = c->t; ln->wb0 = b_lo; ln->wb1 = b_lo + nb;
             }
-            if (sn_expand_mem(g->pack, c->t, ln->book, ln->wb0, ln->wb1 - ln->wb0, ln->widx, ln->wmn, ln->wsc, first, n, ln->wbuf) != 0) { c->fail = 1; return; }
-        } else if (sn_expand_book(g->pack, &ln->rd, c->t, ln->book, first, n, ln->wbuf) != 0) { c->fail = 1; return; }
+            if (sn_expand_mem(g->pack, c->t, ln->book, ln->wb0, ln->wb1 - ln->wb0, ln->widx, ln->wmn, ln->wsc, first, n, ln->wbuf) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
+        } else if (sn_expand_book(g->pack, &ln->rd, c->t, ln->book, first, n, ln->wbuf) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
         sn_gemm_rows(ln->wbuf, r1 - r0, c->K, c->X, c->N, c->bias, r0, c->R, c->Y, c->act);
     }
 }
@@ -238,5 +240,5 @@ int sn_gemm_linear(sn_gemm *g, const sn_tensor *t, const float *bias, const floa
     if ((uint64_t)K * (uint64_t)R != t->count || (K & 7)) return -2;
     gemm_ctx c = { g, t, bias, X, N, K, R, Y, act, 0 };
     nemo_pool_for(g->pool, (R + CHUNK_ROWS - 1) / CHUNK_ROWS, gemm_job, &c);
-    return c.fail ? -1 : 0;
+    return __atomic_load_n(&c.fail, __ATOMIC_RELAXED) ? -1 : 0;
 }

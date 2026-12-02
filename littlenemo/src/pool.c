@@ -129,8 +129,14 @@ static void stop_and_join(nemo_pool *p) {
      * fine; it touches no pool memory after the tick. */
     hs_wait_count(&p->exited,
                   (uint32_t)(p->made_workers + p->made_prep));
-    for (int i = 0; i < p->made_workers; i++) CloseHandle(p->workers[i]);
-    if (p->made_prep) CloseHandle(p->prep_thread);
+    for (int i = 0; i < p->made_workers; i++) {
+        WaitForSingleObject(p->workers[i], INFINITE);
+        CloseHandle(p->workers[i]);
+    }
+    if (p->made_prep) {
+        WaitForSingleObject(p->prep_thread, INFINITE);
+        CloseHandle(p->prep_thread);
+    }
 #else
     for (int i = 0; i < p->made_workers; i++)
         pthread_join(p->workers[i], NULL);

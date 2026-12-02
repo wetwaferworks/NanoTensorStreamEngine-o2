@@ -46,8 +46,9 @@ void nemo_set_simd(int on) { simd_opt_in = on ? 1 : 0; }
 
 int nemo_simd_available(void) {
     static int cached = -1;
-    if (cached >= 0) return cached;
-    cached = 0;
+    int v = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
+    v = 0;
     unsigned int eax, ebx, ecx, edx;
     if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
         (ecx & bit_OSXSAVE) && (ecx & bit_AVX)) {
@@ -56,9 +57,10 @@ int nemo_simd_available(void) {
         if ((lo & 0x6) == 0x6 && /* xmm + ymm state enabled */
             __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
             (ebx & bit_AVX2))
-            cached = 1;
+            v = 1;
     }
-    return cached;
+    __atomic_store_n(&cached, v, __ATOMIC_RELEASE);
+    return v;
 }
 #else
 int nemo_simd_available(void) { return 0; }

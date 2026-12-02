@@ -389,8 +389,10 @@ static void pool_shutdown(void)
     hs_door_bump(&g_pool.dispatch);
 #ifdef _WIN32
     hs_wait_count(&g_pool.exited, (uint32_t)g_pool.started);
-    for (int i = 0; i < g_pool.started; i++)
+    for (int i = 0; i < g_pool.started; i++) {
+        WaitForSingleObject(g_pool.threads[i], INFINITE);
         CloseHandle(g_pool.threads[i]);
+    }
 #else
     for (int i = 0; i < g_pool.started; i++)
         pthread_join(g_pool.threads[i], NULL);

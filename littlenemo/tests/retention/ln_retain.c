@@ -214,7 +214,8 @@ static int rpack_open(rpack *k, const char *path) {
     char mp[1200]; snprintf(mp, sizeof mp, "%s", path);
     size_t L = strlen(mp);
     if (L < 5 || strcmp(mp + L - 4, ".nq2")) return -1;
-    strcpy(mp + L - 4, ".nq2manifest");
+    if (L - 4 + sizeof ".nq2manifest" > sizeof mp) return -1;
+    memcpy(mp + L - 4, ".nq2manifest", sizeof ".nq2manifest");
     FILE *m = fopen(mp, "r");
     if (!m) { fprintf(stderr, "manifest %s missing\n", mp); return -1; }
     char line[1200]; unsigned long long mgen; int nt;
@@ -233,7 +234,8 @@ static int rpack_open(rpack *k, const char *path) {
         k->b0[i] = b0; k->nb[i] = nb;
     }
     fclose(m);
-    strcpy(mp + L - 4, ".nq2book");
+    if (L - 4 + sizeof ".nq2book" > sizeof mp) return -1;
+    memcpy(mp + L - 4, ".nq2book", sizeof ".nq2book");
     k->bk = fopen(mp, "rb");
     if (!k->bk) { fprintf(stderr, "book %s missing\n", mp); return -1; }
     k->book_hdr = 4 + 4 + 4 + 4 + 4 + 8 + 4;

@@ -441,7 +441,8 @@ static int pack_open(pack *k, const char *path, char *why, size_t wl) {
     snprintf(mp, sizeof mp, "%s", path);
     size_t L = strlen(mp);
     if (L < 5 || strcmp(mp + L - 4, ".nq2")) { free(seg); snprintf(why, wl, "pack name must end in .nq2"); return -1; }
-    strcpy(mp + L - 4, ".nq2manifest");
+    if (L - 4 + sizeof ".nq2manifest" > sizeof mp) return -1;
+    memcpy(mp + L - 4, ".nq2manifest", sizeof ".nq2manifest");
     FILE *m = fopen(mp, "r");
     if (!m) { free(seg); snprintf(why, wl, "manifest %s missing", mp); return -1; }
     char line[1200]; unsigned long long mgen = 0; int nt = -1;
@@ -489,7 +490,8 @@ static int pack_open(pack *k, const char *path, char *why, size_t wl) {
     /* book */
     char bp[1200];
     snprintf(bp, sizeof bp, "%s", path);
-    strcpy(bp + L - 4, ".nq2book");
+    if (L - 4 + sizeof ".nq2book" > sizeof bp) return -1;
+    memcpy(bp + L - 4, ".nq2book", sizeof ".nq2book");
     FILE *b = fopen(bp, "rb");
     if (!b) { snprintf(why, wl, "book %s missing", bp); return -1; }
     uint32_t bver, bblk, bent, bbooks, bpq; uint64_t bgen;
