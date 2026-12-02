@@ -234,7 +234,15 @@ typedef struct sn_prof {
 } sn_prof;
 
 static void prof_free(sn_prof *p);
-static double pnow(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6; }
+static double pnow(void) {
+    struct timespec ts;
+#if defined(_WIN32) || !defined(CLOCK_MONOTONIC)
+    timespec_get(&ts, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
 
 static int lane_of(int n_items, int nthreads, int begin)
 {
@@ -1140,10 +1148,10 @@ static int xs_ra_prefetch(sn_model *m, lane_t *ln, const layer_t *l, int li, int
     return ok;
 }
 
-static void xs_ra_maybe_next(xprep_ctx *c, lane_t *ln, int k)
+static void xs_ra_maybe_next(xprep_ctx *c, lane_t *ln, int k, int end)
 {
     if (!c->m->xs_readahead || !ln->ra_up.idx) return;
-    for (int nk = k + 1; nk < c->cnt; nk++) {
+    for (int nk = k + 1; nk < end; nk++) {
         int i2 = c->m->xs_list[c->b0 + nk];
         if (c->w->emode[i2] == 1) continue;
         int ex2 = c->w->used[i2];
@@ -1180,7 +1188,7 @@ static void xprep_job(void *vc, int b, int e)
         if (mode == 1) {
             const ecent *ce = &m->ec[(size_t)c->li * m->g.moe_experts + (size_t)ex];
             xs_copy_res(m->cuda, &m->pack, j, 0, &ce->up); xs_copy_res(m->cuda, &m->pack, j, 1, &ce->dn);
-            xs_ra_maybe_next(c, ln, k);
+            xs_ra_maybe_next(c, ln, k, e);
             continue;
         }
         if (mode == 3 && w->epend[i].pb) {   /* admitted into a pinned block: read the pack straight into it, DMA from it */
@@ -1191,7 +1199,7 @@ static void xprep_job(void *vc, int b, int e)
                 rr[q]->nblocks = tt[q]->nblocks; rr[q]->bytes = sn_res_bytes(&m->pack, tt[q]);
                 ok = xs_fill_bufs(m, ln, c->li, ex, q, tt[q], rr[q]->idx, rr[q]->mn, rr[q]->sc, rr[q]->book) == 0;
             }
-            if (ok) { pe->pend = 1; xs_ra_maybe_next(c, ln, k); continue; }
+            if (ok) { pe->pend = 1; xs_ra_maybe_next(c, ln, k, e); continue; }
             memset(&pe->up, 0, sizeof pe->up); memset(&pe->dn, 0, sizeof pe->dn); pe->pend = 0;   /* the main thread returns the block */
         } else if (mode == 3) {     /* the RAM cache admits this expert: load its packed copy once, stage from it */
             ecent *pe = &w->epend[i];
@@ -1219,13 +1227,13 @@ static void xprep_job(void *vc, int b, int e)
             if (ok) {
                 pe->pend = 1;
                 xs_copy_res(m->cuda, &m->pack, j, 0, &pe->up); xs_copy_res(m->cuda, &m->pack, j, 1, &pe->dn);
-                xs_ra_maybe_next(c, ln, k);
+                xs_ra_maybe_next(c, ln, k, e);
                 continue;
             }
             sn_res_free(&pe->up); sn_res_free(&pe->dn); pe->pend = 0;
         }
         if (xs_read_lane(c, ln, ex, j, 0, up) != 0 || xs_read_lane(c, ln, ex, j, 1, dn) != 0) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
-        else xs_ra_maybe_next(c, ln, k);
+        else xs_ra_maybe_next(c, ln, k, e);
     }
 }
 
@@ -1289,12 +1297,12 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
     m->xs_pfli = nx; m->xs_pfn = 0;
     int ns = 0;
     if (m->ec) for (int k = 0; k < K; k++) m->ec[ekey(m, nx, m->xs_ptop[k])].epoch = m->epoch;   /* the guesses stay put while they are sent */
+    sn_cuda_xs_chunk_begin(c);   /* one pin generation for every expert this prefetch sends */
     for (int k = 0; k < K && !rc; k++) {
         int ex = m->xs_ptop[k], key = (int)ekey(m, nx, ex);
         if (sn_cuda_xs_peek(c, key) >= 0) continue;            /* already on the card */
         const ecent *ce = m->ec ? &m->ec[(size_t)key] : NULL;
         if (ce && ce->ram && ce->pb) {                           /* pinned copy: one DMA, no CPU work */
-            sn_cuda_xs_chunk_begin(c);
             int s = sn_cuda_xs_claim(c, key);
             if (s < 0 || sn_cuda_xs_upload_pool(c, ce->pb - 1, s, key) != 0) rc = -1;
             else { m->xs_pf_sent++; m->xs_direct++; m->xs_pfl_src[m->xs_pfn] = PFS_DMA; m->xs_pfl_keys[m->xs_pfn++] = ex; }
@@ -1332,7 +1340,6 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
     int C = sn_cuda_xs_chunk(c);
     for (int b = 0; b < ns && !rc; b += C, *half ^= 1) {
         int e = b + C < ns ? b + C : ns, cnt = e - b, j0 = *half * C;
-        sn_cuda_xs_chunk_begin(c);
         if (sn_cuda_xs_stage_wait(c, j0, cnt) != 0) { rc = -1; break; }
         for (int k = b; k < e && !rc; k++) {
             int s = sn_cuda_xs_claim(c, (int)ekey(m, nx, m->xs_pfx[k]));
@@ -1949,7 +1956,7 @@ nemo_pool *sn_model_pool(sn_model *m) { return &m->pool; }
  * vram_bytes of them mirrored in VRAM. Either may be 0. Contents never change what is computed. */
 int sn_model_cache(sn_model *m, long long ram_bytes, long long vram_bytes, char *why, int whylen)
 {
-    if (ram_bytes <= 0) return 0;
+    if (ram_bytes <= 0 && vram_bytes <= 0) return 0;
     size_t n = (size_t)m->n_all * (size_t)m->g.moe_experts;
     if (!m->ec) {
         m->ec = (ecent *)calloc(n, sizeof(ecent)); m->rlist = (int *)calloc(n, sizeof(int));
@@ -1960,7 +1967,7 @@ int sn_model_cache(sn_model *m, long long ram_bytes, long long vram_bytes, char 
             snprintf(why, (size_t)whylen, "out of memory"); return -1;
         }
     }
-    m->ec_budget = (uint64_t)ram_bytes;
+    m->ec_budget = ram_bytes > 0 ? (uint64_t)ram_bytes : 0;
     m->gpu_tier = 0;
     if (vram_bytes > 0) {
         if (!m->cuda) snprintf(why, (size_t)whylen, "no CUDA lane: the VRAM tier of the expert cache is off");

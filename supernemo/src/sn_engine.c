@@ -571,8 +571,14 @@ int main(int argc, char **argv)
         if (sn_model_cache(e.m, (long long)cache_mb << 20, (long long)gpu_cache_mb << 20, cwhy, sizeof cwhy) != 0) fprintf(stderr, "sn-engine: expert cache: %s\n", cwhy);
         else {
             sn_cache_stats cs; sn_model_cache_stats(e.m, &cs);
-            fprintf(stderr, "sn-engine: expert cache on: RAM %ld MB%s%s%s\n", cache_mb, cache_mb != cache_req ? " (default 1024 MB stepped down so pinning fits)" : "",
-                    gpu_cache_mb ? ", VRAM tier " : "", gpu_cache_mb && cwhy[0] ? cwhy : gpu_cache_mb ? "requested" : "");
+            if (cache_mb > 0)
+                fprintf(stderr, "sn-engine: expert cache on: RAM %ld MB%s%s%s\n", cache_mb,
+                        cache_mb != cache_req ? " (default 1024 MB stepped down so pinning fits)" : "",
+                        gpu_cache_mb ? (cwhy[0] ? ", VRAM tier off: " : ", VRAM tier on, ") : "",
+                        gpu_cache_mb && cwhy[0] ? cwhy : (gpu_cache_mb ? "requested" : ""));
+            else if (gpu_cache_mb > 0)
+                fprintf(stderr, "sn-engine: expert cache: RAM off, VRAM tier %s%s\n",
+                        cwhy[0] ? "off: " : "on", cwhy[0] ? cwhy : "");
         }
     }
     if (gpu_experts != 0 && (gpu_mb > 0 || gpu_experts == 1)) {

@@ -281,14 +281,14 @@ const sn_vgeom *sn_vision_geom(const sn_vision *v) { return &v->g; }
 
 /* ------------------------------------------------------------ embed */
 
-typedef struct { const float *pix; float *X; int H, W, gh, gw, ps, Hd; const float *emb; const float *pos; int nprefix; } patch_ctx;
+typedef struct { const float *pix; float *X; int H, W, gh, gw, ps, Hd; const float *emb; const float *pos; int nprefix; int *fail; } patch_ctx;
 
 static void patch_job(void *vc, int b, int e)
 {
     patch_ctx *c = (patch_ctx *)vc;
     int K = 3 * c->ps * c->ps;
     float *tmp = (float *)malloc((size_t)K * sizeof(float));
-    if (!tmp) return;
+    if (!tmp) { if (c->fail) __atomic_store_n(c->fail, 1, __ATOMIC_RELAXED); return; }
     for (int t = b; t < e; t++) {
         int i = t / c->gw, j = t % c->gw;
         for (int ch = 0; ch < 3; ch++)
@@ -359,7 +359,7 @@ int sn_vision_embed(sn_vision *v, const float *pix, int H, int W, float *out)
         }
     }
     memcpy(X, v->cls, (size_t)np * Hd * sizeof(float));
-    { patch_ctx pc = { pix, X, H, W, gh, gw, ps, Hd, v->embedder, pos, np }; nemo_pool_for(v->pool, npatch, patch_job, &pc); }
+    { int pfail = 0; patch_ctx pc = { pix, X, H, W, gh, gw, ps, Hd, v->embedder, pos, np, &pfail }; nemo_pool_for(v->pool, npatch, patch_job, &pc); if (pfail) { rc = -1; goto done; } }
     for (int li = 0; li < g->layers && !rc; li++) {
         const vlayer *l = &v->L[li];
         layer_norm(v, X, T, l->n1w, l->n1b, N, Hd, g->eps);

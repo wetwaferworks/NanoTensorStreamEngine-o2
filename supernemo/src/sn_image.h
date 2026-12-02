@@ -18,6 +18,6 @@ void sn_image_plan(int w, int h, int patch, int shuffle, int min_patches, int bu
 float *sn_image_prepare(const unsigned char *rgb, int w, int h, int wp, int hp, int patch, const float mean[3], const float stdv[3]);
 
 /* Antialiased bicubic of one float plane (exposed for tests). */
-void sn_image_resize_plane(const float *src, int sw, int sh, float *dst, int dw, int dh);
+int sn_image_resize_plane(const float *src, int sw, int sh, float *dst, int dw, int dh);  /* 0 ok, -1 on OOM or bad size */
 
 #endif

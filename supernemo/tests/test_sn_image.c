@@ -21,6 +21,11 @@ int main(int argc, char **argv)
     plan(1920, 1080, 13312, 120, 68);   /* 8160 patches fit the budget */
     plan(1920, 1080, 1024, 42, 24);     /* the CPU cap: factor sqrt(1024/8160) */
     plan(100, 70, 13312, 38, 28);       /* 7x5 -> up by sqrt(1024/35)=5.41 -> ceil to 38x28 */
+    { int wp = 99, hp = 99; sn_image_plan(100, 100, 0, 2, 1024, 13312, &wp, &hp);
+      CHECK(wp == 0 && hp == 0, "plan with patch=0 is refused (got %dx%d)", wp, hp);
+      wp = hp = 99; sn_image_plan(100, 100, 16, 0, 1024, 13312, &wp, &hp);
+      CHECK(wp == 0 && hp == 0, "plan with shuffle=0 is refused (got %dx%d)", wp, hp);
+      CHECK(sn_image_resize_plane(NULL, 8, 8, (float[1]){0}, 8, 8) == -1, "resize with a NULL src is refused"); }
     /* constant plane stays constant under antialiased bicubic (weights are normalised), up and down */
     float *src = (float *)malloc(37 * 29 * 4), *dst = (float *)malloc(200 * 150 * 4);
     for (int i = 0; i < 37 * 29; i++) src[i] = 123.5f;

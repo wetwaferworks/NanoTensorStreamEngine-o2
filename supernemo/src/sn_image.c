@@ -33,6 +33,9 @@ static double py_round(double x) { return nearbyint(x); }
 
 void sn_image_plan(int w, int h, int patch, int shuffle, int min_patches, int budget, int *wp, int *hp)
 {
+    if (!wp || !hp) return;
+    if (w < 1 || h < 1 || patch < 1 || shuffle < 1 || budget < 1) { *wp = 0; *hp = 0; return; }
+    if (min_patches < 0) min_patches = 0;
     int ch = (int)py_round((double)h / patch + 0.5), cw = (int)py_round((double)w / patch + 0.5);
     if (ch < 1) ch = 1;
     if (cw < 1) cw = 1;
@@ -86,12 +89,13 @@ static taps_t *make_taps(int in, int out)
     return t;
 }
 
-void sn_image_resize_plane(const float *src, int sw, int sh, float *dst, int dw, int dh)
+int sn_image_resize_plane(const float *src, int sw, int sh, float *dst, int dw, int dh)
 {
-    if (sw == dw && sh == dh) { memcpy(dst, src, (size_t)sw * sh * sizeof(float)); return; }
+    if (!src || !dst || sw < 1 || sh < 1 || dw < 1 || dh < 1) return -1;
+    if (sw == dw && sh == dh) { memcpy(dst, src, (size_t)sw * sh * sizeof(float)); return 0; }
     taps_t *tx = make_taps(sw, dw), *ty = make_taps(sh, dh);
     float *mid = (float *)malloc((size_t)dw * sh * sizeof(float));
-    if (!tx || !ty || !mid) { if (tx) { free(tx[0].w); free(tx); } if (ty) { free(ty[0].w); free(ty); } free(mid); return; }
+    if (!tx || !ty || !mid) { if (tx) { free(tx[0].w); free(tx); } if (ty) { free(ty[0].w); free(ty); } free(mid); return -1; }
     for (int y = 0; y < sh; y++)                         /* horizontal pass first, as torch does */
         for (int x = 0; x < dw; x++) {
             double s = 0; const float *r = src + (size_t)y * sw + tx[x].xmin;
@@ -105,6 +109,7 @@ void sn_image_resize_plane(const float *src, int sw, int sh, float *dst, int dw,
             dst[(size_t)y * dw + x] = (float)s;
         }
     free(tx[0].w); free(tx); free(ty[0].w); free(ty); free(mid);
+    return 0;
 }
 
 float *sn_image_prepare(const unsigned char *rgb, int w, int h, int wp, int hp, int patch, const float mean[3], const float stdv[3])
@@ -116,7 +121,7 @@ float *sn_image_prepare(const unsigned char *rgb, int w, int h, int wp, int hp, 
     for (int c = 0; c < 3; c++) {
         for (size_t i = 0; i < (size_t)w * h; i++) plane[i] = (float)rgb[i * 3 + c];
         float *dst = out + (size_t)c * dw * dh;
-        sn_image_resize_plane(plane, w, h, dst, dw, dh);
+        if (sn_image_resize_plane(plane, w, h, dst, dw, dh) != 0) { free(out); free(plane); return NULL; }
         for (size_t i = 0; i < (size_t)dw * dh; i++) dst[i] = (dst[i] / 255.0f - mean[c]) / stdv[c];
     }
     free(plane);

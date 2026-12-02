@@ -772,7 +772,7 @@ int sn_cuda_xs_pool_get(sn_cuda *c)
 void sn_cuda_xs_pool_put(sn_cuda *c, int b)
 {
     xs_lane *x = c->xs;
-    if (x && b >= 0 && b < x->npool) x->pfree[x->nfree++] = b;
+    if (x && b >= 0 && b < x->npool && x->nfree < x->pcap) x->pfree[x->nfree++] = b;
 }
 
 static unsigned char *xs_pool_at(const xs_lane *x, int b) { return x->pch[b / x->per] + (size_t)(b % x->per) * x->slot_bytes; }
@@ -780,6 +780,7 @@ static unsigned char *xs_pool_at(const xs_lane *x, int b) { return x->pch[b / x-
 void sn_cuda_xs_pool_ptrs(sn_cuda *c, int b, int which, uint8_t **idx, uint16_t **mn, uint16_t **sc, float **book)
 {
     xs_lane *x = c->xs;
+    if (!x || which < 0 || which > 1 || b < 0) { *idx = NULL; *mn = NULL; *sc = NULL; *book = NULL; return; }
     unsigned char *p = xs_pool_at(x, b);
     *idx = (uint8_t *)(p + x->off[which][0]); *mn = (uint16_t *)(p + x->off[which][1]);
     *sc = (uint16_t *)(p + x->off[which][2]); *book = (float *)(p + x->off[which][3]);
@@ -791,8 +792,8 @@ int sn_cuda_xs_upload_pool(sn_cuda *c, int b, int slot, int key)
     CUdeviceptr dst = x->slots + (CUdeviceptr)slot * x->slot_bytes;
     if (c->cuStreamWaitEvent(x->s_copy, x->ev_free[slot], 0) != 0) return -1;
     if (c->cuMemcpyHtoDAsync(dst, xs_pool_at(x, b), x->slot_bytes, x->s_copy) != 0) return -1;
+    x->pdma[b] = 1;   /* the copy is in flight even if an event record fails */
     if (c->cuEventRecord(x->ev_ready[slot], x->s_copy) != 0 || c->cuEventRecord(x->pev[b], x->s_copy) != 0) return -1;
-    x->pdma[b] = 1;
     x->slot_key[slot] = key; x->key_slot[key] = slot;
     x->info.loads++; x->info.bytes_up += x->slot_bytes;
     return 0;
@@ -817,6 +818,7 @@ int sn_cuda_xs_layer_begin(sn_cuda *c, const float *lat, const double *plat, int
 
 static CUdeviceptr xs_part(const xs_lane *x, int slot, int which, int part)
 {
+    if (!x || which < 0 || which > 1 || part < 0 || part > 3) return 0;
     return x->slots + (CUdeviceptr)slot * x->slot_bytes + (CUdeviceptr)x->off[which][part];
 }
 
@@ -839,6 +841,7 @@ int sn_cuda_xs_dtc(sn_cuda *c, int slot, int tok, int orow)
     CUdeviceptr xin = x->dLat + (CUdeviceptr)tok * x->Lt * 4, P = x->dPL + (CUdeviceptr)tok * (x->Lt + 1) * 8;
     CUdeviceptr y = x->dEO + (CUdeviceptr)orow * x->Lt * 4;
     int I = x->I;
+    if ((unsigned)I * 4u > 48u * 1024u) return -1;   /* dynamic shared memory for the relu kernel */
     if (xs_dtc_mat(c, slot, 0, xin, P, x->dU, x->Lt, I) != 0) return -1;
     void *ar[] = { &x->dU, &x->dPmid, &I };
     if (c->cuLaunchKernel(c->f_xrelu, 1, 1, 1, 256, 1, 1, (unsigned)I * 4, x->s_comp, ar, NULL) != 0) return -1;
@@ -868,6 +871,7 @@ int sn_cuda_xs_gemm(sn_cuda *c, int slot, int start, int cnt)
 {
     xs_lane *x = c->xs;
     if (cnt <= 0) return 0;
+    if (start < 0 || (uint64_t)start + (uint64_t)cnt > (uint64_t)x->nmax * (uint64_t)x->K) return -1;
     if (c->cuStreamWaitEvent(x->s_comp, x->ev_ready[slot], 0) != 0) return -1;
     CUdeviceptr none = 0, tok = x->dTok + (CUdeviceptr)start * 4, oi = x->dOidx + (CUdeviceptr)start * 4;
     /* up: expand on the card, G = gathered latents, U = relu2(W G) */
@@ -906,9 +910,10 @@ int sn_cuda_xs_dense_gemm(sn_cuda *c, const sn_pack *p, const sn_tensor *t, cons
     if ((uint64_t)K * (uint64_t)R != t->count) return -1;
     const dres *r = &c->res[ti];
     size_t nx = (size_t)N * K, ny = (size_t)N * R;
+    if (c->cuStreamSynchronize(x->s_comp) != 0) return -1;
     if (nx > x->dX_n) { if (x->dX) c->cuMemFree(x->dX); x->dX = 0; x->dX_n = 0; if (xs_mem(c, &x->dX, nx * 4) != 0) return -1; x->dX_n = nx; }
     if (ny > x->dY_n) { if (x->dY) c->cuMemFree(x->dY); x->dY = 0; x->dY_n = 0; if (xs_mem(c, &x->dY, ny * 4) != 0) return -1; x->dY_n = ny; }
-    if (c->cuStreamSynchronize(x->s_comp) != 0 || c->cuMemcpyHtoD(x->dX, X, nx * 4) != 0) return -1;
+    if (c->cuMemcpyHtoD(x->dX, X, nx * 4) != 0) return -1;
     int slab = (int)(x->dW_n / (size_t)K);
     if (slab < 1) return -1;
     CUdeviceptr none = 0;
