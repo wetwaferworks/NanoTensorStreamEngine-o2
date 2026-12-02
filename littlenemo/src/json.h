@@ -29,6 +29,7 @@ struct nemo_json {
     nemo_json **items;   /* ARR items / OBJ values */
     char **keys;         /* OBJ keys (NULL for ARR) */
     int count;
+    int cap;            /* allocated slots in items/keys */
 };
 
 /* Parse a complete document. Returns NULL on any malformed input. */

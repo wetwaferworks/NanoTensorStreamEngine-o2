@@ -268,7 +268,7 @@ uint64_t nemo_tensor_fnv(const nemo_checkpoint *cp, const nemo_tensor_info *t) {
     FILE *f = fopen(t->shard_path, "rb");
     if (!f) return 0;
     if (fseeko(f, (off_t)t->data_off, SEEK_SET) != 0) { fclose(f); return 0; }
-    uint64_t h = 1469598103934665603ull;
+    uint64_t h = 14695981039346656037ull;
     unsigned char buf[65536];
     uint64_t left = t->count * (uint64_t)t->elem_size;
     while (left) {

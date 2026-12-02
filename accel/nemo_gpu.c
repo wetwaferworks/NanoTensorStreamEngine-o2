@@ -1406,7 +1406,7 @@ int nemo_gpu_open(nemo_gpu **out, const char *ckpt_dir, const char *pack_path,
             for (int i = 0; i < (int)(sizeof sl / sizeof sl[0]); i++) if (!strcmp(nmb, sl[i].n)) si = i;
             if (si < 0) { snprintf(g->err, sizeof g->err, "NEMO_GPU_I8ROWS: unknown slice %s", nmb); goto ferr; }
             int lo = sl[si].lo, n8 = sl[si].hi - sl[si].lo, nlay = 0;
-            uint64_t hsh = 1469598103934665603ull, bytes = 0;
+            uint64_t hsh = 14695981039346656037ull, bytes = 0;
             int8_t *qb = (int8_t *)malloc((size_t)n8 * H);
             float *sc = (float *)malloc(sizeof(float) * (size_t)n8);
             uint16_t *wb = (uint16_t *)malloc((size_t)n8 * H * 2);

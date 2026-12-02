@@ -39,9 +39,9 @@ float *nemo_load_f32(const nemo_checkpoint *cp, const nemo_tensor_info *t);
 /* FNV-1a 64 over the tensor's raw bytes in the file (fingerprinting). */
 uint64_t nemo_tensor_fnv(const nemo_checkpoint *cp, const nemo_tensor_info *t);
 
-#endif
-
 /* Fetch a tensor's raw bf16 words (malloc'd; caller frees). Refuses
  * non-bf16 tensors. This is the runner's weight path: weights stay bf16
  * in memory and widen inside the kernels, never a full fp32 copy. */
 uint16_t *nemo_load_bf16(const nemo_checkpoint *cp, const nemo_tensor_info *t);
+
+#endif

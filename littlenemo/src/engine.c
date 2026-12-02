@@ -57,10 +57,11 @@ static long eng_getline(char **lineptr, size_t *n, FILE *stream) {
     int c;
     while ((c = fgetc(stream)) != EOF) {
         if (len + 2 > *n) {
-            *n *= 2;
-            char *nb = (char *)realloc(*lineptr, *n);
+            size_t n2 = *n * 2;
+            char *nb = (char *)realloc(*lineptr, n2);
             if (!nb) return -1;
             *lineptr = nb;
+            *n = n2;
         }
         (*lineptr)[len++] = (char)c;
         if (c == '\n') break;

@@ -68,8 +68,8 @@ static HS_THREAD_FN(worker_main, arg) {
         void *ctx = p->ctx;
         int n = p->n_items, lanes = p->lanes;
         if (lane < lanes) {
-            int b = (int)((long)lane * n / lanes);
-            int e = (int)((long)(lane + 1) * n / lanes);
+            int b = (int)((int64_t)lane * n / lanes);
+            int e = (int)((int64_t)(lane + 1) * n / lanes);
             if (e > b) fn(ctx, b, e);
         }
         /* Every worker counts in, with or without rows this phase,
@@ -203,7 +203,7 @@ void nemo_pool_for(nemo_pool *p, int n_items, nemo_pool_fn fn, void *ctx) {
     p->lanes = lanes;
     HS_ST(&p->lanes_done, 0u);
     hs_door_bump(&p->gen);              /* "it is time" */
-    int e = (int)((long)n_items / lanes);
+    int e = (int)((int64_t)n_items / lanes);
     if (e > 0) fn(ctx, 0, e);
     HS_ADD(&p->lanes_done, 1u);         /* lane 0 counts in */
     hs_wait_count(&p->lanes_done, (uint32_t)p->nthreads);  /* the join */

@@ -31,7 +31,7 @@ void nemo_rmsnorm_gated(const float *x, const float *z, const float *w,
     /* Defensive floor: a non-positive group size would hang this loop
      * forever. Callers validate divisibility (nemo_mamba_decode does);
      * this guard keeps the primitive itself un-hangable. */
-    if (group_size <= 0 || n <= 0) return;
+    if (group_size <= 0 || n <= 0 || n % group_size != 0) return;
     for (int base = 0; base < n; base += group_size) {
         double ss = 0.0;
         for (int i = 0; i < group_size; i++) {

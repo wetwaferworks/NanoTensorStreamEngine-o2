@@ -318,7 +318,8 @@ int nemo_model_init_ex(nemo_model *m, const nemo_checkpoint *cp,
     if (nemo_pool_init(&m->pool, nthreads) != 0) return -1;
     m->nthreads = nemo_pool_threads(&m->pool);
     m->cp = cp;
-    m->layer_limit = layer_limit > 0 ? layer_limit : NEMO_LAYERS;
+    if (layer_limit <= 0 || layer_limit > NEMO_LAYERS) layer_limit = NEMO_LAYERS;
+    m->layer_limit = layer_limit;
     m->max_pos = max_pos;
     m->x = (float *)malloc(NEMO_HIDDEN * sizeof(float));
     m->h = (float *)malloc(NEMO_HIDDEN * sizeof(float));

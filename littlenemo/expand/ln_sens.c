@@ -384,7 +384,7 @@ static void mamba_items(void *ctx, int begin, int end) {
             for (int t = 0; t < it->n; t++) {
                 size_t g = (size_t)(it->t0 + t);
                 if (nemo_mamba_decode(st, w->P + g * PROJ, 0, w->conv_w, w->conv_b, w->a_log, w->d,
-                                      w->dt_bias, w->gnorm_w, 8, EPS, w->Inner + g * INNER) != 0) w->fail = 1;
+                                      w->dt_bias, w->gnorm_w, 8, EPS, w->Inner + g * INNER) != 0) __atomic_store_n(&w->fail, 1, __ATOMIC_RELAXED);
             }
         }
     }
@@ -399,7 +399,7 @@ static void attn_items(void *ctx, int begin, int end) {
             for (int t = 0; t < it->n; t++) {
                 size_t g = (size_t)(it->t0 + t);
                 if (nemo_attn_push(c, w->K + g * NKV * AD, w->V + g * NKV * AD) != 0
-                    || nemo_attn_decode(c, w->Q + g * NQ * AD, w->Inner + g * NQ * AD) != 0) w->fail = 1;
+                    || nemo_attn_decode(c, w->Q + g * NQ * AD, w->Inner + g * NQ * AD) != 0) __atomic_store_n(&w->fail, 1, __ATOMIC_RELAXED);
             }
         }
     }

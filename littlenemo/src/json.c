@@ -175,17 +175,25 @@ static char *parse_string_raw(parser *ps) {
 static nemo_json *parse_value(parser *ps);
 
 static int push_item(nemo_json *parent, char *key, nemo_json *child) {
-    nemo_json **ni = (nemo_json **)realloc(
-        parent->items, (size_t)(parent->count + 1) * sizeof(nemo_json *));
-    if (!ni) return -1;
-    parent->items = ni;
-    if (parent->type == NEMO_JSON_OBJ) {
-        char **nk = (char **)realloc(
-            parent->keys, (size_t)(parent->count + 1) * sizeof(char *));
-        if (!nk) return -1;
-        parent->keys = nk;
-        parent->keys[parent->count] = key;
+    int cap = parent->cap;
+    int need = parent->count + 1;
+    if (need > cap) {
+        int ncap = cap < 8 ? 8 : cap;
+        while (ncap < need) {
+            if (ncap > 100000000) return -1;
+            ncap *= 2;
+        }
+        nemo_json **ni = (nemo_json **)realloc(parent->items, (size_t)ncap * sizeof(nemo_json *));
+        if (!ni) return -1;
+        parent->items = ni;
+        if (parent->type == NEMO_JSON_OBJ) {
+            char **nk = (char **)realloc(parent->keys, (size_t)ncap * sizeof(char *));
+            if (!nk) return -1;
+            parent->keys = nk;
+        }
+        parent->cap = ncap;
     }
+    if (parent->type == NEMO_JSON_OBJ) parent->keys[parent->count] = key;
     parent->items[parent->count] = child;
     parent->count++;
     return 0;

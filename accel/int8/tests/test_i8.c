@@ -187,13 +187,18 @@ int main(int argc, char **argv)
     }
     /* off switch */
     {
-        const char *old = getenv("NTSE_I8_GPU");
+        char oldbuf[256];
+        const char *oldenv = getenv("NTSE_I8_GPU");
+        int had = oldenv != NULL;
+        if (had) {
+            size_t n = 0; while (oldenv[n] && n + 1 < sizeof oldbuf) { oldbuf[n] = oldenv[n]; n++; } oldbuf[n] = 0;
+        }
         setenv("NTSE_I8_GPU", "0", 1);
         ntse_i8_ctx *c = ntse_i8_open(NTSE_I8_LANE_AUTO, 0, threads, why, sizeof why);
         CHECK(c && ntse_i8_lane(c) == NTSE_I8_LANE_CPU, "NTSE_I8_GPU=0 must force the CPU lane");
         printf("off switch: NTSE_I8_GPU=0 -> %s (%s)\n", c ? ntse_i8_device(c) : "?", why);
         ntse_i8_close(c);
-        if (old) setenv("NTSE_I8_GPU", old, 1); else unsetenv("NTSE_I8_GPU");
+        if (had) setenv("NTSE_I8_GPU", oldbuf, 1); else unsetenv("NTSE_I8_GPU");
         c = ntse_i8_open(NTSE_I8_LANE_AUTO, 0, threads, why, sizeof why);
         printf("default AUTO lane: %s%s%s\n", c ? ntse_i8_device(c) : "?", why[0] ? " / " : "", why);
         ntse_i8_close(c);

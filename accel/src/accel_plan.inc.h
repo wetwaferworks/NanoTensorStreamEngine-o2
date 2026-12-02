@@ -300,7 +300,7 @@ int ntse_accel_plan_create(ntse_accel *a, const ntse_dtc_tensor *const *ts,
         }
         p->nbooks = 0; p->book_bytes = 0; p->pinned_total = 0;
         free(p->img); p->img = NULL;   /* the CPU path reads the caller's arrays */
-        if (rc == NTSE_E_DEVICE && !a->cfg.allow_fallback) {
+        if (!a->cfg.allow_fallback) {
             free(p->pt); free(p);
             return rc;
         }

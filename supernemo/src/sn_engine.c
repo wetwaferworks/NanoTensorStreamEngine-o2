@@ -50,7 +50,7 @@ static long eng_getline(char **lineptr, size_t *n, FILE *stream) {
     if (!*lineptr || *n == 0) { *n = 128; *lineptr = (char *)realloc(*lineptr, *n); if (!*lineptr) return -1; }
     size_t len = 0; int c;
     while ((c = fgetc(stream)) != EOF) {
-        if (len + 2 > *n) { *n *= 2; char *nb = (char *)realloc(*lineptr, *n); if (!nb) return -1; *lineptr = nb; }
+        if (len + 2 > *n) { size_t n2 = *n * 2; char *nb = (char *)realloc(*lineptr, n2); if (!nb) return -1; *lineptr = nb; *n = n2; }
         (*lineptr)[len++] = (char)c;
         if (c == '\n') break;
     }
