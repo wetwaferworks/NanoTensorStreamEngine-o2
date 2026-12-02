@@ -16,6 +16,12 @@
 
 typedef struct sn_cuda sn_cuda;
 
+/* True when staging index j is in [0, nstage) and VRAM slot is in [0, nslots). */
+static int sn_cuda_xs_index_ok(int j, int nstage, int slot, int nslots)
+{
+    return j >= 0 && nstage > 0 && j < nstage && slot >= 0 && nslots > 0 && slot < nslots;
+}
+
 /* budget_bytes: VRAM the lane may fill (it also stops if the device reports less free). */
 sn_cuda *sn_cuda_open(long long budget_bytes, int pack_tensors, char *why, int whylen);
 void sn_cuda_close(sn_cuda *c);

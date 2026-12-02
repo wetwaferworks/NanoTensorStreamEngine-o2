@@ -12,10 +12,14 @@
  *   test_sn_pack_manifest [TINY_PREFIX]
  * Default prefix: testdata/tiny/tiny (run from the tree root) or
  * ../testdata/tiny/tiny (run from supernemo/), both relative to the repository.
- * With no tiny pack present the test prints SKIP and exits 0.
+ * If no tiny pack is present, the test writes a generated one (header plus
+ * a small synthetic body, not committed weights) into the temp folder and
+ * runs against that.
  */
 #include "../src/sn_pack.h"
+#include "../src/sn_cuda.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,6 +144,85 @@ static size_t raw_index_off(const unsigned char *b, size_t n, uint32_t *nseg_out
     return off;
 }
 
+
+static void wr32(FILE *f, uint32_t v) { fwrite(&v, 4, 1, f); }
+static void wr64(FILE *f, uint64_t v) { fwrite(&v, 8, 1, f); }
+
+/* Write a two-tensor NQ2 v3 pack (one packed, one raw) under prefix.
+ * flags, bver, tot_blocks and short_files control hostile variants. 0 on success. */
+static int write_tiny_pack(const char *prefix, uint32_t flags, uint32_t bver,
+                           uint64_t tot_blocks, int short_files)
+{
+    char path[1100];
+    const uint32_t block = 256, entries = 256, nseg = 2, pq_d = 4, n_raw = 1;
+    const uint64_t gen = 0xabcdef0123456789ull;
+    const uint64_t raw_count = 16;
+    uint32_t nsub = pq_d ? block / pq_d : 1;
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s.nq2", prefix);
+    f = fopen(path, "wb"); if (!f) return -1;
+    { char mg[4] = {'N','Q','2',0}; fwrite(mg, 1, 4, f); }
+    wr32(f, 3); wr32(f, block); wr32(f, entries);
+    wr64(f, 1024); wr64(f, tot_blocks); wr32(f, nseg);
+    wr64(f, tot_blocks); wr64(f, 0);  /* packed block count matches the header */
+    wr64(f, gen); wr32(f, flags);
+    if (flags & 1u) wr32(f, pq_d);
+    if (flags & 4u) { wr32(f, n_raw); wr32(f, 1); }
+    if (!short_files) {
+        uint64_t packed_bytes = tot_blocks * ((uint64_t)nsub + 4);
+        if (tot_blocks > 16) packed_bytes = 2 * ((uint64_t)nsub + 4);
+        {
+            uint8_t *z = (uint8_t *)calloc((size_t)packed_bytes + (size_t)raw_count * 2 + 1, 1);
+            if (!z) { fclose(f); return -1; }
+            fwrite(z, 1, (size_t)packed_bytes + (size_t)raw_count * 2, f);
+            free(z);
+        }
+    }
+    if (fclose(f)) return -1;
+
+    snprintf(path, sizeof path, "%s.nq2book", prefix);
+    f = fopen(path, "wb"); if (!f) return -1;
+    fwrite("NQ2B", 1, 4, f);
+    wr32(f, bver); wr32(f, block); wr32(f, entries); wr32(f, 1); wr64(f, gen);
+    if (flags & 1u) wr32(f, pq_d);
+    if (!short_files) {
+        size_t n = (size_t)entries * (size_t)block;
+        float *b = (float *)calloc(n, 4);
+        if (!b) { fclose(f); return -1; }
+        for (size_t i = 0; i < n; i++) b[i] = (float)i * 0.001f;
+        fwrite(b, 4, n, f);
+        free(b);
+    }
+    if (fclose(f)) return -1;
+
+    snprintf(path, sizeof path, "%s.nq2manifest", prefix);
+    f = fopen(path, "wb"); if (!f) return -1;
+    fprintf(f, "NQ2MANIFEST\ngeneration %llx\ntensors 2\n", (unsigned long long)gen);
+    fprintf(f, "tensor w.packed 0 %llu 256 0 0 packed\n", (unsigned long long)tot_blocks);
+    fprintf(f, "tensor w.raw %llu 0 256 0 0 raw\n", (unsigned long long)tot_blocks);
+    fprintf(f, "end\n");
+    if (fclose(f)) return -1;
+
+    {
+        char dir[1100];
+        const char *slash, *bslash, *cut;
+        snprintf(dir, sizeof dir, "%s", prefix);
+        slash = strrchr(dir, '/'); bslash = strrchr(dir, '\\');
+        cut = (bslash && (!slash || bslash > slash)) ? bslash : slash;
+        if (cut) {
+            size_t keep = (size_t)(cut - dir + 1);
+            snprintf(path, sizeof path, "%.*sshapes.tsv", (int)keep, dir);
+        } else snprintf(path, sizeof path, "shapes.tsv");
+        f = fopen(path, "wb"); if (!f) return -1;
+        fprintf(f, "name\tdtype\tshape\tcount\n");
+        fprintf(f, "w.packed\tf16\t2x256\t512\n");
+        fprintf(f, "w.raw\tf16\t4x4\t16\n");
+        if (fclose(f)) return -1;
+    }
+    return 0;
+}
+
 static int write_bytes(const char *path, const unsigned char *b, size_t n)
 {
     FILE *f = fopen(path, "wb");
@@ -198,10 +281,26 @@ int main(int argc, char **argv)
         if (try_src(cands[i], src_shapes) == 0) { src_prefix = cands[i]; found = 1; break; }
     }
     if (!found) {
-        /* testdata/ is not part of the repository: build the tiny pack with sn_mktiny and nq2-quantize
-           (see supernemo/README.md), or pass its prefix. Without it there is nothing to mutate. */
-        printf("SKIP no tiny pack found (build one, or pass its prefix as the first argument)\n");
-        return 0;
+        char gdir[512], gpre[600];
+#if defined(_WIN32)
+        snprintf(gdir, sizeof gdir, "%s\\ntse-pack-manifest-gen", getenv("TEMP") ? getenv("TEMP") : ".");
+#else
+        snprintf(gdir, sizeof gdir, "/tmp/ntse-pack-manifest-gen");
+#endif
+        MKDIR(gdir);
+        snprintf(gpre, sizeof gpre, "%s/tiny", gdir);
+        if (write_tiny_pack(gpre, 1u | 4u, 3, 2, 0) != 0) {
+            CHECK(0, "write generated tiny pack");
+            printf("%d PASS / %d FAIL\n", passes, fails);
+            return 1;
+        }
+        src_prefix = gpre;
+        snprintf(src_nq2, sizeof src_nq2, "%s.nq2", src_prefix);
+        snprintf(src_book, sizeof src_book, "%s.nq2book", src_prefix);
+        snprintf(src_man, sizeof src_man, "%s.nq2manifest", src_prefix);
+        snprintf(src_shapes, sizeof src_shapes, "%s/shapes.tsv", gdir);
+        found = 1;
+        printf("generated tiny pack at %s\n", src_prefix);
     }
 
     char dir[512], dst_prefix[600], dst_man[650], dst_nq2[650], dst_book[650];
@@ -285,6 +384,71 @@ int main(int argc, char **argv)
         free(mb);
     }
     free(sb);
+
+    /* Fresh generated packs for the remaining guards (independent of testdata). */
+    {
+        char gdir[512], gpre[600], gshapes[650];
+#if defined(_WIN32)
+        snprintf(gdir, sizeof gdir, "%s\\ntse-pack-guards", getenv("TEMP") ? getenv("TEMP") : ".");
+#else
+        snprintf(gdir, sizeof gdir, "/tmp/ntse-pack-guards");
+#endif
+        MKDIR(gdir);
+        snprintf(gpre, sizeof gpre, "%s/g", gdir);
+        snprintf(gshapes, sizeof gshapes, "%s/shapes.tsv", gdir);
+
+        CHECK(write_tiny_pack(gpre, 1u | 4u, 3, 2, 0) == 0, "write valid generated pack");
+        try_open(gpre, gshapes, 1, "generated pack opens");
+        {
+            sn_pack p;
+            CHECK(sn_pack_open(&p, gpre, gshapes) == 0, "reopen generated pack for expand");
+            CHECK(sn_pack_lane_ok(&p), "256x256 pack is a valid SuperNemo lane book");
+            {
+                sn_rd r;
+                float out[512];
+                const sn_tensor *tp, *tr;
+                memset(out, 0, sizeof out);
+                CHECK(sn_rd_open(&p, &r) == 0, "reader opens generated pack");
+                tp = sn_pack_find(&p, "w.packed");
+                tr = sn_pack_find(&p, "w.raw");
+                CHECK(tp && !tp->raw && tr && tr->raw, "generated pack has packed and raw tensors");
+                CHECK(sn_expand_book(&p, &r, tp, NULL, 0, 512, out) != 0,
+                      "NULL book on a packed tensor is refused");
+                CHECK(sn_expand_mem(&p, tp, NULL, 0, 2, (const uint8_t *)out,
+                                    (const uint16_t *)out, (const uint16_t *)out, 0, 512, out) != 0,
+                      "NULL book in sn_expand_mem is refused");
+                CHECK(sn_expand_book(&p, &r, tr, NULL, 0, 16, out) == 0,
+                      "NULL book on a raw tensor is allowed");
+                sn_rd_close(&r);
+            }
+            sn_pack_close(&p);
+        }
+
+        CHECK(write_tiny_pack(gpre, 1u | 4u, 3, 2, 1) == 0, "write short-files pack");
+        try_open(gpre, gshapes, 0, "stream or book shorter than the header is refused");
+
+        CHECK(write_tiny_pack(gpre, 1u | 4u, 3, (1ull << 50), 0) == 0, "write 2^50-block header pack");
+        try_open(gpre, gshapes, 0, "header block count past the file size is refused");
+
+        CHECK(write_tiny_pack(gpre, 1u | 4u, 3, (UINT64_MAX / 68ull) + 1ull, 0) == 0,
+              "write wrapping tot_blocks pack");
+        try_open(gpre, gshapes, 0, "wrapping packed-stream offset is refused");
+
+        CHECK(write_tiny_pack(gpre, 1u | 4u | 8u, 3, 2, 0) == 0, "write unknown-flag pack");
+        try_open(gpre, gshapes, 0, "unknown stream flag bits are refused");
+
+        CHECK(write_tiny_pack(gpre, 1u | 4u, 99, 2, 0) == 0, "write unknown book version pack");
+        try_open(gpre, gshapes, 0, "unknown book version is refused");
+
+        CHECK(!sn_cuda_xs_index_ok(-1, 4, 0, 8)
+              && !sn_cuda_xs_index_ok(4, 4, 0, 8)
+              && !sn_cuda_xs_index_ok(0, 4, -1, 8)
+              && !sn_cuda_xs_index_ok(0, 4, 8, 8)
+              && !sn_cuda_xs_index_ok(0, 0, 0, 8)
+              && sn_cuda_xs_index_ok(0, 4, 0, 8)
+              && sn_cuda_xs_index_ok(3, 4, 7, 8),
+              "staging index bounds: negative, past-end, and in-range");
+    }
 
     printf("%d PASS / %d FAIL\n", passes, fails);
     return fails ? 1 : 0;

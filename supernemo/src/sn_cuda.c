@@ -659,7 +659,15 @@ void sn_cuda_xs_info(const sn_cuda *c, sn_xs_info *out)
 
 void sn_cuda_xs_stage_ptrs(sn_cuda *c, int j, int which, uint8_t **idx, uint16_t **mn, uint16_t **sc, float **book)
 {
-    xs_lane *x = c->xs;
+    xs_lane *x = c ? c->xs : NULL;
+    if (!x || !idx || !mn || !sc || !book || which < 0 || which > 1
+        || j < 0 || j >= x->nstage || !x->stage) {
+        if (idx) *idx = NULL;
+        if (mn) *mn = NULL;
+        if (sc) *sc = NULL;
+        if (book) *book = NULL;
+        return;
+    }
     unsigned char *b = x->stage + (size_t)j * x->slot_bytes;
     *idx = (uint8_t *)(b + x->off[which][0]); *mn = (uint16_t *)(b + x->off[which][1]);
     *sc = (uint16_t *)(b + x->off[which][2]); *book = (float *)(b + x->off[which][3]);
@@ -723,7 +731,9 @@ int sn_cuda_xs_claim(sn_cuda *c, int key)
 
 int sn_cuda_xs_upload(sn_cuda *c, int j, int slot, int key)
 {
-    xs_lane *x = c->xs;
+    xs_lane *x = c ? c->xs : NULL;
+    if (!x || !sn_cuda_xs_index_ok(j, x->nstage, slot, x->nslots)
+        || key < 0 || key >= x->nkeys) return -1;
     CUdeviceptr dst = x->slots + (CUdeviceptr)slot * x->slot_bytes;
     if (c->cuStreamWaitEvent(x->s_copy, x->ev_free[slot], 0) != 0) return -1;
     if (c->cuMemcpyHtoDAsync(dst, x->stage + (size_t)j * x->slot_bytes, x->slot_bytes, x->s_copy) != 0) return -1;

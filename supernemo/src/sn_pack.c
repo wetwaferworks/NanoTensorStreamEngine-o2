@@ -129,6 +129,42 @@ static int load_shapes(const char *path, shape_ent **out, int *nout)
     return 0;
 }
 
+static int file_size64(const char *path, uint64_t *out)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+#ifdef _WIN32
+    if (_fseeki64(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    long long sz = _ftelli64(f);
+#else
+    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    off_t sz = ftello(f);
+#endif
+    fclose(f);
+    if (sz < 0) return -1;
+    *out = (uint64_t)sz;
+    return 0;
+}
+
+static int u64_mul(uint64_t a, uint64_t b, uint64_t *out)
+{
+    if (b && a > UINT64_MAX / b) return -1;
+    *out = a * b;
+    return 0;
+}
+
+static int u64_add(uint64_t a, uint64_t b, uint64_t *out)
+{
+    if (a > UINT64_MAX - b) return -1;
+    *out = a + b;
+    return 0;
+}
+
+int sn_pack_lane_ok(const sn_pack *p)
+{
+    return p && p->block == 256 && p->entries == 256;
+}
+
 int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
 {
     memset(p, 0, sizeof(*p));
@@ -169,6 +205,10 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     }
     p->gen = gen;
     p->pq_d = 0;
+    if (flags & ~7u) {
+        fprintf(stderr, "sn_pack: unknown stream flag bits 0x%x\n", flags);
+        free(nb); fclose(fs); sn_pack_close(p); return -1;
+    }
     if (flags & 1u) { if (rd32(fs, &p->pq_d)) { free(nb); fclose(fs); sn_pack_close(p); return -1; } }
     if (flags & 2u) { fprintf(stderr, "sn_pack: per-tensor block sizes (--budgets) are not supported by SuperNemo\n"); free(nb); fclose(fs); sn_pack_close(p); return -1; }
     uint32_t n_raw = 0;
@@ -222,6 +262,10 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
         fclose(fb); free(nb); free(raw_ix); sn_pack_close(p); return -1;
     }
     fclose(fb);
+    if (bver != 3) {
+        fprintf(stderr, "sn_pack: book version %u is not supported (want 3)\n", bver);
+        free(nb); free(raw_ix); sn_pack_close(p); return -1;
+    }
     if (bgen != gen || bblk != p->block || bent != p->entries || bd != p->pq_d) {
         fprintf(stderr, "sn_pack: stream (generation %016llx) and book (%016llx) do not belong together\n",
                 (unsigned long long)gen, (unsigned long long)bgen);
@@ -334,12 +378,43 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
             free(nb); free(raw_ix); sn_pack_close(p); return -1;
         }
     }
-    /* raw offsets follow the raw index list order */
-    uint64_t raw_base = p->body_off + p->tot_blocks * ((uint64_t)p->nsub + 4);
+    /* raw offsets follow the raw index list order; every product and
+       sum is checked so a hostile tot_blocks cannot wrap the offset. */
+    uint64_t packed_bytes = 0, raw_base = 0, stream_need = 0, book_need = 0, have_st = 0, have_bk = 0;
+    if (u64_mul(p->tot_blocks, (uint64_t)p->nsub + 4, &packed_bytes)
+        || u64_add(p->body_off, packed_bytes, &raw_base)) {
+        fprintf(stderr, "sn_pack: packed stream layout overflows a 64-bit offset\n");
+        free(nb); free(raw_ix); sn_pack_close(p); return -1;
+    }
     for (uint32_t k = 0; k < n_raw; k++) {
         sn_tensor *t = &p->t[raw_ix[k]];
-        t->raw_off = raw_base + raw_acc * 2;
-        raw_acc += t->count;
+        uint64_t raw_bytes = 0, off = 0;
+        if (u64_mul(raw_acc, 2, &raw_bytes) || u64_add(raw_base, raw_bytes, &off)
+            || u64_add(raw_acc, t->count, &raw_acc)) {
+            fprintf(stderr, "sn_pack: raw offset of %s overflows a 64-bit offset\n", t->name);
+            free(nb); free(raw_ix); sn_pack_close(p); return -1;
+        }
+        t->raw_off = off;
+    }
+    {
+        uint64_t raw_bytes = 0, book_body = 0;
+        char spath[1100], bpath[1100];
+        if (u64_mul(raw_acc, 2, &raw_bytes) || u64_add(raw_base, raw_bytes, &stream_need)
+            || u64_mul(p->book_floats, 4, &book_body)
+            || u64_mul((uint64_t)nbooks, book_body, &book_need)
+            || u64_add(book_hdr, book_need, &book_need)) {
+            fprintf(stderr, "sn_pack: stream or book size overflows a 64-bit offset\n");
+            free(nb); free(raw_ix); sn_pack_close(p); return -1;
+        }
+        snprintf(spath, sizeof spath, "%s.nq2", p->prefix);
+        snprintf(bpath, sizeof bpath, "%s.nq2book", p->prefix);
+        if (file_size64(spath, &have_st) || file_size64(bpath, &have_bk)
+            || have_st < stream_need || have_bk < book_need) {
+            fprintf(stderr, "sn_pack: stream or book is shorter than the header claims (stream %llu need %llu, book %llu need %llu)\n",
+                    (unsigned long long)have_st, (unsigned long long)stream_need,
+                    (unsigned long long)have_bk, (unsigned long long)book_need);
+            free(nb); free(raw_ix); sn_pack_close(p); return -1;
+        }
     }
     free(nb); free(raw_ix);
 
@@ -726,7 +801,8 @@ static void expand_blocks(const sn_pack *p, const float *book, uint64_t b_lo, ui
 int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *book,
                    uint64_t first, uint64_t n, float *out)
 {
-    if (!span_ok(first, n, t->count)) return -1;
+    if (!p || !t || !out || !span_ok(first, n, t->count)) return -1;
+    if (!t->raw && !book) return -1;
     if (n == 0) return 0;
     if (t->raw) {
         enum { CH = 8192 };
@@ -756,7 +832,7 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
 int sn_expand_mem(const sn_pack *p, const sn_tensor *t, const float *book, uint64_t blk0, uint64_t nbk,
                   const uint8_t *idx, const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out)
 {
-    if (t->raw || !span_ok(first, n, t->count)) return -1;
+    if (!p || !t || !out || t->raw || !book || !span_ok(first, n, t->count)) return -1;
     if (n == 0) return 0;
     uint32_t B = p->block;
     uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B;

@@ -562,6 +562,11 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
     g_pin_used = g_pin_reserve;
     const sn_geom *g = &m->g;
     if (sn_pack_open(&m->pack, prefix, shapes) != 0) { free(m); return NULL; }
+    if (!sn_pack_lane_ok(&m->pack)) {
+        fprintf(stderr, "sn_model: pack block size %u, %u-entry book; SuperNemo needs 256 and 256\n",
+                m->pack.block, m->pack.entries);
+        sn_pack_close(&m->pack); free(m); return NULL;
+    }
     if (sn_rd_open(&m->pack, &m->main_rd) != 0) { fprintf(stderr, "sn_model: cannot open pack files\n"); sn_pack_close(&m->pack); free(m); return NULL; }
     if (nthreads <= 0) nthreads = nemo_cores();
     if (nemo_pool_init(&m->pool, nthreads) != 0) { sn_model_close(m); return NULL; }

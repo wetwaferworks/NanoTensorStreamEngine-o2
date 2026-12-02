@@ -56,6 +56,8 @@ typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; uint64_t n_dis
 
 /* Returns 0 on success; on failure prints a plain reason to stderr. */
 int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv);
+/* SuperNemo lane books are 256 entries by 256-wide blocks. */
+int sn_pack_lane_ok(const sn_pack *p);
 void sn_pack_close(sn_pack *p);
 const sn_tensor *sn_pack_find(const sn_pack *p, const char *name);
 
