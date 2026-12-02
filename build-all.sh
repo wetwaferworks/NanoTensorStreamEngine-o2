@@ -14,6 +14,7 @@
 # Everything is C99 with no dependencies beyond the standard
 # library, libm, and pthreads.
 set -e
+cd "$(dirname "$0")"
 # Child scripts are invoked through sh, never executed
 # directly (ChatGPT Sol review H7, 2026-11-25): a tree that
 # passed through a channel which does not preserve file

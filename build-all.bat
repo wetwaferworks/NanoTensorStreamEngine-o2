@@ -15,6 +15,7 @@ rem
 rem Everything is statically linked, so no MinGW runtime DLLs
 rem are needed. The inference engines need a POSIX-thread MinGW
 rem (winpthreads) for their thread pools.
+cd /d "%~dp0"
 call build.bat
 if %errorlevel% neq 0 exit /b %errorlevel%
 echo build-all: done (24 tools + Little Nemo + plus-one tools)

@@ -129,10 +129,11 @@ static void copy_rows(const uint8_t *src, int src_stride,
                       int row_bytes, int rows)
 {
     int y;
+    if (src == dst && src_stride == dst_stride) return;
     for (y = 0; y < rows; y++)
-        memcpy(dst + (size_t)y * (size_t)dst_stride,
-               src + (size_t)y * (size_t)src_stride,
-               (size_t)row_bytes);
+        memmove(dst + (size_t)y * (size_t)dst_stride,
+                src + (size_t)y * (size_t)src_stride,
+                (size_t)row_bytes);
 }
 
 static void store_premul(uint8_t *p, double r, double g, double b, double a)

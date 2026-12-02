@@ -67,6 +67,7 @@ int main(int argc, char **argv)
         const char *name = small ? sm[s].n : big[s].n;
         int8_t *A = malloc((size_t)M * K), *B = malloc((size_t)N * K);
         int64_t *Y0 = malloc((size_t)M * N * 8), *Y = malloc((size_t)M * N * 8);
+        if (!A || !B || !Y0 || !Y) { fprintf(stderr, "out of memory\n"); return 1; }
         for (size_t i = 0; i < (size_t)M * K; i++) A[i] = r8();
         for (size_t i = 0; i < (size_t)N * K; i++) B[i] = r8();
         ntse_i8_gemm_ref(A, B, Y0, M, N, K, threads, 0, NULL);
@@ -88,7 +89,7 @@ int main(int argc, char **argv)
                 char h[65];
                 ntse_i8_sha256_hex(Y, (size_t)M * N * 8, h);
                 printf("R\t%s\t%d\t%d\t%d\tcpu-t%d\t%s\t%.3f\t%.3f\t%.2f\t%.2f\t%s\n", name, M, N, K, threads,
-                       ntse_i8_cpu_kernel(), ks * 1e3, ts * 1e3, ops / ks * 1e-9, ops / ts * 1e-9, strcmp(h, h0) ? "DIFFERS" : "yes");
+                       ntse_i8_cpu_kernel(), ks * 1e3, ts * 1e3, ks > 0 ? ops / ks * 1e-9 : 0, ts > 0 ? ops / ts * 1e-9 : 0, strcmp(h, h0) ? "DIFFERS" : "yes");
             }
             ntse_i8_set_fast(-1);
             ntse_i8_close(cc);
@@ -101,7 +102,7 @@ int main(int argc, char **argv)
             char h[65];
             ntse_i8_sha256_hex(Y, (size_t)M * N * 8, h);
             printf("R\t%s\t%d\t%d\t%d\t%s\t%s\t%.3f\t%.3f\t%.2f\t%.2f\t%s\n", name, M, N, K, ln[l],
-                   ntse_i8_path(ctx[l]), ks * 1e3, ts * 1e3, ops / ks * 1e-9, ops / ts * 1e-9,
+                   ntse_i8_path(ctx[l]), ks * 1e3, ts * 1e3, ks > 0 ? ops / ks * 1e-9 : 0, ts > 0 ? ops / ts * 1e-9 : 0,
                    strcmp(h, h0) ? "DIFFERS" : "yes");
             fflush(stdout);
         }

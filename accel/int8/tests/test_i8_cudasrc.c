@@ -15,8 +15,8 @@ int main(void)
     void *lib = p && *p ? i8_dl_open(p) : NULL;
 #ifdef _WIN32
     if (!lib && getenv("CUDA_PATH")) {
-        static const char *nm[] = { "nvrtc64_130_0.dll", "nvrtc64_120_0.dll" };
-        for (int i = 0; i < 2 && !lib; i++) {
+        static const char *nm[] = { "nvrtc64_130_0.dll", "nvrtc64_120_0.dll", "nvrtc64_112_0.dll", "nvrtc64_111_0.dll" };
+        for (int i = 0; i < 4 && !lib; i++) {
             char path[1024];
             snprintf(path, sizeof path, "%s\\bin\\x64\\%s", getenv("CUDA_PATH"), nm[i]);
             lib = i8_dl_open(path);
@@ -47,5 +47,6 @@ int main(void)
         free(img);
     }
     printf("%s\n", fails ? "FAILED" : "all NVRTC builds PASS");
+    i8_dl_close(lib);
     return fails != 0;
 }

@@ -31,9 +31,17 @@ static int *g_types; /* parallel to pieces, owned by first load (single model) *
 
 int pk_spm_load(const char *path, char ***pieces, int *n) {
     FILE *f = fopen(path, "rb"); if (!f) return -1;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > (64L << 20)) { fclose(f); return -1; }   /* real models are well under 1 MB */
-    uint8_t *b = malloc(sz); if (!b || fread(b, 1, sz, f) != (size_t)sz) { fclose(f); free(b); return -1; } fclose(f);
+#ifdef _WIN32
+    if (_fseeki64(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    int64_t sz = _ftelli64(f);
+    if (_fseeki64(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+#else
+    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    int64_t sz = ftello(f);
+    if (fseeko(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+#endif
+    if (sz <= 0 || sz > (64LL << 20)) { fclose(f); return -1; }   /* real models are well under 1 MB */
+    uint8_t *b = malloc((size_t)sz); if (!b || fread(b, 1, sz, f) != (size_t)sz) { fclose(f); free(b); return -1; } fclose(f);
     int cap = 256, cnt = 0, bad = 0; char **out = malloc(sizeof(char *) * cap); int *types = malloc(sizeof(int) * cap);
     if (!out || !types) { free(b); free(out); free(types); return -1; }
     const uint8_t *p = b, *e = b + sz;
@@ -69,7 +77,7 @@ int pk_spm_load(const char *path, char ***pieces, int *n) {
     }
     free(b);
     if (bad || !cnt) { for (int i = 0; i < cnt; i++) free(out[i]); free(out); free(types); return bad ? -3 : -2; }
-    g_types = types;
+    free(g_types); g_types = types;
     *pieces = out; *n = cnt;
     return 0;
 }

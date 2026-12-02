@@ -384,7 +384,11 @@ static int simd_level(void)
     __builtin_cpu_init();
     if (on == 2) return __builtin_cpu_supports("sse4.1") ? 1 : 0; /* test: force SSE4.1 */
     if (on == 3) return __builtin_cpu_supports("avx2") ? 2 : 0;   /* test: force AVX2 madd */
+#if defined(__GNUC__) && (__GNUC__ >= 11) && !defined(__clang__)
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("avxvnni")) return 3;
+#elif defined(__clang__) && (__clang_major__ >= 12)
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("avxvnni")) return 3;
+#endif
     if (__builtin_cpu_supports("avx2")) return 2;
     if (__builtin_cpu_supports("sse4.1")) return 1;
 #endif

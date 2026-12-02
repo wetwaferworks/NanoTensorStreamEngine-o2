@@ -40,7 +40,15 @@ float *pk_resample(const float *x, int n, int sr_in, int sr_out, int *n_out) {
 int pk_wav_read(const char *path, pk_audio *out) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+#ifdef _WIN32
+    if (_fseeki64(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    int64_t sz = _ftelli64(f);
+    if (_fseeki64(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+#else
+    if (fseeko(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    int64_t sz = ftello(f);
+    if (fseeko(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+#endif
     if (sz < 12) { fclose(f); return sz < 0 ? -1 : -2; }
     uint8_t *b = malloc(sz);
     if (!b || fread(b, 1, sz, f) != (size_t)sz) { fclose(f); free(b); return -1; }

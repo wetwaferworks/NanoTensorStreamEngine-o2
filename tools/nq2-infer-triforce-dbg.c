@@ -686,7 +686,11 @@ static int packed_open(const char *stream_path, const char *book_path)
         return -1;
     }
     {
-        long hb = ftell(g_pk_stream);
+#ifdef _WIN32
+        __int64 hb = _ftelli64(g_pk_stream);
+#else
+        off_t hb = ftello(g_pk_stream);
+#endif
         g_pk_header = hb > 0 ? (uint64_t)hb : 0;
     }
     FILE *bf = fopen(book_path, "rb");

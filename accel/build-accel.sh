@@ -13,7 +13,9 @@ for t in guard kernels stream real linear plan; do
 done
 $CC $FLAGS -o accel/bin/ntse-accel-bench accel/tools/ntse-accel-bench.c $SRC $LIBS
 NFLAGS="$FLAGS -D_POSIX_C_SOURCE=200809L"
-$CC $NFLAGS -mavx2 -c -o accel/obj/nn_simd.o littlenemo/src/nn_simd.c
+SIMD=
+case "$(uname -m)" in x86_64|amd64) SIMD="-mavx2" ;; esac
+$CC $NFLAGS $SIMD -c -o accel/obj/nn_simd.o littlenemo/src/nn_simd.c
 for f in forward attn mamba loader json pool tokenizer; do
     $CC $NFLAGS -c -o accel/obj/$f.o littlenemo/src/$f.c
 done

@@ -154,6 +154,8 @@ static int cache_read(nemo_calib *c) {
     kv_get(buf, "dtc_gwps", v, sizeof v); c->probe.dtc_gwps = atof(v);
     kv_get(buf, "full_gwps", v, sizeof v); c->probe.full_gwps = atof(v);
     kv_get(buf, "read_gbs", v, sizeof v); c->probe.read_gbs = atof(v);
+    kv_get(buf, "dtc_exact", v, sizeof v); c->probe.dtc_exact = atoi(v);
+    kv_get(buf, "full_exact", v, sizeof v); c->probe.full_exact = atoi(v);
     kv_get(buf, "device", c->probe.device, sizeof c->probe.device);
     c->cached = 1;
     return 0;

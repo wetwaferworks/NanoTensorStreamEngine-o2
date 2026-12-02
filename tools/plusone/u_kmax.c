@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
 #include <immintrin.h>
 #define HAVE_X86 1
 #endif
