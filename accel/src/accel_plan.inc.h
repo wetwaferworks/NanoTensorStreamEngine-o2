@@ -154,14 +154,17 @@ static int plan_to_device(ntse_accel *a, ntse_plan *p)
                     bookT[(size_t)e * t->entries + k] = t->book[(size_t)k * t->block + e];
             memcpy(h + ob, t->book, (size_t)bb);
             rc = charge_alloc(a, tot, &p->book[b]);
-            if (rc == NTSE_OK) rc = o->put(a->be, NTSE_Q_COPY, &p->book[b], 0, h, tot, NULL);
+            if (rc == NTSE_OK) {
+                /* own the buffer before the upload so a failed put is still freed */
+                p->nbooks++;
+                rc = o->put(a->be, NTSE_Q_COPY, &p->book[b], 0, h, tot, NULL);
+            }
             free(h);
             if (rc != NTSE_OK) break;
             p->book_o_book[b] = ob;
             p->book_src[b] = t->book;
             p->book_B[b] = t->block; p->book_K[b] = t->entries;
             p->book_bytes += tot;
-            p->nbooks++;
         }
         p->pt[i].book_id = b;
     }

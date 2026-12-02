@@ -332,6 +332,42 @@ static int dalloc(nemo_gpu *g, CUdeviceptr *p, size_t n) {
     return 0;
 }
 
+static void dfree(nemo_gpu *g, CUdeviceptr *p) {
+    if (p && *p) { g->cu.MemFree(*p); *p = 0; }
+}
+
+static void gpq_free(nemo_gpu *g, gpq *w) {
+    if (!w) return;
+    dfree(g, &w->idx); dfree(g, &w->mn); dfree(g, &w->sc);
+    dfree(g, &w->mc); dfree(g, &w->book); dfree(g, &w->bookh);
+}
+
+/* Free every device buffer this runtime allocated, so VRAM is released even
+ * when another holder keeps the primary context alive after we drop our retain. */
+static void free_device(nemo_gpu *g) {
+    for (int l = 0; l < NLAYERS; l++) {
+        glayer *L = &g->L[l];
+        dfree(g, &L->norm_w);
+        gpq_free(g, &L->p0); gpq_free(g, &L->p1); gpq_free(g, &L->p2); gpq_free(g, &L->p3);
+        gpq_free(g, &L->r0); gpq_free(g, &L->r1); gpq_free(g, &L->r2); gpq_free(g, &L->r3);
+        dfree(g, &L->conv_w); dfree(g, &L->conv_b); dfree(g, &L->a_log);
+        dfree(g, &L->d); dfree(g, &L->dt_bias); dfree(g, &L->gnorm_w);
+        dfree(g, &L->ssm); dfree(g, &L->win);
+        dfree(g, &L->kc); dfree(g, &L->vc);
+        dfree(g, &L->ssm_s); dfree(g, &L->win_s);
+        dfree(g, &L->o8q); dfree(g, &L->o8s);
+    }
+    CUdeviceptr *bufs[] = {
+        &g->norm_f, &g->lm_head, &g->head_scale,
+        &g->x, &g->h, &g->proj, &g->v, &g->y, &g->inner, &g->mid,
+        &g->q, &g->k, &g->vv, &g->logits, &g->scores, &g->xs,
+        &g->bx, &g->bh, &g->bproj, &g->bv, &g->by, &g->binner, &g->bmid,
+        &g->bq, &g->bk, &g->bvv, &g->rt, &g->brt
+    };
+    for (size_t i = 0; i < sizeof bufs / sizeof bufs[0]; i++) dfree(g, bufs[i]);
+    g->used = 0;
+}
+
 static int up(nemo_gpu *g, CUdeviceptr *p, const void *src, size_t n) {
     if (dalloc(g, p, n)) return -1;
     return ck(g, g->cu.MemcpyHtoD(*p, src, n), "cuMemcpyHtoD");
@@ -1170,8 +1206,10 @@ void nemo_gpu_close(nemo_gpu *g) {
     if (g->ctx_ok) {
         g->cu.CtxSetCurrent(g->ctx);
         g->cu.CtxSynchronize();
+        free_device(g);
         if (g->mod) g->cu.ModuleUnload(g->mod);
-        g->cu.PrimaryCtxRelease(g->dev); /* frees every allocation of the primary context */
+        g->mod = NULL;
+        g->cu.PrimaryCtxRelease(g->dev);
     }
     if (g->emb_f) fclose(g->emb_f);
     free(g->emb_host);
