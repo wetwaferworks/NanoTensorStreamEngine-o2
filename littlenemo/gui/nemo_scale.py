@@ -228,6 +228,28 @@ def scale_image(im, dst_w, dst_h, filter="lanczos3"):
     return Image.frombytes("RGBA", (dst_w, dst_h), straight)
 
 
+def scale_image_or_pillow(im, dst_w, dst_h, filter="lanczos3"):
+    """Native scaler first; Pillow if the gitignored DLL is missing.
+    Returns None only if neither can produce the image."""
+    out = scale_image(im, dst_w, dst_h, filter)
+    if out is not None:
+        return out
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        dst_w, dst_h = int(dst_w), int(dst_h)
+        if im is None or dst_w <= 0 or dst_h <= 0:
+            return None
+        filt = _norm_filter(filter)
+        resample = (Image.Resampling.NEAREST if filt == NEAREST
+                    else Image.Resampling.LANCZOS)
+        return im.convert("RGBA").resize((dst_w, dst_h), resample)
+    except Exception:
+        return None
+
+
 def _cache_get(key):
     return _cache.get(key)
 

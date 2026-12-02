@@ -484,7 +484,48 @@ def main():
                 },
             },
         }, f)
-    fb = icons.load_pack_from_path(fbdir)
+    # Hide the gitignored native DLL, the way a clean git-archive
+    # checkout would, then load this 32-only mascot pack. Pillow must
+    # still fill the 64px banks for every state, including idle.
+    import nemo_scale as _sc
+    _real_avail, _real_scale = _sc.available, _sc.scale_image
+    _sc.available = lambda: False
+    _sc.scale_image = lambda *a, **k: None
+    try:
+        fb = icons.load_pack_from_path(fbdir)
+        expect(fb is not None
+               and 32 in fb.frames and fb.frames[32]
+               and 64 in fb.frames and fb.frames[64]
+               and fb.frames[64][0].size == (64, 64)
+               and fb.image("idle", 0, 64) is not None
+               and fb.image("idle", 0, 64).size == (64, 64)
+               and fb.image("thinking", 0, 64) is not None,
+               "32-only mascot pack scales every state without the native DLL")
+    except Exception as exc:
+        expect(False, "32-only mascot pack scales every state without the native DLL (%s)" % exc)
+        fb = None
+    finally:
+        _sc.available, _sc.scale_image = _real_avail, _real_scale
+    # If neither scaler exists, the 32-only pack must still load, just
+    # without a 64px bank, and the test skips that size with a message.
+    _real_or = _sc.scale_image_or_pillow
+    _sc.available = lambda: False
+    _sc.scale_image = lambda *a, **k: None
+    _sc.scale_image_or_pillow = lambda *a, **k: None
+    try:
+        fb_skip = icons.load_pack_from_path(fbdir)
+        expect(fb_skip is not None and 32 in fb_skip.frames and fb_skip.frames[32]
+               and not (fb_skip.frames.get(64)),
+               "32-only mascot pack loads when neither scaler is available")
+        print("skip  64px banks (no native scaler, no Pillow)")
+    except Exception as exc:
+        expect(False, "32-only mascot pack loads when neither scaler is available (%s)" % exc)
+    finally:
+        _sc.available, _sc.scale_image = _real_avail, _real_scale
+        _sc.scale_image_or_pillow = _real_or
+    if fb is None:
+        print("RESULT:", "FAILURES" if fails else "ALL PASS")
+        return 1 if fails else 0
     expect(fb.states["idle"]["motion"] == "bob"
            and fb.states["thinking"]["motion"] == "bob"
            and fb.states["idle"].get("description") == "a four-frame idle"

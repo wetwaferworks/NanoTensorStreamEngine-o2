@@ -207,9 +207,10 @@ def _numbered_pngs(folder):
 
 
 def _rescale_bank(frames, size, filter="lanczos3"):
-    """Scale a frame list to `size` with the C scaler. Returns None
-    if the library is missing — callers must then keep the native
-    size (no Python resampling)."""
+    """Scale a frame list to `size`. Uses the shared native-then-Pillow
+    helper (the same path as the thinking strip). Returns None only if
+    neither scaler can produce the size; callers then keep the sizes
+    they already have, and must not raise."""
     import nemo_scale as _sc
 
     out = []
@@ -217,7 +218,7 @@ def _rescale_bank(frames, size, filter="lanczos3"):
         if im.size == (size, size):
             out.append(im)
             continue
-        scaled = _sc.scale_image(im, size, size, filter)
+        scaled = _sc.scale_image_or_pillow(im, size, size, filter)
         if scaled is None:
             return None
         out.append(scaled)
@@ -500,13 +501,12 @@ def _load_mascot_v1(folder, manifest):
         for sz in (32, 64):
             bank = loaded.get(sz)
             if bank is None:
-                # Duplicate the closest bank's count with empty? No —
-                # scale from any loaded size if the earlier pass missed.
                 src = loaded.get(32) or loaded.get(64)
                 bank = _rescale_bank(src, sz, filter=filt)
                 if bank is None:
-                    raise ValueError(
-                        f"state {name!r} could not provide {sz}px frames")
+                    # Neither the DLL nor Pillow could fill this size.
+                    # Keep the sizes we have; IconPack picks the closest.
+                    continue
             banks[sz].extend(bank)
         offsets[name] = offset
         states[name] = {
@@ -526,6 +526,8 @@ def _load_mascot_v1(folder, manifest):
             append_state(name, parsed[name])
 
     # Missing states share the fallback state's frame indices.
+    banks = {sz: fr for sz, fr in banks.items() if fr}
+
     fb = fallback if fallback in states else "idle"
     for name in STATES:
         if name not in states:
