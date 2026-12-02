@@ -20,8 +20,8 @@ void sn_gemm_close(sn_gemm *g);
 /* bytes this GEMM's lane readers took from the pack files and from pinned RAM (call between products) */
 void sn_gemm_io(const sn_gemm *g, unsigned long long *disk, unsigned long long *pin, unsigned long long *ops);
 
-/* act: 0 none, 1 GELU (erf), 2 ReLU squared. bias may be NULL. K must be a multiple of 8.
- * Returns 0; -1 read failure; -2 bad shape. */
+/* act: 0 none, 1 GELU (erf), 2 ReLU squared. bias may be NULL.
+ * Returns 0; -1 read failure; -2 bad shape (including K larger than max_cols). */
 int sn_gemm_linear(sn_gemm *g, const sn_tensor *t, const float *bias, const float *X, int N, int K, int R, float *Y, int act);
 
 /* The kernel on an already-expanded matrix W[rows][K]: writes Y[n * R + r0 + r]. */

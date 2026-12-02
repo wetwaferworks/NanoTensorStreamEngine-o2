@@ -37,7 +37,14 @@ int sn_vgeom_load(sn_vgeom *g, const char *path, int llm_hidden)
     memset(g, 0, sizeof *g);
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "sn_vision: cannot open %s\n", path); return -1; }
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+#ifdef _WIN32
+    __int64 sz = _ftelli64(f);
+#else
+    long sz = ftell(f);
+#endif
+    if (sz < 0 || (unsigned long long)sz >= (unsigned long long)SIZE_MAX) { fclose(f); return -1; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
     char *t = (char *)malloc((size_t)sz + 1);
     if (!t || fread(t, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(t); return -1; }
     t[sz] = 0; fclose(f);
@@ -57,6 +64,11 @@ int sn_vgeom_load(sn_vgeom *g, const char *path, int llm_hidden)
     rc |= get_dbl(t, "downsample_ratio", &ds);
     free(t);
     if (rc) return -1;
+    if (g->hidden <= 0 || g->layers < 0 || g->heads <= 0 || g->patch <= 0 || g->max_img <= 0
+        || g->ncls < 0 || g->nreg < 0 || g->proj_hidden < 0 || llm_hidden < 0 || ds <= 0.0) {
+        fprintf(stderr, "sn_vision: unsupported vision geometry (hidden %d, heads %d, patch %d)\n",
+                g->hidden, g->heads, g->patch); return -1;
+    }
     g->mlp = (int)(g->hidden * mr + 0.5); g->eps = (float)eps; g->llm_hidden = llm_hidden;
     g->shuffle = (int)(1.0 / ds + 0.5);
     if (g->heads <= 0 || g->hidden % g->heads || (g->hidden / g->heads) % 8 || g->hidden % 8 || g->mlp % 8 || g->shuffle < 1) {
@@ -228,8 +240,11 @@ sn_vision *sn_vision_open(const sn_pack *p, nemo_pool *pool, int nthreads, const
     if (!v->lanes || !v->L) ok = 0;
     if (ok) for (int i = 0; i < v->nthreads; i++) if (sn_rd_open(p, &v->lanes[i].rd) != 0) { ok = 0; break; }
     if (ok) {
-        size_t kmax = (size_t)(g->proj_hidden > g->mlp ? g->proj_hidden : g->mlp);
-        if (kmax < (size_t)Hd * g->shuffle * g->shuffle) kmax = (size_t)Hd * g->shuffle * g->shuffle;
+        size_t kmax = (size_t)Hd;
+        if ((size_t)g->proj_hidden > kmax) kmax = (size_t)g->proj_hidden;
+        if ((size_t)g->mlp > kmax) kmax = (size_t)g->mlp;
+        if (kmax < (size_t)Hd * (size_t)g->shuffle * (size_t)g->shuffle)
+            kmax = (size_t)Hd * (size_t)g->shuffle * (size_t)g->shuffle;
         v->gm = sn_gemm_open(p, pool, v->nthreads, kmax);
         if (!v->gm) ok = 0;
     }

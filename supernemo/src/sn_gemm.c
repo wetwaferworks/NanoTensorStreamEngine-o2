@@ -2,6 +2,7 @@
 #include "sn_gemm.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,18 +54,24 @@ static void rows_avx2(const float *W, int rows, int K, const float *X, int N, co
         for (int r = 0; r < rows; r++) {
             const float *w = W + (size_t)r * K;
             __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
-            for (int k = 0; k < K; k += 8) {
+            int k = 0;
+            for (; k + 8 <= K; k += 8) {
                 __m256 wv = _mm256_loadu_ps(w + k);
                 a0 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(x0 + k), a0);
                 a1 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(x1 + k), a1);
                 a2 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(x2 + k), a2);
                 a3 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(x3 + k), a3);
             }
+            float s0 = hsum8(a0), s1 = hsum8(a1), s2 = hsum8(a2), s3 = hsum8(a3);
+            for (; k < K; k++) {
+                float wv = w[k];
+                s0 += wv * x0[k]; s1 += wv * x1[k]; s2 += wv * x2[k]; s3 += wv * x3[k];
+            }
             float b = bias ? bias[r0 + r] : 0.0f;
-            Y[(size_t)(n0 + 0) * R + r0 + r] = apply_act(hsum8(a0) + b, act);
-            Y[(size_t)(n0 + 1) * R + r0 + r] = apply_act(hsum8(a1) + b, act);
-            Y[(size_t)(n0 + 2) * R + r0 + r] = apply_act(hsum8(a2) + b, act);
-            Y[(size_t)(n0 + 3) * R + r0 + r] = apply_act(hsum8(a3) + b, act);
+            Y[(size_t)(n0 + 0) * R + r0 + r] = apply_act(s0 + b, act);
+            Y[(size_t)(n0 + 1) * R + r0 + r] = apply_act(s1 + b, act);
+            Y[(size_t)(n0 + 2) * R + r0 + r] = apply_act(s2 + b, act);
+            Y[(size_t)(n0 + 3) * R + r0 + r] = apply_act(s3 + b, act);
         }
     }
     for (; n0 < N; n0++) {
@@ -72,9 +79,12 @@ static void rows_avx2(const float *W, int rows, int K, const float *X, int N, co
         for (int r = 0; r < rows; r++) {
             const float *w = W + (size_t)r * K;
             __m256 a0 = _mm256_setzero_ps();
-            for (int k = 0; k < K; k += 8) a0 = _mm256_fmadd_ps(_mm256_loadu_ps(w + k), _mm256_loadu_ps(x0 + k), a0);
+            int k = 0;
+            for (; k + 8 <= K; k += 8) a0 = _mm256_fmadd_ps(_mm256_loadu_ps(w + k), _mm256_loadu_ps(x0 + k), a0);
+            float s0 = hsum8(a0);
+            for (; k < K; k++) s0 += w[k] * x0[k];
             float b = bias ? bias[r0 + r] : 0.0f;
-            Y[(size_t)n0 * R + r0 + r] = apply_act(hsum8(a0) + b, act);
+            Y[(size_t)n0 * R + r0 + r] = apply_act(s0 + b, act);
         }
     }
 }
@@ -83,14 +93,20 @@ __attribute__((target("avx2,fma")))
 static float dot_avx2(const float *a, const float *b, int n)
 {
     __m256 s = _mm256_setzero_ps();
-    for (int i = 0; i < n; i += 8) s = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s);
-    return hsum8(s);
+    int i = 0;
+    for (; i + 8 <= n; i += 8) s = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s);
+    float acc = hsum8(s);
+    for (; i < n; i++) acc += a[i] * b[i];
+    return acc;
 }
 __attribute__((target("avx2,fma")))
 static void axpy_avx2(float *y, float a, const float *x, int n)
 {
     __m256 av = _mm256_set1_ps(a);
-    for (int i = 0; i < n; i += 8) _mm256_storeu_ps(y + i, _mm256_fmadd_ps(av, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i)));
+    int i = 0;
+    for (; i + 8 <= n; i += 8)
+        _mm256_storeu_ps(y + i, _mm256_fmadd_ps(av, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i)));
+    for (; i < n; i++) y[i] += a * x[i];
 }
 #endif
 
@@ -149,6 +165,7 @@ struct sn_gemm {
     const sn_pack *pack;
     nemo_pool *pool;
     int nthreads;
+    size_t max_cols;
     glane *lanes;
     int pf;           /* SN_XS_DIRECT_PF */
 };
@@ -156,8 +173,9 @@ struct sn_gemm {
 static int lane_of(int n_items, int nthreads, int begin)
 {
     int lanes = nthreads < n_items ? nthreads : n_items;
+    if (lanes < 1) return 0;
     for (int l = 0; l < lanes; l++)
-        if ((int)((long)l * n_items / lanes) == begin) return l;
+        if ((int)((int64_t)l * n_items / lanes) == begin) return l;
     return 0;
 }
 
@@ -183,6 +201,7 @@ sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t ma
     sn_gemm *g = (sn_gemm *)calloc(1, sizeof *g);
     if (!g) return NULL;
     g->pack = p; g->pool = pool; g->nthreads = nthreads < 1 ? 1 : nthreads;
+    g->max_cols = max_cols;
     g->lanes = (glane *)calloc((size_t)g->nthreads, sizeof(glane));
     if (!g->lanes) { free(g); return NULL; }
     for (int i = 0; i < g->nthreads; i++) {
@@ -237,7 +256,8 @@ static void gemm_job(void *vc, int b, int e)
 
 int sn_gemm_linear(sn_gemm *g, const sn_tensor *t, const float *bias, const float *X, int N, int K, int R, float *Y, int act)
 {
-    if ((uint64_t)K * (uint64_t)R != t->count || (K & 7)) return -2;
+    if (!g || !t || K <= 0 || R <= 0 || N < 0 || (size_t)K > g->max_cols) return -2;
+    if ((uint64_t)K * (uint64_t)R != t->count) return -2;
     gemm_ctx c = { g, t, bias, X, N, K, R, Y, act, 0 };
     nemo_pool_for(g->pool, (R + CHUNK_ROWS - 1) / CHUNK_ROWS, gemm_job, &c);
     return __atomic_load_n(&c.fail, __ATOMIC_RELAXED) ? -1 : 0;
