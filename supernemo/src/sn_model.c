@@ -262,7 +262,7 @@ static void lin_rows_job(void *vc, int b, int e)
         ln->rd.n_pin += (((f1 + B - 1) / B) - f0 / B) * (m->pack.nsub + 4ull);
     } else rc = c->t->raw ? sn_rawk_rows(&m->pack, &ln->rd, c->t, c->cols, &mv, b, e)
                           : sn_pqk_rows(&m->pack, &ln->rd, c->t, c->book, c->cols, &mv, b, e);
-    if (rc) c->fail = 1;
+    if (rc) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
 }
 
 static void lin_build_job(void *vc, int b, int e)
@@ -322,7 +322,7 @@ static int lin_n(sn_model *m, const sn_tensor *t, const float *X, int nv, float 
         }
     }
     nemo_pool_for(&m->pool, rows, lin_rows_job, &c);
-    return c.fail ? -1 : 0;
+    return __atomic_load_n(&c.fail, __ATOMIC_RELAXED) ? -1 : 0;
 }
 
 /* ---- MoE, fused form: experts split across lanes; each expert serves all the batch tokens that chose it ---- */
@@ -376,14 +376,14 @@ static void fx_job(void *vc, int b, int e)
             ym[v] = ln->mid + (size_t)v * I; mx[v] = ym[v]; pm[v] = ln->pmid + (size_t)v * (I + 1);
             yo[v] = c->eo + ((size_t)tk * K + (size_t)sl) * Lt;
         }
-        if (expert_mat(m, ln, up, rup, I, Lt, cnt, xs, ps, ym) != 0) { c->fail = 1; return; }
+        if (expert_mat(m, ln, up, rup, I, Lt, cnt, xs, ps, ym) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
         for (int v = 0; v < cnt; v++) {
             float *mid = ym[v]; double *pp = ln->pmid + (size_t)v * (I + 1);
             for (int j = 0; j < I; j++) mid[j] = sn_relu2(mid[j]);
             pp[0] = 0.0;
             for (int j = 0; j < I; j++) pp[j + 1] = pp[j] + (double)mid[j];
         }
-        if (expert_mat(m, ln, dn, rdn, Lt, I, cnt, mx, pm, yo) != 0) { c->fail = 1; return; }
+        if (expert_mat(m, ln, dn, rdn, Lt, I, cnt, mx, pm, yo) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
     }
 }
 
@@ -515,6 +515,24 @@ void sn_model_pin_plan(long long reserve_bytes, int gpu_lane) { g_pin_reserve = 
 void sn_model_pin_step(long long step_bytes) { g_pin_step = step_bytes > 0 ? (uint64_t)step_bytes : 0; }
 long long sn_model_pin_reserve_used(void) { return (long long)g_pin_used; }
 
+/* Drop a half-loaded MTP head: free its allocations, forget the extra layers, keep the main stack. */
+static void mtp_drop(sn_model *m)
+{
+    int n0 = m->g.n_layers;
+    if (m->n_all <= n0) { m->has_mtp = 0; return; }
+    for (int i = n0; i < m->n_all; i++) {
+        layer_t *l = &m->L[i];
+        free(l->norm_w); free(l->conv_w); free(l->conv_b); free(l->a_log); free(l->dvec);
+        free(l->dt_bias); free(l->gnorm_w); free(l->gate_w); free(l->gate_f); free(l->gate_bias);
+        free(l->eup); free(l->edn); free(l->enorm_w); free(l->hnorm_w); free(l->fin_w);
+        memset(l, 0, sizeof *l);
+        if (m->mam && m->mam[i].ssm_state) { nemo_mamba_state_free(&m->mam[i]); memset(&m->mam[i], 0, sizeof m->mam[i]); }
+        if (m->att && m->att[i].k) { nemo_attn_cache_free(&m->att[i]); memset(&m->att[i], 0, sizeof m->att[i]); }
+    }
+    m->n_all = n0;
+    m->has_mtp = 0;
+}
+
 sn_model *sn_model_open(const char *prefix, const char *shapes, const char *config, int max_pos, int nthreads)
 {
     sn_model *m = (sn_model *)calloc(1, sizeof(*m));
@@ -630,8 +648,8 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
         if (!e2->norm_w || !e2->fin_w || !e2->fc1 || !e2->fc2 || !e2->sh_up || !e2->sh_dn || !e2->gate_bias || !e2->gate_t) mb = 1;
         if (!mb) {
             e2->gate_w = (uint16_t *)xalloc((size_t)E * H * 2);
-            e2->eup = (const sn_tensor **)xalloc((size_t)E * sizeof(void *));
-            e2->edn = (const sn_tensor **)xalloc((size_t)E * sizeof(void *));
+            e2->eup = (const sn_tensor **)calloc((size_t)E, sizeof(void *));
+            e2->edn = (const sn_tensor **)calloc((size_t)E, sizeof(void *));
             if (!e2->gate_w || !e2->eup || !e2->edn || sn_raw_read16(&m->pack, &m->main_rd, e2->gate_t, 0, (uint64_t)E * H, e2->gate_w) != 0) mb = 1;
         }
         for (int e = 0; e < E && !mb; e++) {
@@ -639,8 +657,10 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
             e2->edn[e] = need(m, (uint64_t)g->moe_latent * g->moe_inter, 0, "language_model.mtp.layers.1.mixer.experts.%d.down_proj.weight%.0d", e, 0);
             if (!e2->eup[e] || !e2->edn[e]) mb = 1;
         }
-        if (mb) fprintf(stderr, "sn_model: the pack lacks a complete MTP head; speculative decoding is unavailable\n");
-        else m->has_mtp = 1;
+        if (mb) {
+            fprintf(stderr, "sn_model: the pack lacks a complete MTP head; speculative decoding is unavailable\n");
+            mtp_drop(m);
+        } else m->has_mtp = 1;
     }
     if (bad) { sn_model_close(m); return NULL; }
     {   /* read-path flags: PIN and PFX_WHOLE default on, the rest default off */
@@ -771,15 +791,15 @@ static void pfx_job(void *vc, int b, int e)
         int ex = c->used[i], cnt = c->start[i + 1] - c->start[i];
         const sn_tensor *up = c->l->eup[ex], *dn = c->l->edn[ex];
         size_t need_ew = (size_t)I * Lt, need_g = (size_t)cnt * (Lt > I ? Lt : I), need_u = (size_t)cnt * I;
-        if (ln->ew_cap < need_ew) { float *p = (float *)realloc(ln->ew, need_ew * 4); if (!p) { c->fail = 1; return; } ln->ew = p; ln->ew_cap = need_ew; }
-        if (ln->g_cap < need_g) { float *p = (float *)realloc(ln->G, need_g * 4); if (!p) { c->fail = 1; return; } ln->G = p; ln->g_cap = need_g; }
-        if (ln->u_cap < need_u) { float *p = (float *)realloc(ln->U, need_u * 4); if (!p) { c->fail = 1; return; } ln->U = p; ln->u_cap = need_u; }
+        if (ln->ew_cap < need_ew) { float *p = (float *)realloc(ln->ew, need_ew * 4); if (!p) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; } ln->ew = p; ln->ew_cap = need_ew; }
+        if (ln->g_cap < need_g) { float *p = (float *)realloc(ln->G, need_g * 4); if (!p) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; } ln->G = p; ln->g_cap = need_g; }
+        if (ln->u_cap < need_u) { float *p = (float *)realloc(ln->U, need_u * 4); if (!p) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; } ln->U = p; ln->u_cap = need_u; }
         for (int j = 0; j < cnt; j++) memcpy(ln->G + (size_t)j * Lt, c->lat + (size_t)c->tok[c->start[i] + j] * Lt, (size_t)Lt * 4);
         if ((!up->raw && sn_load_book(&m->pack, &ln->rd, up, ln->book) != 0)
-            || sn_expand_book(&m->pack, &ln->rd, up, ln->book, 0, up->count, ln->ew) != 0) { c->fail = 1; return; }
+            || sn_expand_book(&m->pack, &ln->rd, up, ln->book, 0, up->count, ln->ew) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
         sn_gemm_rows(ln->ew, I, Lt, ln->G, cnt, NULL, 0, I, ln->U, 2);
         if ((!dn->raw && sn_load_book(&m->pack, &ln->rd, dn, ln->book) != 0)
-            || sn_expand_book(&m->pack, &ln->rd, dn, ln->book, 0, dn->count, ln->ew) != 0) { c->fail = 1; return; }
+            || sn_expand_book(&m->pack, &ln->rd, dn, ln->book, 0, dn->count, ln->ew) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
         sn_gemm_rows(ln->ew, Lt, I, ln->U, cnt, NULL, 0, Lt, ln->G, 0);
         for (int j = 0; j < cnt; j++)
             memcpy(c->eo + ((size_t)c->tok[c->start[i] + j] * K + (size_t)c->slot[c->start[i] + j]) * Lt, ln->G + (size_t)j * Lt, (size_t)Lt * 4);
@@ -1177,7 +1197,7 @@ static void xprep_job(void *vc, int b, int e)
             }
             sn_res_free(&pe->up); sn_res_free(&pe->dn); pe->pend = 0;
         }
-        if (xs_read_lane(c, ln, ex, j, 0, up) != 0 || xs_read_lane(c, ln, ex, j, 1, dn) != 0) c->fail = 1;
+        if (xs_read_lane(c, ln, ex, j, 0, up) != 0 || xs_read_lane(c, ln, ex, j, 1, dn) != 0) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
         else xs_ra_maybe_next(c, ln, k);
     }
 }
@@ -1220,10 +1240,10 @@ static void xpf_job(void *vc, int b, int e)
                 ok = sn_res_read_into(&m->pack, &ln->rd, tt[q], rr[q]->idx, rr[q]->mn, rr[q]->sc, rr[q]->book) == 0;
             }
             m->xs_pfok[c->b0 + k] = ok;
-            if (!ok) c->fail = 1;
+            if (!ok) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
             continue;
         }
-        if (xs_read(m->cuda, &m->pack, &ln->rd, j, 0, l->eup[ex]) != 0 || xs_read(m->cuda, &m->pack, &ln->rd, j, 1, l->edn[ex]) != 0) c->fail = 1;
+        if (xs_read(m->cuda, &m->pack, &ln->rd, j, 0, l->eup[ex]) != 0 || xs_read(m->cuda, &m->pack, &ln->rd, j, 1, l->edn[ex]) != 0) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
     }
 }
 
@@ -1294,7 +1314,7 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
         if (rc) break;
         xpf_ctx pc = { m, nx, cnt, b, j0, 0 };
         nemo_pool_for(&m->pool, cnt, xpf_job, &pc);
-        if (pc.fail) { rc = -1; break; }
+        if (__atomic_load_n(&pc.fail, __ATOMIC_RELAXED)) { rc = -1; break; }
         for (int k = 0; k < cnt && !rc; k++) {
             int ex = m->xs_pfx[b + k], key = (int)ekey(m, nx, ex), pb = m->xs_pfpb[b + k];
             const ecent *ce = m->ec ? &m->ec[(size_t)key] : NULL;
@@ -1400,14 +1420,14 @@ static int xs_layer(sn_model *m, int li, fws *w, int n, int nu, int fused)
             }
             xprep_ctx pc = { m, l, li, w, wb, j0, wcnt, 0 };
             nemo_pool_for(&m->pool, wcnt, xprep_job, &pc);
-            if (pc.fail) { rc = -1; break; }
+            if (__atomic_load_n(&pc.fail, __ATOMIC_RELAXED)) { rc = -1; break; }
             if (pf) { q1 = pnow(); pf->xs_prep += q1 - q0; q0 = q1; }
             for (int k = wb; k < we && !rc; k++) {
                 int i = m->xs_list[k], s = m->xs_slot[k - b], key = (int)ekey(m, li, w->used[i]);
                 ecent *pe = &w->epend[i];
                 if (w->emode[i] == 3 && pe->pb && !pe->pend) { sn_cuda_xs_pool_put(c, pe->pb - 1); pe->pb = 0; }   /* read failed: staged instead */
                 if (w->emode[i] == 3 && pe->pb) { rc = sn_cuda_xs_upload_pool(c, pe->pb - 1, s, key); if (!rc) { m->xs_direct++; if (pf) pf->xs_direct++; } }
-                else rc = sn_cuda_xs_upload(c, j0 + (k - b), s, key);
+                else rc = sn_cuda_xs_upload(c, j0 + (k - wb), s, key);
                 if (!rc) rc = xs_compute(m, w, i, s, fused);
             }
             if (pf) { q1 = pnow(); pf->xs_issue += q1 - q0; q0 = q1; }
@@ -1684,13 +1704,13 @@ static int run_layer(sn_model *m, fws *w, int li, char type, int n, int fused, i
             if (m->xs_on && xs_layer(m, li, w, n, nu, 1) == 0) fc.xdone = m->xs_done;
             else if (!m->ec) for (int i = 0; i < nu; i++) w->emode[i] = 0;
             nemo_pool_for(&m->pool, nu, fx_job, &fc);
-            if (fc.fail) { if (m->ec) cache_adopt(m, li, w, nu, 1); return -1; }
+            if (__atomic_load_n(&fc.fail, __ATOMIC_RELAXED)) { if (m->ec) cache_adopt(m, li, w, nu, 1); return -1; }
             if (m->ec) cache_adopt(m, li, w, nu, 0);
         } else {
             if (!(m->xs_on && xs_layer(m, li, w, n, nu, 0) == 0)) {
                 pfx_ctx pc = { m, l, w->Lat, w->EO, w->used, nu, w->start, w->etok, w->eslot, 0 };
                 nemo_pool_for(&m->pool, nu, pfx_job, &pc);
-                if (pc.fail) return -1;
+                if (__atomic_load_n(&pc.fail, __ATOMIC_RELAXED)) return -1;
             }
         }
         for (int t = 0; t < n; t++) {
@@ -1761,6 +1781,7 @@ static int fwd_chunk(sn_model *m, const fwd_args *a)
     }
     m->n_pos += n;
 done:
+    apf_finish(m);
     free(hn);
     fws_close(&w);
     return rc ? -1 : 0;
@@ -1790,6 +1811,7 @@ int sn_model_dtc(const sn_model *m) { return m->dtc; }
 
 void sn_model_reset(sn_model *m)
 {
+    apf_finish(m);
     for (int i = 0; i < m->g.n_layers; i++) {
         if (m->g.types[i] == 'M') {
             nemo_mamba_state *s = &m->mam[i];

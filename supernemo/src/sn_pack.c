@@ -177,6 +177,18 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
         ftello(fs);
 #endif
     fclose(fs);
+    if (p->block == 0 || p->block > (1u << 20)) {
+        fprintf(stderr, "sn_pack: block size %u is not supported\n", p->block);
+        free(nb); free(raw_ix); return -1;
+    }
+    if (p->entries != 256) {
+        fprintf(stderr, "sn_pack: codebook has %u entries; SuperNemo needs 256\n", p->entries);
+        free(nb); free(raw_ix); return -1;
+    }
+    if ((flags & 1u) && (p->pq_d == 0 || p->block % p->pq_d != 0)) {
+        fprintf(stderr, "sn_pack: residual width %u does not divide the block size %u\n", p->pq_d, p->block);
+        free(nb); free(raw_ix); return -1;
+    }
     p->nsub = p->pq_d ? p->block / p->pq_d : 1;
     p->book_floats = (uint64_t)p->entries * p->block;
 
@@ -198,7 +210,7 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
                 (unsigned long long)gen, (unsigned long long)bgen);
         free(nb); free(raw_ix); return -1;
     }
-    uint64_t book_hdr = 28 + (p->pq_d ? 4 : 0);
+    uint64_t book_hdr = 28 + ((flags & 1u) ? 4 : 0);
 
     /* manifest */
     snprintf(path, sizeof(path), "%s.nq2manifest", prefix);
@@ -239,6 +251,7 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
             fprintf(stderr, "sn_pack: block size of %s disagrees with the stream\n", nm); bad = 1; break; }
         t->block0 = b0; t->nblocks = nbl;
         if (b0 != blk_acc || nbl != nb[i]) { fprintf(stderr, "sn_pack: manifest block range of %s disagrees with the stream\n", nm); bad = 1; break; }
+        if (nbl > UINT64_MAX - blk_acc) { fprintf(stderr, "sn_pack: block count of %s overflows\n", nm); bad = 1; break; }
         blk_acc += nbl;
         /* count from the sidecar */
         uint64_t h = name_hash(nm) & (uint64_t)(se_cap - 1);
@@ -246,6 +259,14 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
         while (seh[h] >= 0) { if (strcmp(se[seh[h]].name, nm) == 0) { found = seh[h]; break; } h = (h + 1) & (uint64_t)(se_cap - 1); }
         if (found < 0 && t->raw) { fprintf(stderr, "sn_pack: %s is raw but missing from the shapes sidecar\n", nm); bad = 1; break; }
         t->count = found >= 0 ? se[found].count : nbl * p->block;
+        if (!t->raw) {
+            if (p->block != 0 && nbl > UINT64_MAX / p->block) { fprintf(stderr, "sn_pack: %s block span overflows\n", nm); bad = 1; break; }
+            if (t->count > nbl * (uint64_t)p->block) {
+                fprintf(stderr, "sn_pack: %s element count %llu exceeds %llu blocks of %u\n",
+                        nm, (unsigned long long)t->count, nbl, p->block);
+                bad = 1; break;
+            }
+        }
         t->cols = found >= 0 ? se[found].cols : 0;
         if (!t->raw) { t->book_off = book_hdr + book_i * p->book_floats * 4; book_i++; }
         else { t->raw_off = 0; /* set below */ }
@@ -267,6 +288,11 @@ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv)
     fclose(mf);
     for (int i = 0; i < nse; i++) free(se[i].name);
     free(se); free(seh);
+    if (!bad && blk_acc != p->tot_blocks) {
+        fprintf(stderr, "sn_pack: manifest covers %llu blocks, stream header says %llu\n",
+                (unsigned long long)blk_acc, (unsigned long long)p->tot_blocks);
+        bad = 1;
+    }
     if (bad) { free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     if (book_i != nbooks) { fprintf(stderr, "sn_pack: book count %llu differs from the book header %u\n", (unsigned long long)book_i, nbooks); free(nb); free(raw_ix); sn_pack_close(p); return -1; }
     /* The raw index list must name exactly the manifest's raw tensors, each
@@ -573,7 +599,9 @@ int sn_pq_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t,
     if ((uint64_t)r1 * (uint64_t)cols > t->count) return -1;
     const uint64_t flat0 = (uint64_t)r0 * (uint64_t)cols;
     const uint64_t flat1 = (uint64_t)r1 * (uint64_t)cols;
+    if (B == 0) return -1;
     const uint64_t b_lo = flat0 / B, b_hi = (flat1 + B - 1) / B;
+    if (b_hi > t->nblocks) return -1;
     const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
     uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
     uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);
@@ -676,13 +704,9 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
     if (t->raw) {
         enum { CH = 8192 };
         uint16_t tmp[CH];
-        const int pinned = sn_pin_of(p, t) != NULL;
-        if (!pinned && seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
         for (uint64_t done = 0; done < n; ) {
             uint64_t c = n - done < CH ? n - done : CH;
-            if (pinned) sn_pin_raw(p, r, t, first + done, c, tmp);
-            else if (fread(tmp, 2, c, r->fs) != c) return -1;
-            else r->n_disk += c * 2;
+            if (raw_read(p, r, t, first + done, c, tmp) != 0) return -1;
             for (uint64_t i = 0; i < c; i++) out[done + i] = sn_f16_to_f32(tmp[i]);
             done += c;
         }

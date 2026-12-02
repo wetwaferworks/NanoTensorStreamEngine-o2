@@ -194,7 +194,9 @@ int sn_pqk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *boo
     pqk_st S;
     if (pqk_init(&S, p, t, book, cols, mv, r0, r1) != 0) return -1;
     const uint32_t B = p->block, nsub = p->nsub;
+    if (B == 0) return -1;
     const uint64_t b_lo = S.flat0 / B, b_hi = (S.flat1 + B - 1) / B;
+    if (b_hi > t->nblocks) return -1;
     const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
     uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
     uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);

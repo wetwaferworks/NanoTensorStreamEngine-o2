@@ -305,7 +305,7 @@ static float *make_pos(sn_vision *v, int gh, int gw)
     float *tab = (float *)malloc(n * sizeof(float));
     float *pos = (float *)malloc((size_t)gh * gw * Hd * sizeof(float));
     if (!tab || !pos) { free(tab); free(pos); return NULL; }
-    if (sn_expand_book(v->pack, &v->lanes[0].rd, v->pos_t, NULL, 0, n, tab) != 0) { free(tab); free(pos); return NULL; }
+    if (sn_expand(v->pack, &v->lanes[0].rd, v->pos_t, 0, n, tab) != 0) { free(tab); free(pos); return NULL; }
     for (int i = 0; i < gh; i++) {
         int r0, r1; float lr; bilin_axis(M, m, i, &r0, &r1, &lr);
         for (int j = 0; j < gw; j++) {

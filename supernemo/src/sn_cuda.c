@@ -143,6 +143,7 @@ struct sn_cuda {
     CUresult (*cuCtxSetCurrent)(CUcontext);
     CUresult (*cuModuleLoadData)(CUmodule *, const void *);
     CUresult (*cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
+    CUresult (*cuModuleUnload)(CUmodule);
     CUresult (*cuMemAlloc)(CUdeviceptr *, size_t);
     CUresult (*cuMemFree)(CUdeviceptr);
     CUresult (*cuMemcpyHtoD)(CUdeviceptr, const void *, size_t);
@@ -201,6 +202,7 @@ static dl_t open_nvrtc(void)
 void sn_cuda_close(sn_cuda *c)
 {
     if (!c) return;
+    xs_free(c);   /* sync the expert streams before freeing buffers they may still be using */
     if (c->res) for (int i = 0; i < c->nres; i++) if (c->res[i].kind && c->cuMemFree) {
         c->cuMemFree(c->res[i].idx);
         if (c->res[i].kind == 1) { c->cuMemFree(c->res[i].mn); c->cuMemFree(c->res[i].sc); c->cuMemFree(c->res[i].book); }
@@ -209,7 +211,8 @@ void sn_cuda_close(sn_cuda *c)
     if (c->dy && c->cuMemFree) c->cuMemFree(c->dy);
     if (c->dT && c->cuMemFree) c->cuMemFree(c->dT);
     if (c->dP && c->cuMemFree) c->cuMemFree(c->dP);
-    xs_free(c);
+    if (c->mod && c->cuModuleUnload) c->cuModuleUnload(c->mod);
+    c->mod = NULL;
     if (c->cuDevicePrimaryCtxRelease && c->ctx) c->cuDevicePrimaryCtxRelease(c->dev);
     dl_close(c->rtc);
     dl_close(c->drv);
@@ -235,7 +238,7 @@ sn_cuda *sn_cuda_open(long long budget_bytes, int pack_tensors, char *why, int w
     LOADSYM(cuInit, "cuInit"); LOADSYM(cuDeviceGet, "cuDeviceGet"); LOADSYM(cuDeviceGetName, "cuDeviceGetName");
     LOADSYM(cuDeviceGetAttribute, "cuDeviceGetAttribute"); LOADSYM(cuMemGetInfo, "cuMemGetInfo_v2");
     LOADSYM(cuDevicePrimaryCtxRetain, "cuDevicePrimaryCtxRetain"); LOADSYM(cuCtxSetCurrent, "cuCtxSetCurrent");
-    LOADSYM(cuModuleLoadData, "cuModuleLoadData"); LOADSYM(cuModuleGetFunction, "cuModuleGetFunction");
+    LOADSYM(cuModuleLoadData, "cuModuleLoadData"); LOADSYM(cuModuleGetFunction, "cuModuleGetFunction"); LOADSYM(cuModuleUnload, "cuModuleUnload");
     LOADSYM(cuMemAlloc, "cuMemAlloc_v2"); LOADSYM(cuMemFree, "cuMemFree_v2");
     LOADSYM(cuMemcpyHtoD, "cuMemcpyHtoD_v2"); LOADSYM(cuMemcpyDtoH, "cuMemcpyDtoH_v2");
     LOADSYM(cuLaunchKernel, "cuLaunchKernel"); LOADSYM(cuDevicePrimaryCtxRelease, "cuDevicePrimaryCtxRelease_v2");
