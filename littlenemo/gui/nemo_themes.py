@@ -665,13 +665,19 @@ def thinking_icon_pack(theme):
 
     def scale(bank, size):
         out = []
+        # Prefer the native scaler; fall back to Pillow so 32 and 64
+        # still exist when the gitignored DLL is not on disk.
+        if theme.get("scale") == "nearest":
+            resample = Image.Resampling.NEAREST
+        else:
+            resample = Image.Resampling.LANCZOS
         for f in bank:
             if f.size == (size, size):
                 out.append(f)
                 continue
             scaled = _sc.scale_image(f, size, size, filt)
             if scaled is None:
-                return None
+                scaled = f.resize((size, size), resample)
             out.append(scaled)
         return out
 

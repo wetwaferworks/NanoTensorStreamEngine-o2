@@ -36,6 +36,38 @@ import nemo_stats as stats
 import nemo_themes as themes
 import nemo_scale as nscale
 
+# Temp folders the UI itself created (mkdtemp prefixes). Pack assets
+# and anything outside the system temp directory are never removed.
+_GUI_TEMP_PREFIXES = ("nemo-paste-", "nemo-frames-")
+
+
+def is_gui_temp_dir(path):
+    """True only for a directory we created under the system temp
+    folder, named nemo-paste-* or nemo-frames-*."""
+    if not path or not isinstance(path, str):
+        return False
+    path = os.path.abspath(path)
+    tmp = os.path.abspath(tempfile.gettempdir())
+    sep = os.sep
+    if not (path.startswith(tmp + sep) or path.startswith(tmp + "/")):
+        return False
+    if os.path.normcase(path) == os.path.normcase(tmp):
+        return False
+    name = os.path.basename(path)
+    return name.startswith(_GUI_TEMP_PREFIXES)
+
+
+def remove_gui_temp_dir(path):
+    """rmtree a GUI temp dir; no-op for pack assets or any other path."""
+    if not is_gui_temp_dir(path):
+        return False
+    import shutil
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        pass
+    return True
+
 BG = "#0e0e10"
 SIDEBAR = "#151517"
 PANEL = "#141416"
@@ -2028,7 +2060,6 @@ class ChatApp:
         return "break"
 
     def _forget_tmp(self, a):
-        import shutil
         dirs = set()
         p = a.get("path") or ""
         for d in list(getattr(self, "_tmp_dirs", [])):
@@ -2038,10 +2069,7 @@ class ChatApp:
             if isinstance(fr, dict) and fr.get("tmp_dir"):
                 dirs.add(fr["tmp_dir"])
         for d in dirs:
-            try:
-                shutil.rmtree(d, ignore_errors=True)
-            except Exception:
-                pass
+            remove_gui_temp_dir(d)
             td = getattr(self, "_tmp_dirs", [])
             if d in td:
                 td.remove(d)
@@ -2049,12 +2077,8 @@ class ChatApp:
     def _cleanup_tmp_dirs(self):
         for a in list(getattr(self, "attachments", [])):
             self._forget_tmp(a)
-        import shutil
         for d in list(getattr(self, "_tmp_dirs", [])):
-            try:
-                shutil.rmtree(d, ignore_errors=True)
-            except Exception:
-                pass
+            remove_gui_temp_dir(d)
         self._tmp_dirs = []
 
     def destroy(self):

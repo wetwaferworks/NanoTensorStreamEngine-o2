@@ -250,8 +250,51 @@ def main():
            and strip and strip["frames"] == 12 and strip["frame_w"] == 16
            and tpack is not None and tpack.id == "theme-strip:pixel"
            and "dtc" in tpack.states
-           and 32 in tpack.frames and 64 in tpack.frames,
+           and 32 in tpack.frames and 64 in tpack.frames
+           and tpack.frames[32] and tpack.frames[64],
            "pack assets resolve: ico, png, banner, glyph, dtc status, thinking strip")
+    # 32 and 64 are generated at runtime, not shipped files. They must
+    # still appear when the gitignored native scaler is missing.
+    import nemo_scale as _sc
+    _real_scale = _sc.scale_image
+    _sc.scale_image = lambda *a, **k: None
+    try:
+        pack_fb = themes.thinking_icon_pack(pixel)
+        expect(pack_fb is not None
+               and 16 in pack_fb.frames and pack_fb.frames[16]
+               and 32 in pack_fb.frames and pack_fb.frames[32]
+               and 64 in pack_fb.frames and pack_fb.frames[64]
+               and pack_fb.frames[32][0].size == (32, 32)
+               and pack_fb.frames[64][0].size == (64, 64),
+               "thinking pack scales 32 and 64 without the native scaler")
+    finally:
+        _sc.scale_image = _real_scale
+    # Temp-folder cleanup must refuse pack assets, even if a caller
+    # hands the theme-pack path to the cleaner.
+    import nemo_ui
+    pack_root = os.path.abspath(os.path.join(HERE, "..", "gui", "theme-pack"))
+    strip_path = strip["path"]
+    expect(os.path.isfile(strip_path), "thinking strip is on disk before cleanup")
+    expect(not nemo_ui.is_gui_temp_dir(pack_root)
+           and not nemo_ui.is_gui_temp_dir(os.path.dirname(strip_path))
+           and not nemo_ui.is_gui_temp_dir(strip_path)
+           and not nemo_ui.is_gui_temp_dir(tempfile.gettempdir()),
+           "theme-pack paths are not GUI temp dirs")
+    refused = [
+        nemo_ui.remove_gui_temp_dir(p) is False
+        for p in (pack_root, os.path.dirname(strip_path),
+                  os.path.abspath(os.path.join(HERE, "..", "gui")),
+                  strip_path)
+    ]
+    expect(all(refused) and os.path.isfile(strip_path)
+           and os.path.isdir(pack_root)
+           and os.path.isfile(ico) and os.path.isfile(png),
+           "cleanup does not delete pack assets")
+    scratch = tempfile.mkdtemp(prefix="nemo-paste-")
+    expect(nemo_ui.is_gui_temp_dir(scratch),
+           "a nemo-paste mkdtemp folder is a GUI temp dir")
+    expect(nemo_ui.remove_gui_temp_dir(scratch) and not os.path.isdir(scratch),
+           "cleanup may remove a real nemo-paste temp folder")
     missing = themes.get_theme("does-not-exist")
     expect(missing["id"] == "pixel" and any("not found" in n
                                             for n in missing["notes"]),
