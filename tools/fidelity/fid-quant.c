@@ -396,7 +396,7 @@ int main(int argc, char **argv)
                     else { tc.d = g_plan[p].d; tc.K = g_plan[p].K; tc.K2 = g_plan[p].K2; }
                     break;
                 }
-            if (t->ndim != 2 || c % FID_BLOCK != 0 || FID_BLOCK % tc.d != 0 || tc.d > 16 || tc.K > 65536) raw = 1;
+            if (t->ndim != 2 || tc.d <= 0 || c % FID_BLOCK != 0 || FID_BLOCK % tc.d != 0 || tc.d > 16 || tc.K > 65536) raw = 1;
             PqState fst;
             int have_fst = 0;
             if (state_in) {
@@ -410,6 +410,7 @@ int main(int argc, char **argv)
                 if (have_fst) { tc.d = fst.d; tc.K = fst.K; tc.K2 = fst.K2; }
             }
             if (raw) {
+                if (have_fst) pq_state_free(&fst);
                 tot_bits += 16.0 * t->count;
                 raw_scope_w += (double)t->count;
                 fprintf(rf, "%s\t%lld\t%lld\traw\t-\t-\t-\t%.0f\t16.0000\t0\t0\t-\t0\t-\n", t->name,

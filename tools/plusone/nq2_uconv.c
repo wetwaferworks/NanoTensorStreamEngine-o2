@@ -122,7 +122,12 @@ int main(int argc, char **argv) {
     if ((tstride > 1 || rsample > 0) && !stats) { fprintf(stderr, "--tensor-stride and --row-sample are for --stats-only (a pack must hold every row of every tensor)\n"); return 2; }
     if ((tstride > 1 || rsample > 0) && vdir) { fprintf(stderr, "--verify-against compares whole tensors; drop --tensor-stride / --row-sample\n"); return 2; }
     if (!ckpt || (!odir && !stats)) { fprintf(stderr, "need --ckpt and --out-dir (or --stats-only)\n"); return 2; }
-    int B[3], nb = 0; for (const char *p = bl; *p && nb < 3;) { int v = atoi(p); if (v != 4 && v != 6 && v != 8) { fprintf(stderr, "bits must be 4, 6 or 8\n"); return 2; } B[nb++] = v; while (*p && *p != ',') p++; if (*p) p++; }
+    int B[3], nb = 0; for (const char *p = bl; *p && nb < 3;) {
+        if (*p == ',') { fprintf(stderr, "empty --bits entry\n"); return 2; }
+        int v = atoi(p); if (v != 4 && v != 6 && v != 8) { fprintf(stderr, "bits must be 4, 6 or 8\n"); return 2; }
+        for (int i = 0; i < nb; i++) if (B[i] == v) { fprintf(stderr, "duplicate --bits %d\n", v); return 2; }
+        B[nb++] = v; while (*p && *p != ',') p++; if (*p) p++; }
+    if (nb == 0) { fprintf(stderr, "need at least one --bits width\n"); return 2; }
     /* the recipe entries, per width (neg is dropped at U8 with a note, never silently) */
     char ename[MAXE][64]; int ne = 0; char why[256];
     if (pool) { snprintf(ename[ne++], 64, "absmax"); char buf[512]; snprintf(buf, sizeof buf, "%s", pool);
@@ -201,6 +206,7 @@ int main(int argc, char **argv) {
         int R = LD.R, C = T[i].cols, NG = (C + 127) / 128; double dn = LD.dn, rscale = LD.rscale;
         l2d[T[i].cls] += dn; cw[T[i].cls] += (uint64_t)R * C;
         int *bad = calloc(R, sizeof(int)); uc_stats *st = malloc((size_t)R * sizeof(uc_stats));
+        if (!bad || !st) { fprintf(stderr, "out of memory\n"); goto fail; }
 #ifdef NQ2_GPU
         tp_load += now_s() - tq0; tq0 = now_s();
         int gres = gpu && gc_set_tensor(w, R, C) == 0; if (gpu && !gres) g_fail++;

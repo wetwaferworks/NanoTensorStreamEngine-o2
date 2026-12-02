@@ -321,9 +321,13 @@ static int fid_shard_open(FidShard *sh, const char *path)
         while (*c && *c != ']') {
             while (*c == ' ' || *c == ',') c++;
             if (*c == ']') break;
+            if (*c < '0' || *c > '9') { free(h); return -1; }
+            const char *c0 = c;
             uint64_t v = strtoull(c, (char **)&c, 10);
+            if (c == c0) { free(h); return -1; }
             if (t->ndim < 4) t->dims[t->ndim] = v;
             t->ndim++;
+            if (v && t->count > (UINT64_MAX / v)) { free(h); return -1; }
             t->count *= v;
         }
         const char *df = strstr(obj, "\"data_offsets\"");

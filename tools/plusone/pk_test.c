@@ -17,7 +17,8 @@ static uint64_t rnd(void) { uint64_t z = (g_rs += 0x9e3779b97f4a7c15ull); z = (z
 static float frand(void) { return (float)((rnd() >> 11) * (1.0 / 9007199254740992.0)) * 2.f - 1.f; }
 /* bf16-exact random weight with a heavy-ish tail */
 static float wrand(void) { float a = frand() + frand() + frand(); if ((rnd() & 63) == 0) a *= 8.f; uint32_t u; memcpy(&u, &a, 4); u &= 0xffff0000u; memcpy(&a, &u, 4); return a * 0.02f; }
-static const char *ALL[12] = {"S5:1/4", "S5:3/8", "S5:1/2", "S7:1/4", "S7:3/8", "S7:1/2", "S9c:1/4", "S9c:3/8", "S9c:1/2", "U5", "U7", "U9"};
+static const char *ALL[] = {"S5:1/4", "S5:3/8", "S5:1/2", "S7:1/4", "S7:3/8", "S7:1/2", "S9c:1/4", "S9c:3/8", "S9c:1/2", "U5", "U7", "U9", "U4M", "U6M"};
+#define NALL ((int)(sizeof ALL / sizeof ALL[0]))
 
 static void t_shapes(void) {
     char why[256]; pk_fmt F;
@@ -79,7 +80,7 @@ static void t_uniform_equiv(void) {
 /* every weight decodes to the nearest representable value (brute force over all codes) */
 static void t_nearest(void) {
     char why[256]; int cols = 777, NG = (cols + 127) / 128;
-    for (int f = 0; f < 12; f++) {
+    for (int f = 0; f < NALL; f++) {
         pk_fmt F; pk_fmt_parse(&F, ALL[f], why, sizeof why); long bad = 0, tie = 0;
         float *w = malloc(cols * 4), *d = malloc(cols * 4); uint8_t *cd = calloc(NG, F.gbytes); uint16_t *sc = calloc(NG, 2);
         for (int rep = 0; rep < 30; rep++) {
@@ -101,7 +102,7 @@ static void t_nearest(void) {
 }
 static void t_packing(void) {
     char why[256];
-    for (int f = 0; f < 12; f++) {
+    for (int f = 0; f < NALL; f++) {
         pk_fmt F; pk_fmt_parse(&F, ALL[f], why, sizeof why); long bad = 0;
         CHECK(F.bbytes == F.bits && F.gbytes == 16 * F.bits, "%s block %d bytes", ALL[f], F.bbytes);
         for (int rep = 0; rep < 2000; rep++) { int c[8], e[8]; uint8_t blk[16]; memset(blk, 0xA5, 16);
@@ -116,7 +117,7 @@ static void t_packing(void) {
 }
 static void t_rules(void) {
     char why[256]; float w[300]; uint8_t cd[3 * 144]; uint16_t sc[3]; float d[300];
-    for (int f = 0; f < 12; f++) {
+    for (int f = 0; f < NALL; f++) {
         pk_fmt F; pk_fmt_parse(&F, ALL[f], why, sizeof why);
         for (int k = 0; k < 300; k++) w[k] = wrand();
         for (int k = 0; k < 128; k++) w[k] = 0.f;                 /* group 0: all zero */
@@ -144,7 +145,7 @@ static void qjob(void *p, long lo, long hi) { qctx *q = p; int NG = (q->cols + 1
 static void t_threads(void) {
     char why[256]; int R = 64, C = 1000, NG = 8;
     float *w = malloc((size_t)R * C * 4); for (long k = 0; k < (long)R * C; k++) w[k] = wrand();
-    for (int f = 0; f < 12; f++) { pk_fmt F; pk_fmt_parse(&F, ALL[f], why, sizeof why);
+    for (int f = 0; f < NALL; f++) { pk_fmt F; pk_fmt_parse(&F, ALL[f], why, sizeof why);
         uint8_t *a = calloc((size_t)R * NG, F.gbytes), *b = calloc((size_t)R * NG, F.gbytes); uint16_t *sa = calloc(R * NG, 2), *sb = calloc(R * NG, 2);
         qctx q1 = {&F, w, C, a, sa}, q4 = {&F, w, C, b, sb}; pk_parallel(1, R, qjob, &q1); pk_parallel(4, R, qjob, &q4);
         CHECK(!memcmp(a, b, (size_t)R * NG * F.gbytes) && !memcmp(sa, sb, R * NG * 2), "%s: 1 vs 4 threads differ", ALL[f]);
@@ -190,7 +191,7 @@ static void poke(const char *p, long off, const void *v, int n) { FILE *f = xope
 static void peek(const char *p, long off, void *v, int n) { FILE *f = xopen(p, "rb"); fseek(f, off, SEEK_SET); fread(v, 1, n, f); fclose(f); }
 static void t_container(void) {
     char why[256], path[700], dmg[700];
-    for (int f = 0; f < 12; f++) {
+    for (int f = 0; f < NALL; f++) {
         pk_fmt F; pk_fmt_parse(&F, ALL[f], why, sizeof why); char suf[32]; pk_fmt_file(&F, suf, sizeof suf);
         snprintf(path, sizeof path, "%s/pktest-%s.nq2", g_dir, suf); snprintf(dmg, sizeof dmg, "%s/pktest-dmg.nq2", g_dir);
         char mp[720]; snprintf(mp, sizeof mp, "%smanifest", path); remove(path); remove(mp);

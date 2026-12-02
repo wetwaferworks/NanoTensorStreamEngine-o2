@@ -70,7 +70,7 @@ static void ajob(void *p, long lo, long hi) {
     }
 }
 static void rjob(void *p, long lo, long hi) {
-    rctx *X = p; int C = X->C, NG = X->NG, GB = up_gbytes(X->b); float *w = malloc((size_t)C * 4);
+    rctx *X = p; int C = X->C, NG = X->NG, GB = up_gbytes(X->b); float *w = malloc((size_t)C * 4); if (!w) return;
     for (long r = lo; r < hi; r++) {
         up_decode_row(X->cd + (size_t)r * NG * GB, X->sc + (size_t)r * NG, C, X->b, w);
         for (int v = 0; v < NV; v++) { double a = 0; float d = 0; const float *x = X->X[v]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];

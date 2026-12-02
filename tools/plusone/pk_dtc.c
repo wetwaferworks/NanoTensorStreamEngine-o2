@@ -71,7 +71,7 @@ static void ajob(void *p, long lo, long hi) {
 }
 /* ---- references on the independently decoded matrix ---- */
 static void rjob(void *p, long lo, long hi) {
-    ctx *X = p; int C = (int)X->T->cols, NG = (int)X->T->ngr; float *w = malloc((size_t)C * 4);
+    ctx *X = p; int C = (int)X->T->cols, NG = (int)X->T->ngr; float *w = malloc((size_t)C * 4); if (!w) return;
     for (long r = lo; r < hi; r++) {
         pk_decode_row(X->F, X->cd + (size_t)r * NG * X->F->gbytes, X->sc + (size_t)r * NG, C, w);
         for (int b = 0; b < NV; b++) { double a = 0; float d = 0; const float *x = X->X[b]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];

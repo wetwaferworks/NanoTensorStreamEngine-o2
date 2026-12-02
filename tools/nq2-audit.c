@@ -81,11 +81,49 @@ int main(int argc, char **argv)
     uint64_t n_blocks = rd_u64(sf);
     uint32_t n_books = 1;
     uint64_t *seg_blocks = NULL;
-    if (version == 2) {
+    uint32_t flags = 0, pq_d = 0, idxw = 1;
+    if (version == 2 || version == 3) {
         n_books = rd_u32(sf);
+        if (n_books == 0) { fprintf(stderr, "packed stream header has 0 segments\n"); return 1; }
         seg_blocks = (uint64_t *)malloc(sizeof(uint64_t) * n_books);
         if (!seg_blocks) { fprintf(stderr, "out of memory\n"); return 1; }
         for (uint32_t i = 0; i < n_books; i++) seg_blocks[i] = rd_u64(sf);
+        if (version == 3) {
+            (void)rd_u64(sf); /* generation */
+            flags = rd_u32(sf);
+            if ((flags & 1u) && (flags & 2u)) {
+                fprintf(stderr, "packed stream header sets both PQ (flag 1) and per-tensor blocks (flag 2); those are mutually exclusive\n");
+                return 1;
+            }
+            if (flags & 1u) {
+                pq_d = rd_u32(sf);
+                if (pq_d == 0 || block % pq_d != 0) {
+                    fprintf(stderr, "packed stream header has an invalid PQ subvector dim %u for block %u\n", pq_d, block);
+                    return 1;
+                }
+                idxw = block / pq_d;
+            }
+            if (flags & 2u) {
+                for (uint32_t i = 0; i < n_books; i++) {
+                    uint32_t tb = rd_u32(sf);
+                    if (tb == 0 || tb > 4096 || tb > block) {
+                        fprintf(stderr, "packed stream header has an unsupported per-tensor block %u\n", tb);
+                        return 1;
+                    }
+                }
+            }
+            if (flags & 4u) {
+                uint32_t n_raw = rd_u32(sf);
+                for (uint32_t i = 0; i < n_raw; i++) (void)rd_u32(sf);
+            }
+        }
+        { uint64_t sum = 0;
+          for (uint32_t i = 0; i < n_books; i++) {
+              if (seg_blocks[i] > n_blocks - sum) { fprintf(stderr, "segment lengths exceed the header's block count\n"); return 1; }
+              sum += seg_blocks[i];
+          }
+          if (sum != n_blocks) { fprintf(stderr, "segment lengths sum to %llu, not the header's %llu blocks\n",
+                  (unsigned long long)sum, (unsigned long long)n_blocks); return 1; } }
     } else if (version != 1) {
         fprintf(stderr, "unsupported format version %u\n", version);
         return 1;
@@ -102,14 +140,19 @@ int main(int argc, char **argv)
      * per block, after the header. The audit reads only the
      * index bytes, so a stream truncated inside the frames
      * used to pass while no engine could expand it. */
-    if (stream_bytes != header_bytes + n_blocks * 5) {
+    if (idxw == 0 || n_blocks > (UINT64_MAX - header_bytes) / (idxw + 4u)) {
+        fprintf(stderr, "packed stream header block count overflows the file size check\n");
+        return 1;
+    }
+    { uint64_t need = header_bytes + n_blocks * (idxw + 4u);
+      if (stream_bytes != need) {
         fprintf(stderr, "%s: stream is %llu bytes; header plus "
                 "%llu blocks of index+frame require %llu\n",
                 argv[1], (unsigned long long)stream_bytes,
                 (unsigned long long)n_blocks,
-                (unsigned long long)(header_bytes + n_blocks * 5));
+                (unsigned long long)need);
         return 1;
-    }
+    } }
 
     FILE *bf = fopen(argv[2], "rb");
     if (!bf) { fprintf(stderr, "cannot open %s\n", argv[2]); return 1; }
@@ -132,12 +175,12 @@ int main(int argc, char **argv)
                     "(bad magic)\n", argv[2]);
             return 1;
         }
-        if (version == 2) {
+        if (version == 2 || version == 3) {
             uint32_t bver = rd_u32(bf);
             uint32_t b_block = rd_u32(bf);
             uint32_t b_entries = rd_u32(bf);
             uint32_t b_books = rd_u32(bf);
-            if (bver != 2 || b_block != block
+            if (bver != version || b_block != block
                     || b_entries != entries || b_books != n_books) {
                 fprintf(stderr, "%s: book header (v%u, block "
                         "%u, entries %u, books %u) disagrees "
@@ -183,6 +226,7 @@ int main(int argc, char **argv)
     /* Per-book index histograms and the global first-order pair
      * counts. Pairs never cross a segment boundary: the previous
      * block of another tensor is not context. */
+    if (entries && n_books > (size_t)-1 / entries) { fprintf(stderr, "histogram size overflows\n"); return 1; }
     uint64_t *hist = (uint64_t *)calloc((size_t)n_books * entries,
                                         sizeof(uint64_t));
     uint64_t *pairs = (uint64_t *)calloc((size_t)entries * entries,
@@ -192,7 +236,8 @@ int main(int argc, char **argv)
     if (fseeko(sf, (off_t)header_bytes, SEEK_SET) != 0) {
         fprintf(stderr, "seek fail\n"); return 1;
     }
-    unsigned char buf[1 << 20];
+    unsigned char *buf = (unsigned char *)malloc(1u << 20);
+    if (!buf) { fprintf(stderr, "out of memory\n"); return 1; }
     for (uint32_t seg = 0; seg < n_books; seg++) {
         uint64_t left = (version == 2) ? seg_blocks[seg] : n_blocks;
         int prev = -1;
@@ -217,6 +262,7 @@ int main(int argc, char **argv)
             left -= got;
         }
     }
+    free(buf);
     fclose(sf);
 
     /* ---- entropies ---- */

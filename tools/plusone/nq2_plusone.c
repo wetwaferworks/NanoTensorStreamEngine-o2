@@ -27,6 +27,7 @@ static const char *cls_name[5] = {"mamba in_proj", "mamba out_proj", "mlp up_pro
 typedef struct { const pk_fmt *F; const float *w; int R, C, NG; uint8_t *cd; uint16_t *sc; double *err; int *bad; int *nz; } job;
 static void run_rows(void *p, long lo, long hi) {
     job *J = p; float *dec = malloc((size_t)J->C * 4);
+    if (!dec) return;
     for (long r = lo; r < hi; r++) {
         const float *wr = J->w + (size_t)r * J->C;
         if (!pk_row_ok(wr, J->C)) { J->bad[r] = 1; continue; }
@@ -46,7 +47,14 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: nq2_plusone --ckpt DIR --out-dir DIR --formats LIST [--name N] [--threads T] [--stats-only] [--tsv FILE] [--max-tensors N]\n"); return 2; } }
     if (!ckpt || (!odir && !stats) || !fl) { fprintf(stderr, "need --ckpt, --formats and --out-dir (or --stats-only)\n"); return 2; }
     pk_fmt F[MAXF]; int nf = 0; char why[512];
-    { char buf[1024]; snprintf(buf, sizeof buf, "%s", fl); for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) { if (nf >= MAXF) { fprintf(stderr, "at most %d formats\n", MAXF); return 2; } if (pk_fmt_parse(&F[nf], t, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; } nf++; } }
+    { char buf[1024]; snprintf(buf, sizeof buf, "%s", fl); for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+        if (!t[0]) { fprintf(stderr, "empty --formats entry\n"); return 2; }
+        if (nf >= MAXF) { fprintf(stderr, "at most %d formats\n", MAXF); return 2; }
+        if (pk_fmt_parse(&F[nf], t, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; }
+        char n0[32], n1[32]; pk_fmt_name(&F[nf], n0, sizeof n0);
+        for (int i = 0; i < nf; i++) { pk_fmt_name(&F[i], n1, sizeof n1); if (!strcmp(n0, n1)) { fprintf(stderr, "duplicate --formats %s\n", n0); return 2; } }
+        nf++; }
+      if (nf == 0) { fprintf(stderr, "need at least one --formats entry\n"); return 2; } }
     nemo_checkpoint cp; if (nemo_checkpoint_open(&cp, ckpt)) { fprintf(stderr, "cannot open checkpoint %s\n", ckpt); return 1; }
     static char names[NEMO_LAYERS * 4][160]; const char *np[NEMO_LAYERS * 4]; uint32_t rows[NEMO_LAYERS * 4], cols[NEMO_LAYERS * 4]; int cls[NEMO_LAYERS * 4], n = 0;
     for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
@@ -67,6 +75,7 @@ int main(int argc, char **argv) {
         for (size_t k = 0; k < (size_t)R * C; k++) dn += (double)w[k] * w[k];
         l2d[cls[i]] += dn; cw[cls[i]] += (uint64_t)R * C; tw += (uint64_t)R * C;
         double *err = malloc((size_t)R * 8); int *bad = calloc(R, 4), *nz = calloc(R, 4);
+        if (!err || !bad || !nz) { fprintf(stderr, "out of memory\n"); return 1; }
         for (int f = 0; f < nf; f++) {
             size_t cb = (size_t)R * NG * F[f].gbytes, sb = (size_t)R * NG * 2; uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb); if (!cd || !sc) { fprintf(stderr, "out of memory\n"); return 1; }
             memset(bad, 0, R * 4); memset(nz, 0, R * 4);

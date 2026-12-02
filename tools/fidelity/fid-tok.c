@@ -30,8 +30,9 @@ static char *slurp(const char *path, size_t *len)
     if (!f) return NULL;
     size_t cap = 1 << 16, n = 0;
     char *b = (char *)malloc(cap + 1);
+    if (!b) { fclose(f); return NULL; }
     for (;;) {
-        if (n == cap) { cap *= 2; b = (char *)realloc(b, cap + 1); if (!b) { fclose(f); return NULL; } }
+        if (n == cap) { cap *= 2; char *nb = (char *)realloc(b, cap + 1); if (!nb) { free(b); fclose(f); return NULL; } b = nb; }
         size_t r = fread(b + n, 1, cap - n, f);
         if (r == 0) break;
         n += r;

@@ -48,6 +48,7 @@ int main(int argc, char **argv)
         return 1;
     }
     int64_t rows = (int64_t)(sz / (uint64_t)(dim * 4));
+    if (rows <= 0) { fprintf(stderr, "%s: no rows\n", in); return 1; }
     const int64_t R = 512;
     float *X = (float *)fid_alloc((size_t)R * dim * sizeof(float));
     float *XT = (float *)fid_alloc((size_t)R * dim * sizeof(float));

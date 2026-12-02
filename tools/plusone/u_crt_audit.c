@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
     if (syn) {
         if (syn != 4 && syn != 6 && syn != 8) { fprintf(stderr, "--synthetic wants 4, 6 or 8\n"); return 2; }
         bits = syn; const int Cs[4] = {4480, 8192, 15680, 32768};
-        for (int t = 0; t < 4; t++) { int C = Cs[t], NG = (C + 127) / 128; aud A; memset(&A, 0, sizeof A); float *w = malloc(C * 4), *x = malloc(C * 4); uint8_t *cd = malloc((size_t)NG * up_gbytes(bits)); uint16_t *sc = malloc(NG * 2);
+        for (int t = 0; t < 4; t++) { int C = Cs[t], NG = (C + 127) / 128; aud A; memset(&A, 0, sizeof A); float *w = malloc(C * 4), *x = malloc(C * 4); uint8_t *cd = malloc((size_t)NG * up_gbytes(bits)); uint16_t *sc = malloc(NG * 2); if (!w || !x || !cd || !sc) { fprintf(stderr, "out of memory\n"); return 1; }
             for (int r = 0; r < rows; r++) { for (int k = 0; k < C; k++) w[k] = gauss() * 0.02f * ((rnd() & 255) == 0 ? 6.f : 1.f); up_quant_row(w, C, bits, cd, sc); for (int v = 0; v < nv; v++) { make_x(x, C, spread); audit_row(cd, sc, C, bits, x, &A); } }
             char nm[64]; snprintf(nm, sizeof nm, "synthetic K = %d", C); report(nm, bits, &A); add(&T, &A); free(w); free(x); free(cd); free(sc); }
     } else {
@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
         int nt = (int)P.n < maxt ? (int)P.n : maxt;
         for (int i = 0; i < nt; i++) {
             const up_tensor *t = &P.t[i]; int C = (int)t->cols, NG = (int)t->ngr, GB = up_gbytes(bits), R = (int)t->rows < rows ? (int)t->rows : rows; aud A; memset(&A, 0, sizeof A);
-            uint8_t *cd = malloc((size_t)NG * GB); uint16_t *sc = malloc((size_t)NG * 2); float *x = malloc((size_t)C * 4);
+            uint8_t *cd = malloc((size_t)NG * GB); uint16_t *sc = malloc((size_t)NG * 2); float *x = malloc((size_t)C * 4); if (!cd || !sc || !x) { fprintf(stderr, "out of memory\n"); return 1; }
             for (int r = 0; r < R; r++) {
                 long row = (long)((uint64_t)r * t->rows / (uint64_t)R);   /* rows spread over the tensor */
                 if (FSEEK(f, (long long)(t->coff + (uint64_t)row * NG * GB), SEEK_SET) || fread(cd, 1, (size_t)NG * GB, f) != (size_t)NG * GB) { fprintf(stderr, "read failed\n"); return 1; }
