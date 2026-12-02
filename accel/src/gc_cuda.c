@@ -189,7 +189,7 @@ static char *rtc_build(int major, int minor, int real, char *why, size_t wl)
         if (ls > 1 && ls < 1u << 20) { char *full = malloc(ls); if (full && !rtc.nvrtcGetProgramLog(p, full)) snprintf(log, sizeof log, "%s", full); free(full); }
         snprintf(why, wl, "NVRTC compile for %s failed: %.700s", arch + 19, log); rtc.nvrtcDestroyProgram(&p); return NULL;
     }
-    size_t sz = 0; char *img = NULL; nvrtcResult gr;
+    size_t sz = 0; char *img = NULL; nvrtcResult gr = (nvrtcResult)1;
     if (real) {
         if (!rtc.nvrtcGetCUBINSize || !rtc.nvrtcGetCUBIN) { rtc.nvrtcDestroyProgram(&p); snprintf(why, wl, "NVRTC has no cubin output"); return NULL; }
         gr = rtc.nvrtcGetCUBINSize(p, &sz); if (!gr && sz && (img = malloc(sz))) gr = rtc.nvrtcGetCUBIN(p, img);
@@ -213,10 +213,14 @@ int gc_init(int device, char *why, size_t wl)
     if ((r = cu.cuDevicePrimaryCtxRetain(&g_ctx, g_dev))) { cu_err(r, "context", why, wl); gc_shutdown(); return -1; }
     g_ctx_retained = 1;
     if ((r = cu.cuCtxSetCurrent(g_ctx))) { cu_err(r, "cuCtxSetCurrent", why, wl); gc_shutdown(); return -1; }
-    char why2[1000] = ""; char *img = rtc_build(major, minor, 1, why2, sizeof why2);
-    if (!img) img = rtc_build(major, minor, 0, why, wl);
+    char why2[1000] = ""; int used_cubin = 1; char *img = rtc_build(major, minor, 1, why2, sizeof why2);
+    if (!img) { used_cubin = 0; img = rtc_build(major, minor, 0, why, wl); }
     if (!img) { gc_shutdown(); return -1; }
-    r = cu.cuModuleLoadData(&g_mod, img); free(img);
+    r = cu.cuModuleLoadData(&g_mod, img); free(img); img = NULL;
+    if (r && used_cubin) {
+        img = rtc_build(major, minor, 0, why, wl);
+        if (img) { r = cu.cuModuleLoadData(&g_mod, img); free(img); img = NULL; }
+    }
     if (r) { cu_err(r, "cuModuleLoadData", why, wl); gc_shutdown(); return -1; }
     if ((r = cu.cuModuleGetFunction(&g_fu, g_mod, "k_upick")) || (r = cu.cuModuleGetFunction(&g_fp, g_mod, "k_ppick"))) { cu_err(r, "cuModuleGetFunction", why, wl); gc_shutdown(); return -1; }
     if ((r = cu.cuStreamCreate(&g_st, CU_STREAM_NON_BLOCKING))) { cu_err(r, "cuStreamCreate", why, wl); gc_shutdown(); return -1; }
@@ -244,6 +248,7 @@ void gc_shutdown(void)
     d_w = d_h0 = d_out = d_tele = d_sv = 0; c_w = c_h0 = c_out = 0; h_stage = NULL; c_stage = 0; g_st = NULL; g_mod = NULL;
     g_ctx_retained = 0; g_ctx = NULL;
     dl_close(g_lib_rtc); g_lib_rtc = NULL; dl_close(g_lib_cu); g_lib_cu = NULL;
+    memset(&cu, 0, sizeof cu); memset(&rtc, 0, sizeof rtc);
     g_ready = 0;
 }
 static int grow(CUdeviceptr *p, size_t *cap, size_t want)
@@ -266,7 +271,7 @@ static int grow_stage(size_t want)
 static int g_nt = 1;
 void gc_set_threads(int nt) { g_nt = nt < 1 ? 1 : nt > 64 ? 64 : nt; }
 typedef struct { const uint32_t *u; uint16_t *s; size_t lo, hi; uint32_t low; } packjob;
-static void pack_slice(packjob *j) { uint32_t a = 0; const uint32_t *u = j->u; uint16_t *s = j->s; for (size_t k = j->lo; k < j->hi; k++) { a |= u[k]; s[k] = (uint16_t)(u[k] >> 16); } j->low = a & 0xffffu; }
+static void pack_slice(packjob *j) { uint32_t a = 0; const uint32_t *u = j->u; uint16_t *s = j->s; for (size_t k = j->lo; k < j->hi; k++) { uint32_t uk; memcpy(&uk, u + k, sizeof uk); a |= uk; s[k] = (uint16_t)(uk >> 16); } j->low = a & 0xffffu; }
 #ifdef _WIN32
 static DWORD WINAPI pack_run(LPVOID p) { pack_slice((packjob *)p); return 0; }
 #else
@@ -301,7 +306,7 @@ int gc_set_tensor(const float *w, int rows, int cols)
     for (size_t k = 0; k < nw && bf; k += g_chunk) {
         size_t e = k + g_chunk < nw ? k + g_chunk : nw;
         if (pack_par(u, s, k, e, g_nt)) { bf = 0; break; }
-        if (cu.cuMemcpyHtoDAsync(d_w + k * 2, s + k, (e - k) * 2, g_st)) return -1;
+        if (cu.cuMemcpyHtoDAsync(d_w + k * 2, s + k, (e - k) * 2, g_st)) { cu.cuStreamSynchronize(g_st); return -1; }
     }
     if (cu.cuStreamSynchronize(g_st)) return -1;
     if (!bf) { size_t bytes = nw * 4;

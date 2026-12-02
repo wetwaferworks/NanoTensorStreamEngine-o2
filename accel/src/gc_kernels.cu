@@ -313,6 +313,7 @@ __device__ void run_group(const gc_args &a, gc_warp &S, const float *sv, u64 *tl
                 }
             }
             t_b++;
+            if (!isfinite(f)) { cpu = 1; break; }
             if (lo_of(f) > U) alive = 0;
             if (cls == 2 && (c > a.clip_n || mx > a.clip_s)) alive = 0;
         }

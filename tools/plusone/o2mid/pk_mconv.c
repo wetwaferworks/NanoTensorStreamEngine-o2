@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
     int want[5] = {1, 1, 1, 1, 1};
     if (only) { memset(want, 0, sizeof want); char b[256]; snprintf(b, sizeof b, "%s", only); for (char *t = strtok(b, ","); t; t = strtok(NULL, ",")) { int ok = 0; for (int c = 0; c < 5; c++) if (!strcmp(t, cls_key[c])) { want[c] = 1; ok = 1; } if (!ok) { fprintf(stderr, "unknown class %s\n", t); return 2; } } }
     pk_fmt F[MAXF]; int nf = 0; char why[512];
-    { char buf[256]; snprintf(buf, sizeof buf, "%s", fl); for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) { if (nf >= MAXF || pk_fmt_parse(&F[nf], t, why, sizeof why)) { fprintf(stderr, "%s\n", nf >= MAXF ? "too many formats" : why); return 2; }
+    { char buf[256]; snprintf(buf, sizeof buf, "%s", fl); for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) { if (!t[0] || nf >= MAXF || pk_fmt_parse(&F[nf], t, why, sizeof why)) { fprintf(stderr, "%s\n", !t[0] ? "empty --format entry" : nf >= MAXF ? "too many formats" : why); return 2; }
         if (F[nf].kind == PK_U) { fprintf(stderr, "%s: the U controls are the U series; use nq2_uconv\n", t); return 2; } nf++; } }
     pk_pack V; int vok = 0; if (vp) { if (pk_open(&V, vp, why, sizeof why)) { fprintf(stderr, "--verify-against: %s\n", why); return 1; } vok = 1; }
     nemo_checkpoint cp; if (nemo_checkpoint_open(&cp, ckpt)) { fprintf(stderr, "cannot open checkpoint %s\n", ckpt); return 1; }
@@ -247,8 +247,10 @@ int main(int argc, char **argv) {
                 tp_abs += now_s() - tq1; tq1 = now_s();
                 const pk_fmt *Ff = &F[f]; int nv = Ff->nval;
                 gc_popt go = {nv, (float)Ff->sv[nv - 1], (float)Ff->sv[0], (float)(Ff->sv[nv - 1] - Ff->sv[nv - 2]), Ff->inv_unit, Ff->vtop, Ff->sv, O.clip_n, O.clip_s, O.wlo, O.whi};
-                if (gc_ppick(&go, sc, (gc_pick *)pick) == 0) { J.pk = pick; J.phase = 2; }
-                else { g_fail++; J.phase = 0; fprintf(stderr, "note: CUDA lane failed on %s; this format runs on the CPU\n", names[i]); }
+                { int anybad = 0; for (int r = 0; r < R; r++) if (bad[r]) anybad = 1;
+                  if (anybad) J.phase = 0;
+                  else if (gc_ppick(&go, sc, (gc_pick *)pick) == 0) { J.pk = pick; J.phase = 2; }
+                  else { g_fail++; J.phase = 0; fprintf(stderr, "note: CUDA lane failed on %s; this format runs on the CPU\n", names[i]); } }
                 tp_lane += now_s() - tq1;
             }
             if (J.pk && gpu_verify) {   /* the CPU scan into separate buffers, compared byte for byte */
