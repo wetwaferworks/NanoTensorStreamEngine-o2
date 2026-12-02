@@ -206,13 +206,13 @@ int main(int argc, char **argv) {
         const nemo_tensor_info *ti = nemo_find(&cp, names[n]); if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", names[n]); return 1; }
         cols[n] = (uint32_t)ti->shape[ti->ndim - 1]; rows[n] = (uint32_t)(ti->count / cols[n]); cls[n] = c; np[n] = names[n]; n++; } }
     if (n > maxt) n = maxt;
-    static pk_writer W[MAXF]; char path[MAXF][1200];
+    static pk_writer W[MAXF]; char path[MAXF][1200]; FILE *T = NULL;
     if (!stats) for (int f = 0; f < nf; f++) {
         char suf[32]; pk_fmt_file(&F[f], suf, sizeof suf);
         snprintf(path[f], sizeof path[f], "%s/%s-%s%s%s%s.nq2", odir, nm, suf, O.search ? "-" : "", O.search ? rec : "", only ? "-only-" : "");
         if (only) { size_t L = strlen(path[f]) - 4; char b[256]; snprintf(b, sizeof b, "%s", only); for (char *p = b; *p; p++) if (*p == ',') *p = '-'; snprintf(path[f] + L, sizeof path[f] - L, "%s.nq2", b); }
         if (pk_writer_begin(&W[f], path[f], &F[f], (uint32_t)n, np, rows, cols, why, sizeof why)) { fprintf(stderr, "refusing: %s\n", why); goto fail; } }
-    FILE *T = tsv ? fopen(tsv, "w") : NULL; if (tsv && !T) { fprintf(stderr, "cannot write %s\n", tsv); goto fail; }
+    T = tsv ? fopen(tsv, "w") : NULL; if (tsv && !T) { fprintf(stderr, "cannot write %s\n", tsv); goto fail; }
     if (T) fprintf(T, "tensor\tclass\trows\tcols\tformat\trecipe\trel_l2\trel_l2_absmax\tgroups\tchanged\tclip_groups\tclip_weights\tclip_steps_max\tclip_rel_max\treverted\n");
     mstat tot[MAXF][5]; memset(tot, 0, sizeof tot); static mstat tlog[MAXF][NEMO_LAYERS * 4]; double l2d[5] = {0}; uint64_t tw = 0; double t0 = now_s(); int vsame = 0, vdiff = 0;
     for (int i = 0; i < n; i++) {
