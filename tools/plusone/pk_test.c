@@ -126,7 +126,7 @@ static void t_rules(void) {
         int zero = 1; for (int k = 0; k < 256; k++) if (d[k] != 0.f) zero = 0;
         CHECK(zero, "%s: zero and underflow groups must decode to 0", ALL[f]);
         CHECK(sc[1] == 0, "%s: underflow group scale must be stored as 0", ALL[f]);
-        if (F.kind == PK_S) CHECK(sc[0] == 0 && nz == 2, "%s: zero group scale 0 (nz %d)", ALL[f], nz);
+        if (F.kind == PK_S || F.kind == PK_M) CHECK(sc[0] == 0 && nz == 2, "%s: zero group scale 0 (nz %d)", ALL[f], nz);
         else CHECK(sc[0] == 0x3C00 && nz == 1, "%s: U zero group keeps the U-series scale 1.0 (nz %d)", ALL[f], nz);
         pk_tensor T; memset(&T, 0, sizeof T); strcpy(T.name, "t"); T.rows = 1; T.cols = 300; T.ngr = 3;
         CHECK(!pk_check_tensor(&F, &T, cd, sc, why, sizeof why), "%s: deep check of a fresh row: %s", ALL[f], why);
