@@ -71,7 +71,14 @@ static void cert_tests(void)
     memset(&c, 0xA5, sizeof c);
     CHECK(ntse_i8_gemm_ref(NULL, NULL, NULL, 1, 1, 8, 1, 0, &c) == NTSE_I8_E_ARG
           && c.why[0] != 0 && (unsigned char)c.why[0] != 0xA5u,
-          "invalid arguments fill why");
+          "missing output fills why");
+    {
+        int64_t ytmp = 0;
+        memset(&c, 0xA5, sizeof c);
+        CHECK(ntse_i8_gemm_ref(NULL, NULL, &ytmp, 1, 1, 8, 1, 0, &c) == NTSE_I8_E_ARG
+              && c.why[0] != 0 && (unsigned char)c.why[0] != 0xA5u,
+              "invalid arguments fill why");
+    }
     char hex[65];
     ntse_i8_sha256_hex("abc", 3, hex);
     CHECK(!strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "sha256 abc");

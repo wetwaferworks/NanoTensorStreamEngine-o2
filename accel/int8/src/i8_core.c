@@ -124,12 +124,19 @@ int ntse_i8_certify(int amax, int bmax, int64_t K, int64_t chunk_cap,
     return NTSE_I8_OK;
 }
 
+static void cert_arg(ntse_i8_cert *c)
+{
+    if (!c) return;
+    memset(c, 0, sizeof *c);
+    snprintf(c->why, sizeof c->why, "invalid arguments");
+}
+
 static int scan_certify(const int8_t *A, const int8_t *B, int M, int N,
                         int64_t K, int64_t chunk_cap, ntse_i8_cert *c)
 {
     if (c) memset(c, 0, sizeof *c);
     if (!A || !B || M < 0 || N < 0 || K < 0) {
-        if (c) snprintf(c->why, sizeof c->why, "invalid arguments");
+        cert_arg(c);
         return NTSE_I8_E_ARG;
     }
     int am = ntse_i8_absmax(A, (size_t)M * (size_t)K);
@@ -545,7 +552,7 @@ int ntse_i8_gemm_ref(const int8_t *A, const int8_t *B, int64_t *Y, int M,
                      ntse_i8_cert *cert)
 {
     ntse_i8_cert c;
-    if (!Y) return NTSE_I8_E_ARG;
+    if (!Y) { cert_arg(&c); if (cert) *cert = c; return NTSE_I8_E_ARG; }
     int rc = scan_certify(A, B, M, N, K, chunk_cap, &c);
     c.chunk = test_noflush(c.chunk, K);
     if (cert) *cert = c;
@@ -681,7 +688,7 @@ int ntse_i8_gemm(ntse_i8_ctx *c, const int8_t *A, const int8_t *B,
                  int64_t *Y, int M, int N, int64_t K, int64_t chunk_cap,
                  ntse_i8_cert *cert)
 {
-    if (!c || !Y) return NTSE_I8_E_ARG;
+    if (!c || !Y) { cert_arg(cert); return NTSE_I8_E_ARG; }
     if (c->lane == NTSE_I8_LANE_CPU) {
         c->path = ntse_i8_cpu_kernel();
         return ntse_i8_gemm_ref(A, B, Y, M, N, K, c->threads, chunk_cap, cert);
