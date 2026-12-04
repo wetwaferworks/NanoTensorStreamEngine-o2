@@ -7,7 +7,7 @@ C build (`build.bat`, `tools/`, `littlenemo/`) contains no accel code; nothing
 outside `accel/` depends on it. Direction and idea: JD. Lane proposals and the
 measurement list: Gizmo. NTSE, nq2 and Little Nemo: Elfie. Co-implemented by
 Cortana. The full lab notebook, with every receipt, is
-[accel/README.md](../accel/README.md); this guide is the map.
+[accel/README.md](../../main/accel/README.md); this guide is the map.
 
 ## The three lanes
 

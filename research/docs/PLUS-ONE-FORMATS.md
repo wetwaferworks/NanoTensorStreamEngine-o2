@@ -214,7 +214,7 @@ The experiment report by Elfie (Muse Wonder), registrar, records three results t
 
 ## 8. Tools, build and tests
 
-All tools are pure C in `tools/plusone/` ([README](../tools/plusone/README.md)).
+All tools are pure C in `tools/plusone/` ([README](../../main/tools/plusone/README.md)).
 
 | Tool | What it does |
 |---|---|

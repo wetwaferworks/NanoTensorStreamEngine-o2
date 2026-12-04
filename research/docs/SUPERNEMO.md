@@ -2,7 +2,7 @@
 
 Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX.
 
-SuperNemo is NVIDIA's Nemotron 3.5 Super VL (120B-A12B): a hybrid Mamba, attention and mixture-of-experts model with a vision tower. Each of its MoE layers holds 512 small expert networks and each token uses 22 of them, so one token touches about 880 experts. The engine in `supernemo/` is pure C99 with zero mutexes, reads the packed model from disk, and speaks the same chat protocol as Little Nemo. This page is the plain-language overview. The detailed guides are [supernemo/README.md](../supernemo/README.md) and [supernemo/GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md); how much intelligence survives is in [INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md).
+SuperNemo is NVIDIA's Nemotron 3.5 Super VL (120B-A12B): a hybrid Mamba, attention and mixture-of-experts model with a vision tower. Each of its MoE layers holds 512 small expert networks and each token uses 22 of them, so one token touches about 880 experts. The engine in `supernemo/` is pure C99 with zero mutexes, reads the packed model from disk, and speaks the same chat protocol as Little Nemo. This page is the plain-language overview. The detailed guides are [supernemo/README.md](../../experiments/supernemo/README.md) and [supernemo/GPU-EXPERT-STREAM.md](../../experiments/supernemo/GPU-EXPERT-STREAM.md); how much intelligence survives is in [INTELLIGENCE-RETENTION.md](INTELLIGENCE-RETENTION.md).
 
 ## The pieces
 
@@ -102,7 +102,7 @@ The tokens (`red`, `,`, ` green`, `,`, ` blue`) are identical in all three runs,
 
 Every option below is meant to be exact: it changes where bytes come from or how work is ordered, never the arithmetic. `test_sn_r32` (pinning, whole-prompt prefill, unbuffered reads and their prefill windows, the fp32 router) and `test_sn_dread` (unbuffered reads, the sequential-scan hint) check that on the tiny packs, and every option measured on the real pack gave the same tokens there (token SHA-256). `SN_XS_BIGREAD`, `SN_XS_READAHEAD` and `SN_XS_OVERLAP` have no test of their own yet. Following JD's rule, an option that is verified to give identical results and is measured to be faster is on by default with an off switch; everything else is opt-in.
 
-Command-line switches are in the [engine guide](../supernemo/README.md#speed-features-dtc-hot-expert-cache-gpu-expert-stream-speculative-decoding) and the [GPU expert stream guide](../supernemo/GPU-EXPERT-STREAM.md#switches). The environment options are these. An option set to `1` means the variable's value is exactly `1`.
+Command-line switches are in the [engine guide](../../experiments/supernemo/README.md#speed-features-dtc-hot-expert-cache-gpu-expert-stream-speculative-decoding) and the [GPU expert stream guide](../../experiments/supernemo/GPU-EXPERT-STREAM.md#switches). The environment options are these. An option set to `1` means the variable's value is exactly `1`.
 
 ### On by default (CPU lane)
 
@@ -180,9 +180,9 @@ How SuperNemo's decode speed moved on this machine (Intel Core i5-12450H, 16 GB 
 
 | date | lane and settings | decode tok/s | record |
 |---|---|---|---|
-| 2026-11-27 | dense GPU lane (`--gpu-mb 3000`), before and after the GPU expert stream, 12 threads, single runs | 0.092 to 0.154 before, 0.104 to 0.253 after | [GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md#speed-and-memory-on-this-machine) |
-| 2026-11-27 | stream-only lane (`--gpu-mb 0`): 1,684 slots, then capped at 300 | 0.030, then 0.054 to 0.060 | [GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md) |
-| 2026-11-28, Round 7 | dense GPU lane, MTP on, early fetch mode 4, 8 threads, 17-token reply | median 0.183 (early fetch off: 0.189); single runs of these two settings 0.150 to 0.352 | [round 7 receipts](../littlenemo/tests/quiz/receipts/2026-11-27/supernemo/GPUSTREAM-ROUND7.md) |
+| 2026-11-27 | dense GPU lane (`--gpu-mb 3000`), before and after the GPU expert stream, 12 threads, single runs | 0.092 to 0.154 before, 0.104 to 0.253 after | [GPU-EXPERT-STREAM.md](../../experiments/supernemo/GPU-EXPERT-STREAM.md#speed-and-memory-on-this-machine) |
+| 2026-11-27 | stream-only lane (`--gpu-mb 0`): 1,684 slots, then capped at 300 | 0.030, then 0.054 to 0.060 | [GPU-EXPERT-STREAM.md](../../experiments/supernemo/GPU-EXPERT-STREAM.md) |
+| 2026-11-28, Round 7 | dense GPU lane, MTP on, early fetch mode 4, 8 threads, 17-token reply | median 0.183 (early fetch off: 0.189); single runs of these two settings 0.150 to 0.352 | [round 7 receipts](../../main/littlenemo/tests/quiz/receipts/2026-11-27/supernemo/GPUSTREAM-ROUND7.md) |
 | 2026-11-30 | CPU lane before the read options, 8 threads, short prompt, 4 new tokens, cache 1024 MB | 0.176 to 0.188 | [table above](#cpu-lane-read-options-real-world) |
 | 2026-12-01 | CPU lane unpinned (default fallback or `SN_XS_PIN=0`), same prompt, cache 512 MB | 0.189 to 0.191 | [table above](#cpu-lane-read-options-real-world) |
 | 2026-12-01 | CPU lane, 17-token reply, cache 512 MB | 0.213 unpinned, 0.2695 pinned; 0.269 and 0.272 pinned in a later pair (margin 0) | [table above](#cpu-lane-read-options-real-world) |

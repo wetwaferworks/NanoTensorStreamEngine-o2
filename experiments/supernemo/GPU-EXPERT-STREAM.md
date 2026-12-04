@@ -69,7 +69,7 @@ with `SN_XS_PREFETCH=0`, `SN_XS_PINNED=0` and `SN_XS_SLOTCAP=0`.
 Two more staging options exist, both off by default and not yet measured or covered by a test of their own:
 `SN_XS_READAHEAD=1` reads the next expert for a lane ahead of time, and `SN_XS_OVERLAP=1` issues the staging reads as one wave
 so pack reads overlap the card's compute. Every SuperNemo option is listed in
-[docs/SUPERNEMO.md](../docs/SUPERNEMO.md#runtime-options).
+[docs/SUPERNEMO.md](../../research/docs/SUPERNEMO.md#runtime-options).
 
 The stream needs DTC on (the default) and replaces the older VRAM expert tier (`--gpu-cache-mb`), which is ignored while the
 stream is on. If anything on the card fails mid-run the engine finishes that layer on the CPU, prints a note on stderr and

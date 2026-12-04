@@ -17,7 +17,7 @@ attention layers** (at indices 14, 21, 30 and 39), hidden width 4480, vocabulary
 131072 with an untied `lm_head`, epsilon 1e-5 everywhere, BOS 1, EOS 12, PAD 0.
 Every block has the same shape: RMSNorm, one mixer, residual add. The exact math
 the engine reproduces is in
-[littlenemo/BLOCK-MATH-SPEC.md](../littlenemo/BLOCK-MATH-SPEC.md), derived from
+[littlenemo/BLOCK-MATH-SPEC.md](../../main/littlenemo/BLOCK-MATH-SPEC.md), derived from
 NVIDIA's reference implementation and verified against hand-computed fixtures.
 
 ### Mamba-2 forward (27 layers)
@@ -117,7 +117,7 @@ and `TOK` streams. Nothing is estimated beyond the existing, labeled `gbs`.
 
 The engine speaks a line protocol (v2, plus the backward-compatible v3
 extensions) on stdin and stdout, or over TCP. Every message type is documented in
-[littlenemo/PROTOCOL.md](../littlenemo/PROTOCOL.md) and indexed in [GUI.md](GUI.md).
+[littlenemo/PROTOCOL.md](../../main/littlenemo/PROTOCOL.md) and indexed in [GUI.md](GUI.md).
 
 ### The engine pool
 
@@ -130,7 +130,7 @@ bit-identical to the single-lane path ([ZERO-MUTEX.md](ZERO-MUTEX.md)).
 - The full checkpoint is downloaded, validated, and the engine prints READY on it.
   In the 2026-11-26 bench session the real engine held a chat and a 10-question quiz
   scored 10 of 10 (the exact prompts, grading rules and runner are in [LITTLE-NEMO-QUIZ.md](LITTLE-NEMO-QUIZ.md)). A tokenizer-based evaluation over a fixed passage (teacher-forced top-1/top-5, first divergence, perplexity, and decoded-text agreement) is in [LITTLE-NEMO-TOKENEVAL.md](LITTLE-NEMO-TOKENEVAL.md). The earlier
-  raw-scaffold battery in [LITTLE-NEMO.md](../LITTLE-NEMO.md) recorded France and
+  raw-scaffold battery in [LITTLE-NEMO.md](../../main/LITTLE-NEMO.md) recorded France and
   Japan passed.
 - It runs the raw bf16 weights on the CPU at about **0.07 tokens/s**: each token
   reads the whole raw checkpoint (roughly 18 GB for 9 billion parameters) from disk
@@ -155,7 +155,7 @@ The 2026-11-24 reviews by Gizmo and Archie (whole-geometry validation, coherent
 state commitment, and the false SIMD verification), and Codex (Astra 6.2) on
 2026-11-25 (the tokenizer's pre-tokenizer, an instruction-set-clean scalar
 fallback, committing a capped turn's final token with the hidden-only step, and
-shard-size capture). Details are in [LITTLE-NEMO.md](../LITTLE-NEMO.md).
+shard-size capture). Details are in [LITTLE-NEMO.md](../../main/LITTLE-NEMO.md).
 
 ## Troubleshooting
 

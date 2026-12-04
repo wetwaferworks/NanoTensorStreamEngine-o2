@@ -1,6 +1,6 @@
 # parakeet-c: native Windows speech runtime for Nemo-family dictation
 
-Engineering notes for `parakeet-c` (2026-11-26). Idea and shape: JD. User guide: [docs/DICTATION.md](../docs/DICTATION.md).
+Engineering notes for `parakeet-c` (2026-11-26). Idea and shape: JD. User guide: [docs/DICTATION.md](../../research/docs/DICTATION.md).
 
 ## What it is
 A pure-C11 runtime (plus WASAPI COM calls) that runs NVIDIA **Parakeet TDT 0.6B v2**

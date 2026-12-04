@@ -8,9 +8,9 @@ that session, documented in [ACCEL-CUDA.md](ACCEL-CUDA.md); they are not
 a guarantee on another machine.
 
 Exact prompts, expected answers and the published pack first lines live in
-[`littlenemo/tests/quiz/questions.json`](../littlenemo/tests/quiz/questions.json).
-The first-line grader is [`grade.py`](../littlenemo/tests/quiz/grade.py).
-The runner is [`run_quiz.py`](../littlenemo/tests/quiz/run_quiz.py). No
+[`littlenemo/tests/quiz/questions.json`](../../main/littlenemo/tests/quiz/questions.json).
+The first-line grader is [`grade.py`](../../main/littlenemo/tests/quiz/grade.py).
+The runner is [`run_quiz.py`](../../main/littlenemo/tests/quiz/run_quiz.py). No
 checkpoint, pack, or machine path is stored in any of those files.
 
 ## Conditions (the published record)

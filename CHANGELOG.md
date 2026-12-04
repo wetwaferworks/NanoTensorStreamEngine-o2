@@ -1,10 +1,10 @@
 # Changelog
 
-What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](UPDATE-NOTES-2026-11-24.md).
+What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
 ## 2026-12-04: release 0.3.0, build 0003 (repository restructure, Glimmer support, full GSM8K U4)
 
-**Release identity:** release version 0.2.0 → 0.3.0, rolling build counter 0002 → 0003 (Build 0003), tag v0.2.0 → v0.3.0.
+**Release identity:** release version 0.2.0 → 0.3.0, rolling build counter 0002 → 0003 (Build 0003), and git tag v0.3.0. Tag correction, recorded 2026-12-04: v0.3.0 is the first git tag this repository has carried. The 0.1.0 and 0.2.0 releases were never tagged, so the tag transitions named in the older entries below did not occur; those entries are left as written and this note corrects them.
 
 **Changed**
 - **Repository layout.** The tree is reorganized into three top-level folders: `main/` holds the shipping code (littlenemo, accel, tools, including tools/plusone), `experiments/` holds the engines and studies outside the shipping path (supernemo, parakeet, fidelity, examples), and `research/` holds the record (docs, results, frozen). Every build script and path reference was updated to match. The full build passes in the new layout, and the plus-one suite is unchanged: `u_conv_test` 72,108 checks, 0 failed; `pk_test` 1,404 PASS, 0 FAIL; the test packs' generation hashes are unchanged at every thread count (U4 `423b736367a2879e`, U6 `863a815a44009161`, U8 `2961af2fac64f9b7`).
@@ -18,7 +18,7 @@ What changed, by date, newest first. The release identity is in [VERSION.txt](VE
 
 ## 2026-12-01: Ozaki II converters on the GPU, and U4M / U6M (unreleased)
 
-Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md).
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [docs/GPU-QUANTIZER.md](research/docs/GPU-QUANTIZER.md).
 
 **Added**
 - A CUDA lane for the Ozaki II scale search in `nq2_uconv` (U4 / U6 / U8) and `pk_mconv` (U4M / U6M midpoint packs and the S5 / S7 / S9c plus-one packs). The GPU walks the candidate scales and returns two scales per group; the host finishes with the CPU encoder, so packs, manifests and clip logs are byte-identical to the CPU path. On by default in the GPU converter build (`accel/build-gpuconv.bat`); `--no-gpu` turns it off. Without a usable GPU it says why and runs on the CPU.
@@ -38,18 +38,18 @@ Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchange
 The mixed U/P dry run of the reader is still pending. The remaining parity conversions (`sl`, `nl`, `absmax`, plus-one absmax identity) were still queued when this was written.
 
 **Documentation**
-- [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md): the converters' exactness argument, flags, measurements and open items, after the existing `nq2-quantize --gpu` guide.
+- [docs/GPU-QUANTIZER.md](research/docs/GPU-QUANTIZER.md): the converters' exactness argument, flags, measurements and open items, after the existing `nq2-quantize --gpu` guide.
 
 ## 2026-12-01: exact int8 sums on CUDA, Vulkan and C (unreleased)
 
-Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [accel/int8/README.md](accel/int8/README.md) and [accel/int8/RESULTS.md](accel/int8/RESULTS.md).
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [accel/int8/README.md](main/accel/int8/README.md) and [accel/int8/RESULTS.md](main/accel/int8/RESULTS.md).
 
 **Added**
 - `accel/int8/`: overflow-safe int8 × int8 sums with exact int64 totals, on CUDA (dp4a, NVRTC), Vulkan (embedded SPIR-V) and C (AVX-VNNI, AVX2 or SSE4.1, chosen at run time). Each accumulator flushes an int32 into an int64 after at most 131,071 products at the worst case, and the call refuses past the int64 bound. Speedups are on by default (`NTSE_I8_FAST=0` and `NTSE_I8_GPU=0` turn them off). Every result is checked against a naive int64 oracle; the full suite hash `67f3cca710082c0eef6fd1dd17d058f7f81e7af56e70a0ceca13d29a1df0a745` is the same at 1 and 4 threads and on every lane measured (2,877 PASS / 0 FAIL on an Intel Core i5-12450H with the RTX 3050 Ti and the UHD iGPU). CUDA GEMM around 5.9 TOPS; a single GEMV is still faster end to end on the CPU, because each call packs and uploads the weights. Persistent GPU buffers are not built yet.
 
 ## 2026-12-01: Ozaki II conversion options for U4 / U6 / U8 (unreleased)
 
-Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. Method credit: Mazumder, Calotoiu and Hoefler (ETH Zurich, arXiv:2609.37693). Details and every figure below: [docs/OZAKI-II-CONVERSION.md](docs/OZAKI-II-CONVERSION.md).
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. Method credit: Mazumder, Calotoiu and Hoefler (ETH Zurich, arXiv:2609.37693). Details and every figure below: [docs/OZAKI-II-CONVERSION.md](research/docs/OZAKI-II-CONVERSION.md).
 
 **Added (all opt-in; nothing changes by default)**
 - The clip bound (`--clip-bound N:STEPS:GAIN`, default 1:0.25:0.10): `search` clips at most one weight per 128-weight group, by at most a quarter step beyond the end level, and only when that lowers the group's squared error by at least 10% against the best scale that clips nothing. Every clip is logged per tensor in the `.recipe.tsv` sidecar and in `--tsv`. On the fixture, clipping fires in 2.7% of U4 groups, 0.14% at U6 and 0.55% at U8.
@@ -65,8 +65,8 @@ Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchange
 - All timings are real-world, on an Intel Core i5-12450H, 6 threads, below-normal priority.
 
 **Documentation**
-- [docs/OZAKI-II-CONVERSION.md](docs/OZAKI-II-CONVERSION.md): the pool, the lattice measurement, the certificates, the hardware ledger (what we checked and what we took on faith) and what does not carry over from the paper.
-- [docs/CREDITS.md](docs/CREDITS.md): the paper and its authors. [tools/plusone/README.md](tools/plusone/README.md): the new tools.
+- [docs/OZAKI-II-CONVERSION.md](research/docs/OZAKI-II-CONVERSION.md): the pool, the lattice measurement, the certificates, the hardware ledger (what we checked and what we took on faith) and what does not carry over from the paper.
+- [docs/CREDITS.md](research/docs/CREDITS.md): the paper and its authors. [tools/plusone/README.md](main/tools/plusone/README.md): the new tools.
 
 ## 2026-12-01: SuperNemo CPU-lane read options, chat from the console, documentation pass (unreleased)
 
@@ -79,7 +79,7 @@ Not yet released. Release version 0.2.0, build counter 0002 (Build 0002) and tag
 - All timings are real-world, on an Intel Core i5-12450H with 16 GB RAM, 8 threads, CPU lane (the RTX 3050 Ti 4 GB not used).
 
 **Added**
-- Opt-in options, off by default: `SN_XS_SEQSCAN` (no gain), `SN_XS_DIRECT` with `SN_XS_DIRECT_QD` and `SN_XS_DIRECT_PF` (slower), `SN_XS_ROUTER32` (1.5x on the router loop alone, not measured end to end), `SN_XS_BIGREAD`, and the GPU-stream staging options `SN_XS_READAHEAD` and `SN_XS_OVERLAP` (not measured, no test of their own), plus the `SN_XS_IOSTATS` byte counters. See [docs/SUPERNEMO.md](docs/SUPERNEMO.md#runtime-options).
+- Opt-in options, off by default: `SN_XS_SEQSCAN` (no gain), `SN_XS_DIRECT` with `SN_XS_DIRECT_QD` and `SN_XS_DIRECT_PF` (slower), `SN_XS_ROUTER32` (1.5x on the router loop alone, not measured end to end), `SN_XS_BIGREAD`, and the GPU-stream staging options `SN_XS_READAHEAD` and `SN_XS_OVERLAP` (not measured, no test of their own), plus the `SN_XS_IOSTATS` byte counters. See [docs/SUPERNEMO.md](research/docs/SUPERNEMO.md#runtime-options).
 - Chat with SuperNemo from the NanoQuatTwo console ("Chat with SuperNemo..."), with `tools/nq2_chat.py` for the command line; CPU lane by default, GPU lane opt-in. Tests: `tools/test_nq2_chat.py` and a live-demo fixture run in `test_gui_ui_smoke.py`.
 - Tests: `test_sn_r32` (341 checks, including the cache step-down), `test_sn_dread`, `test_sn_cmdloop` on the engine's real command loop, `test_sn_cuda_close` (GPU only, not yet run on a GPU), and Linux regression tests for Round 7 review findings by Archie (Google Argon): the pending-command overflow under AddressSanitizer, `build.bat` stopping on a failed compile, and `nq2-quantize.c` building without unused functions.
 
@@ -87,17 +87,17 @@ Not yet released. Release version 0.2.0, build counter 0002 (Build 0002) and tag
 - `sn-engine` frees the logits and the tokenizer on exit, on both the protocol and `--ask` paths.
 
 **Documentation**
-- [docs/SUPERNEMO.md](docs/SUPERNEMO.md): every runtime option with its default, off switch, fallback and measured effect; the CPU-lane measurements with machine and settings; a performance history from the first GPU-stream runs through Round 7 to the pinned CPU lane; known issues. `--pack` is documented as the pack's prefix, as the engine reads it.
-- [API-REFERENCE.md](API-REFERENCE.md): a SuperNemo section (`sn-engine` switches, environment options, `tools/nq2_chat.py`); the Precision Gate section now points at `tools/nq2-infer-triforce.c`, where it has been since 2026-11-27.
-- [docs/TESTING.md](docs/TESTING.md): the new suites and a known-issues table. `test_sn_spec` needs the tiny MTP pack (`sn_mktiny DIR --mtp`; 234 of 234 there), `sn_preflight` is for real packs, and `test_gui_icons` needs the C scaler built.
-- [README.md](README.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/GUI.md](docs/GUI.md), [docs/INTELLIGENCE-RETENTION.md](docs/INTELLIGENCE-RETENTION.md), [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md), the docs index and the SuperNemo guides brought up to date. The GUI guide no longer says the GPU lane is faster than the CPU lane, because that has not been shown.
-- [docs/CREDITS.md](docs/CREDITS.md): the Round 7 regression tests under Archie's name, and the benchmarks and methods the docs cite (WikiText-2, GSM8K, MMLU, ARC, GPTQ, AQLM, Shifter Quantization) and llama.cpp, with their authors.
+- [docs/SUPERNEMO.md](research/docs/SUPERNEMO.md): every runtime option with its default, off switch, fallback and measured effect; the CPU-lane measurements with machine and settings; a performance history from the first GPU-stream runs through Round 7 to the pinned CPU lane; known issues. `--pack` is documented as the pack's prefix, as the engine reads it.
+- [API-REFERENCE.md](main/API-REFERENCE.md): a SuperNemo section (`sn-engine` switches, environment options, `tools/nq2_chat.py`); the Precision Gate section now points at `tools/nq2-infer-triforce.c`, where it has been since 2026-11-27.
+- [docs/TESTING.md](research/docs/TESTING.md): the new suites and a known-issues table. `test_sn_spec` needs the tiny MTP pack (`sn_mktiny DIR --mtp`; 234 of 234 there), `sn_preflight` is for real packs, and `test_gui_icons` needs the C scaler built.
+- [README.md](README.md), [docs/ROADMAP.md](research/docs/ROADMAP.md), [docs/GUI.md](research/docs/GUI.md), [docs/INTELLIGENCE-RETENTION.md](research/docs/INTELLIGENCE-RETENTION.md), [docs/GPU-QUANTIZER.md](research/docs/GPU-QUANTIZER.md), the docs index and the SuperNemo guides brought up to date. The GUI guide no longer says the GPU lane is faster than the CPU lane, because that has not been shown.
+- [docs/CREDITS.md](research/docs/CREDITS.md): the Round 7 regression tests under Archie's name, and the benchmarks and methods the docs cite (WikiText-2, GSM8K, MMLU, ARC, GPTQ, AQLM, Shifter Quantization) and llama.cpp, with their authors.
 
 ## 2026-11-30: release 0.2.0, build 0002 (the U-series header and the discoveries)
 
 **Release identity:** release version 0.1.0 → 0.2.0, rolling build counter 0001 → 0002 (Build 0002), tag v0.1.0 → v0.2.0. The 0.2.0 release covers everything below back to the Round 8 fixes.
 
-**Discoveries** (recorded for the history books; full record in [docs/PLUS-ONE-FORMATS.md](docs/PLUS-ONE-FORMATS.md#10-discoveries))
+**Discoveries** (recorded for the history books; full record in [docs/PLUS-ONE-FORMATS.md](research/docs/PLUS-ONE-FORMATS.md#10-discoveries))
 
 *Discovered by JD (Jaydee Wetwork) and Cortana, Nov 30 2026, in JD's signed-format experiment. Elfie (Muse Wonder), registrar, recorded them in the experiment report.*
 
@@ -117,13 +117,13 @@ Not yet released. Release version 0.2.0, build counter 0002 (Build 0002) and tag
 **Added**
 - `tools/plusone/`: the plus-one pack family, JD's concept of a production-width base code plus one signed correction bit. Writers for S5 (4+1), S7 (6+1) and S9c (8+1) at three correction ratios, with uniform 5-, 7- and 9-bit controls; a header-only reader and deep validator (`pk1.h`, `pk_check`); the decomposed and sign-sum Dense Tensor Compute lanes with a parity harness (`pk_dtc`); a weight-error diagnostic by magnitude band (`pk_diag`); unit and damaged-pack tests (`pk_test`). Packs are `.nq2` v3 files with flags 16.
 - `u_dtc_sgn` and `mk_u`: the sign-sum lane applied to the existing U4 / U6 / U8 packs, opened read-only. They use the U-series header `u_pack.h` (published in the next entry).
-- [docs/PLUS-ONE-FORMATS.md](docs/PLUS-ONE-FORMATS.md): construction, ratio shapes, byte layout, DTC lanes, Gates 1 to 5 and the verdict. U4 / U6 / U8 remain the sweet spot on fidelity per bit; the sign-sum lane is the speed finding.
+- [docs/PLUS-ONE-FORMATS.md](research/docs/PLUS-ONE-FORMATS.md): construction, ratio shapes, byte layout, DTC lanes, Gates 1 to 5 and the verdict. U4 / U6 / U8 remain the sweet spot on fidelity per bit; the sign-sum lane is the speed finding.
 - This changelog.
 
 **Changed**
 - The root `build.bat` / `build.sh` also build the plus-one tools and `pk_test` into `build/plusone/`; `build-plusone.sh` is new beside `build-plusone.bat`.
-- [docs/U-PACK-4-6-8-BIT.md](docs/U-PACK-4-6-8-BIT.md) and the README: the 250-problem seeded GSM8K subsample (U8 226, U6 225, U4 223 of 250; the widths are not separated), calibration on those answers, and 813 of 813 items token-identical on a repeat run. The full 1,319-problem run is deferred.
-- [docs/ROADMAP.md](docs/ROADMAP.md): the signed-format build-out lanes (Tiers 1 to 3) as planned work, and Shifter Quantization under research to review.
+- [docs/U-PACK-4-6-8-BIT.md](research/docs/U-PACK-4-6-8-BIT.md) and the README: the 250-problem seeded GSM8K subsample (U8 226, U6 225, U4 223 of 250; the widths are not separated), calibration on those answers, and 813 of 813 items token-identical on a repeat run. The full 1,319-problem run is deferred.
+- [docs/ROADMAP.md](research/docs/ROADMAP.md): the signed-format build-out lanes (Tiers 1 to 3) as planned work, and Shifter Quantization under research to review.
 - The format guide, DTC guide, testing guide, API reference and docs index cover the plus-one family.
 - Credits: the plus-one concept (JD), design handoff, experiment report and build-out brief (Elfie (Muse Wonder), registrar) and implementation (Cortana); and a dedicated entry for Archie (Google Argon) on her final day, with a place for her own note.
 

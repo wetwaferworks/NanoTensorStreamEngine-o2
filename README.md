@@ -47,12 +47,12 @@ The most promising answer so far to the fidelity problem above is simpler than c
 |---|---|---|---|---|
 | Pack size | 3.71 GiB | 5.50 GiB | 7.30 GiB | about 18 GB |
 | Held-out perplexity, WikiText-2 (reference: bf16) | 12.33 | 11.70 | 11.74 | 11.74 |
-| Item flips vs bf16, 139-item battery (reference: bf16) | 8 (mostly "6" vs "Six") | 0 | 0 | — |
+| Item flips vs bf16, 139-item battery (reference: bf16) | 8 (mostly "6" vs "Six") | 0 | 0 | n/a |
 | GSM8K, first 50 (reference: U8) | 44 | 47 | 46 | does not fit this machine |
 | GSM8K, full test split, all 1,319 problems | 1,141 (86.50%) | not run yet | not run yet | does not fit this machine |
-| Clean end-of-sequence stops (reference: U8) | 271 / 271 | 271 / 271 | 271 / 271 | — |
-| Plain / speculative decode, tok/s, RTX 3050 Ti 4 GB, real-world | 7.02 / 9.78 | 3.40 / 4.71 | 2.22 / 3.19 | — |
-| Layers resident / streamed (of 56) for those speeds | 31 / 25 | 20 / 36 | 15 / 41 | — |
+| Clean end-of-sequence stops (reference: U8) | 271 / 271 | 271 / 271 | 271 / 271 | n/a |
+| Plain / speculative decode, tok/s, RTX 3050 Ti 4 GB, real-world | 7.02 / 9.78 | 3.40 / 4.71 | 2.22 / 3.19 | n/a |
+| Layers resident / streamed (of 56) for those speeds | 31 / 25 | 20 / 36 | 15 / 41 | n/a |
 
 - U4 costs a measured +0.049 nats per token on held-out text (+2.0%, 95% interval [0.038, 0.062], worse on all 8 chunks). Every capability we tested is still there, but on these small samples we cannot tell the widths apart.
 - U6's slightly lower perplexity than bf16 is within noise and not yet explained. The bf16 reference runs on its own raw-weight path, and that path is being checked. It is not a claim that U6 beats the original.

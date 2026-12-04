@@ -1,6 +1,6 @@
 # NanoTensor retention battery
 
-This battery measures what Little Nemo (Nemotron Nano 9B v2) and SuperNemo (Nemotron 3.5 Super VL) still know and can do after NanoTensor compression. It runs the same items on each arm: raw bf16, packed, expanded, and the higher-precision output head. The results write-up is [docs/RETENTION-BATTERY-2026-11-27.md](../../../docs/RETENTION-BATTERY-2026-11-27.md). The scrubbed receipts are in [receipts/](receipts/).
+This battery measures what Little Nemo (Nemotron Nano 9B v2) and SuperNemo (Nemotron 3.5 Super VL) still know and can do after NanoTensor compression. It runs the same items on each arm: raw bf16, packed, expanded, and the higher-precision output head. The results write-up is [docs/RETENTION-BATTERY-2026-11-27.md](../../../../research/docs/RETENTION-BATTERY-2026-11-27.md). The scrubbed receipts are in [receipts/](receipts/).
 
 ## Files
 

@@ -1,6 +1,6 @@
 # Documentation index
 
-Start with the [project README](../README.md): the credits, an honest status table, a quick start and a one-page architecture. This folder holds one guide per feature. Flags come from the code, and measured numbers point to a receipt or a table in the tree where one exists; where something is not proven, or rests on a small sample, the guide says so.
+Start with the [project README](../../README.md): the credits, an honest status table, a quick start and a one-page architecture. This folder holds one guide per feature. Flags come from the code, and measured numbers point to a receipt or a table in the tree where one exists; where something is not proven, or rests on a small sample, the guide says so.
 
 ## Guides
 
@@ -32,28 +32,28 @@ Start with the [project README](../README.md): the credits, an honest status tab
 | [TESTING.md](TESTING.md) | every suite and how to run it, with known issues and test notes |
 | [GPU-QUANTIZER.md](GPU-QUANTIZER.md) | `nq2-quantize --gpu`, and the Ozaki II converters `nq2_uconv` / `pk_mconv` on CUDA: scale search on the GPU, byte-identical to the CPU |
 | [ROADMAP.md](ROADMAP.md) | the fidelity roadmap, the signed-format build-out lanes, and what comes next |
-| [../CHANGELOG.md](../CHANGELOG.md) | what changed, by date |
+| [../CHANGELOG.md](../../CHANGELOG.md) | what changed, by date |
 
 ## Specifications and references
 
 | Document | Covers |
 |---|---|
-| [../API-REFERENCE.md](../API-REFERENCE.md) | the tool command lines |
+| [../API-REFERENCE.md](../../main/API-REFERENCE.md) | the tool command lines |
 | [PLUS-ONE-FORMATS.md, section 3](PLUS-ONE-FORMATS.md#3-byte-layout-and-container) | the plus-one container (.nq2 v3, flags 16), byte by byte |
-| [../tools/plusone/README.md](../tools/plusone/README.md) | the plus-one tools and their exact numerics |
-| [../supernemo/README.md](../supernemo/README.md) | the SuperNemo engine: build, tests, run, every command-line switch |
-| [../supernemo/GPU-EXPERT-STREAM.md](../supernemo/GPU-EXPERT-STREAM.md) | the GPU expert stream in detail, with its profile and every run |
-| [../accel/int8/README.md](../accel/int8/README.md) | exact int8 sums on CUDA, Vulkan and C: the overflow certificate, the lanes, the switches and the tests |
-| [../accel/int8/RESULTS.md](../accel/int8/RESULTS.md) | measured correctness and throughput for the int8 sums, labelled real-world |
-| [../littlenemo/PROTOCOL.md](../littlenemo/PROTOCOL.md) | the engine line protocol v2 and v3 |
-| [../littlenemo/BLOCK-MATH-SPEC.md](../littlenemo/BLOCK-MATH-SPEC.md) | the exact Nemotron-H block math |
-| [../littlenemo/gui/ICONS.md](../littlenemo/gui/ICONS.md), [THEMES.md](../littlenemo/gui/THEMES.md) | icon pack and theme formats |
-| [../parakeet/PARAKEET-C.md](../parakeet/PARAKEET-C.md) | the Parakeet runtime's engineering notes |
-| [../accel/README.md](../accel/README.md) | the accel research record |
+| [../tools/plusone/README.md](../../main/tools/plusone/README.md) | the plus-one tools and their exact numerics |
+| [../supernemo/README.md](../../experiments/supernemo/README.md) | the SuperNemo engine: build, tests, run, every command-line switch |
+| [../supernemo/GPU-EXPERT-STREAM.md](../../experiments/supernemo/GPU-EXPERT-STREAM.md) | the GPU expert stream in detail, with its profile and every run |
+| [../accel/int8/README.md](../../main/accel/int8/README.md) | exact int8 sums on CUDA, Vulkan and C: the overflow certificate, the lanes, the switches and the tests |
+| [../accel/int8/RESULTS.md](../../main/accel/int8/RESULTS.md) | measured correctness and throughput for the int8 sums, labelled real-world |
+| [../littlenemo/PROTOCOL.md](../../main/littlenemo/PROTOCOL.md) | the engine line protocol v2 and v3 |
+| [../littlenemo/BLOCK-MATH-SPEC.md](../../main/littlenemo/BLOCK-MATH-SPEC.md) | the exact Nemotron-H block math |
+| [../littlenemo/gui/ICONS.md](../../main/littlenemo/gui/ICONS.md), [THEMES.md](../../main/littlenemo/gui/THEMES.md) | icon pack and theme formats |
+| [../parakeet/PARAKEET-C.md](../../experiments/parakeet/PARAKEET-C.md) | the Parakeet runtime's engineering notes |
+| [../accel/README.md](../../main/accel/README.md) | the accel research record |
 
 ## Research record
 
-[DICTIONARY-COMPUTE.md](../DICTIONARY-COMPUTE.md), [MEGA-TENSOR.md](../MEGA-TENSOR.md), [PIPELINE-2026-11-24.md](../PIPELINE-2026-11-24.md), [BASELINE-2026-11-23.md](../BASELINE-2026-11-23.md), [EXPERIMENTS-2026-11-24.md](../EXPERIMENTS-2026-11-24.md), [LITTLE-NEMO.md](../LITTLE-NEMO.md), [WHAT-WE-CAN-DO.md](../WHAT-WE-CAN-DO.md), [TESTING-NOTES.md](../TESTING-NOTES.md), [UPDATE-NOTES-2026-11-24.md](../UPDATE-NOTES-2026-11-24.md); [the precision-gate plan and record](precision-gate/PLAN.md); [the previous README](archive/README-2026-11-25.md), preserved so no earlier credit or number is lost.
+[DICTIONARY-COMPUTE.md](../DICTIONARY-COMPUTE.md), [MEGA-TENSOR.md](../MEGA-TENSOR.md), [PIPELINE-2026-11-24.md](../PIPELINE-2026-11-24.md), [BASELINE-2026-11-23.md](../BASELINE-2026-11-23.md), [EXPERIMENTS-2026-11-24.md](../EXPERIMENTS-2026-11-24.md), [LITTLE-NEMO.md](../../main/LITTLE-NEMO.md), [WHAT-WE-CAN-DO.md](../WHAT-WE-CAN-DO.md), [TESTING-NOTES.md](../TESTING-NOTES.md), [UPDATE-NOTES-2026-11-24.md](../UPDATE-NOTES-2026-11-24.md); [the precision-gate plan and record](precision-gate/PLAN.md); [the previous README](archive/README-2026-11-25.md), preserved so no earlier credit or number is lost.
 
 ## Troubleshooting
 

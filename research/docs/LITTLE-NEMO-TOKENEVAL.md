@@ -16,13 +16,13 @@ all-core marathon on a busy machine.
 
 ## What is committed
 
-- The passage: [`littlenemo/tests/tokeneval/passage.txt`](../littlenemo/tests/tokeneval/passage.txt),
+- The passage: [`littlenemo/tests/tokeneval/passage.txt`](../../main/littlenemo/tests/tokeneval/passage.txt),
   original to this repository.
 - Gold token ids for that passage, derived with the official
   Nemotron Nano 9B v2 `tokenizer.json`:
-  [`passage.ids`](../littlenemo/tests/tokeneval/passage.ids) (140 ids).
+  [`passage.ids`](../../main/littlenemo/tests/tokeneval/passage.ids) (140 ids).
   Encode-then-decode of the passage is identical to the source text.
-- The scorer: [`score.c`](../littlenemo/tests/tokeneval/score.c)
+- The scorer: [`score.c`](../../main/littlenemo/tests/tokeneval/score.c)
   (top-1, top-5, first divergence, double log-softmax perplexity;
   ties go to the lowest index).
 - The suite and driver: `littlenemo/bin/test_tokeneval`.

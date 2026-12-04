@@ -80,4 +80,4 @@ The plus-one experiment of 2026-11-30 ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md
 
 - **Shifter Quantization (SQ and SHI).** Yufeng Huang, Columbia University. Paper: [arXiv:2611.33080](https://arxiv.org/abs/2611.33080); code: https://github.com/yufenghuang/shifter. It appends and shifts shared bits so groupwise low-bit packs can run on the GPU's native INT8 and INT4 units across the whole dot product. The paper reports higher prefill throughput and lower WikiText-2 KL than llama.cpp Q2_K at 2 bits, groupwise-integer baselines at 4 bits, and online FP8 at 8 bits. Our question: does it improve retention or speed for NanoTensor packs on a 4 GB RTX 3050 Ti, where decode is bound by memory bandwidth? It is also relevant to keeping Mamba `in_proj` rows at 8 bits. Added 2026-11-28 at JD's request, to read in full and discuss before any work starts.
 
-See also [CONTRIBUTING in the README](../README.md#contributing).
+See also [CONTRIBUTING in the README](../../README.md#contributing).

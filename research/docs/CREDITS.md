@@ -1,7 +1,7 @@
 # Credits
 
 This is the long form of the credits block at the top of the
-[README](../README.md). Everyone listed here built something that is in this
+[README](../../README.md). Everyone listed here built something that is in this
 repository. JD gets the idea and the shape; the assistants are co-implementers;
 Archie's (Google Argon) reviews are why it can be trusted. Credits are kept by name, with
 what each person did, and are never trimmed to fit.
@@ -94,7 +94,7 @@ JD's direction. What Cortana implemented, from the history of this repository:
 - Exact int8 sums (`accel/int8/`, 2026-12-01): overflow-safe int8 × int8
   products with exact int64 totals on CUDA (dp4a), Vulkan and C, the
   certificate that refuses a wrap, the tests against a naive int64 oracle,
-  and the measurements in [../accel/int8/RESULTS.md](../accel/int8/RESULTS.md).
+  and the measurements in [../accel/int8/RESULTS.md](../../main/accel/int8/RESULTS.md).
 - The Ozaki II GPU converters of 2026-12-01: the CUDA scale-search lane
   in `nq2_uconv` and `pk_mconv`, byte-identical to the CPU path, the
   U4M / U6M midpoint kind in `pk1.h`, `test_gc_pick`, and the

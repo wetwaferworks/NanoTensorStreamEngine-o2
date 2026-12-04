@@ -20,4 +20,4 @@ The buildable debug tool is `tools/nq2-infer-triforce-dbg.c`. Commit
 `ef39281` (2026-11-26, the zero-mutex Tensor Handshake conversion)
 rewrote that file in place; it is what `build.sh` and `build.bat` compile
 as `nq2-infer-triforce-dbg`. See the record note in
-[PRECISION-GATE.md](../../docs/PRECISION-GATE.md#record-notes-2026-11-27).
+[PRECISION-GATE.md](../docs/PRECISION-GATE.md#record-notes-2026-11-27).

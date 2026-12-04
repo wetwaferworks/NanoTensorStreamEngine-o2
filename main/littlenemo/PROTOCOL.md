@@ -2,7 +2,7 @@
 
 Protocol v2 is the base; v3 is a backward-compatible set of extensions
 (2026-11-26), described in the second half of this file. The GUI-side view of
-every message is in [docs/GUI.md](../docs/GUI.md#protocol-v3-message-reference).
+every message is in [docs/GUI.md](../../research/docs/GUI.md#protocol-v3-message-reference).
 
 ## Message index
 

@@ -117,7 +117,7 @@ The first question's prefill (about 44 tokens/s) and the first essay's (about 35
 
 ## Receipts
 
-Every prompt, gold answer, full model answer, grade, fact list and per-item timing for both models is published in [littlenemo/tests/quiz/receipts/](../littlenemo/tests/quiz/receipts/README.md) (`2026-11-27/little-nemo/` and `2026-11-27/supernemo/`, with the SuperNemo speed probe), scrubbed of machine paths.
+Every prompt, gold answer, full model answer, grade, fact list and per-item timing for both models is published in [littlenemo/tests/quiz/receipts/](../../main/littlenemo/tests/quiz/receipts/README.md) (`2026-11-27/little-nemo/` and `2026-11-27/supernemo/`, with the SuperNemo speed probe), scrubbed of machine paths.
 
 ## How to rerun
 

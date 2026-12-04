@@ -151,9 +151,9 @@ commit `04a4640` as evidence of the bisected Triforce failure (SHA-256
 `MANIFEST-SHA256.txt`). Commit `ef39281` (2026-11-26, the zero-mutex Handshake
 conversion) rewrote that file in place, so the record pointed at evidence that
 no longer matched it. The frozen bytes are restored unchanged at
-`tools/frozen/nq2-infer-triforce-dbg.04a4640.c.txt` (not compiled; see
-[tools/frozen/README.md](../tools/frozen/README.md)). The zero-mutex rewrite
-stays at `tools/nq2-infer-triforce-dbg.c` and is the buildable debug tool; it
+`research/frozen/nq2-infer-triforce-dbg.04a4640.c.txt` (not compiled; see
+[research/frozen/README.md](../../research/frozen/README.md)). The zero-mutex rewrite
+stays at `main/tools/nq2-infer-triforce-dbg.c` and is the buildable debug tool; it
 supersedes the frozen copy as something to run, never as evidence.
 
 **Which boundary fix is live.** Two fixes were written for the 2026-11-25

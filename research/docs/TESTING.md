@@ -153,7 +153,7 @@ python test_gui_icons.py
 
 ## SuperNemo suites (`supernemo/`, built by `supernemo\build.bat`)
 
-The suites run on tiny random-weight packs written by `sn_mktiny DIR` (add `--mtp` for the MTP head) and `nq2-quantize` with the recipe in [supernemo/README.md](../supernemo/README.md#build-and-test) (no checkpoint is needed or shipped);
+The suites run on tiny random-weight packs written by `sn_mktiny DIR` (add `--mtp` for the MTP head) and `nq2-quantize` with the recipe in [supernemo/README.md](../../experiments/supernemo/README.md#build-and-test) (no checkpoint is needed or shipped);
 `test_sn_pqk` and `test_sn_cuda` also take a few real-shaped tensors written by `nq2-quantize` from any checkpoint.
 
 | Suite | Checks |

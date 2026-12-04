@@ -2,7 +2,7 @@
 
 The raw logs behind the speed and agreement numbers in
 [accel/README.md](../../README.md) and
-[docs/ACCEL-CUDA.md](../../../docs/ACCEL-CUDA.md), copied from the bench
+[docs/ACCEL-CUDA.md](../../../../research/docs/ACCEL-CUDA.md), copied from the bench
 machine (RTX 3050 Ti Laptop 4 GB, i5-12450H, 16 GB) on 2026-11-27. They are
 text only: no weights, packs, logit dumps or run-ledger data.
 

@@ -1,7 +1,7 @@
 # Quiz receipts
 
 Every answer behind the scores in
-[docs/LITTLE-NEMO-ROUND-2026-11-27.md](../../../../docs/LITTLE-NEMO-ROUND-2026-11-27.md),
+[docs/LITTLE-NEMO-ROUND-2026-11-27.md](../../../../../research/docs/LITTLE-NEMO-ROUND-2026-11-27.md),
 copied from the bench machine (RTX 3050 Ti Laptop 4 GB, i5-12450H, 16 GB) on
 2026-11-27. They are text only: no weights, packs, logit dumps, engine stderr
 or run-ledger data.

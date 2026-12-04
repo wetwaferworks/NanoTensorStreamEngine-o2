@@ -102,7 +102,7 @@ N = 4096): expanded beats DTC at M = 32 and M = 64, DTC wins from M = 128 on and
 by 19 to 69 times at M of 4096 or more; the measured crossover sits below 257
 because calls this small are launch-latency bound. (An earlier draft of this
 document stated the inequality reversed; Gizmo's correction and the benchmark
-are recorded in [accel/README.md](../accel/README.md), and the erratum note is
+are recorded in [accel/README.md](../../main/accel/README.md), and the erratum note is
 in [DICTIONARY-COMPUTE.md](../DICTIONARY-COMPUTE.md).)
 
 ## DTC is the default compute path (JD's ruling, 2026-11-25)

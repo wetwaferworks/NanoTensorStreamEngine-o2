@@ -251,7 +251,7 @@ theme in **Appearance...**; the choice is saved as `[appearance] theme`.
 
 **Making your own theme.** The official pack is the CloudAtlas `theme.json` format
 (colors, font aliases that map to installed families and never download a font, corner
-radius, status-dot shape and asset paths; see [THEMES.md](../littlenemo/gui/THEMES.md)).
+radius, status-dot shape and asset paths; see [THEMES.md](../../main/littlenemo/gui/THEMES.md)).
 For your own, the simpler route is a single JSON file named `<id>.json` in a `themes/`
 folder beside `littlenemo.ini` (or in `gui/themes/`): one object with `id`, `name`,
 `palette` (hex `#RGB` or `#RRGGBB`, anything else is ignored), `fonts` (family and sizes 6
@@ -298,7 +298,7 @@ numbered frames or one horizontal strip:
 }
 ```
 
-Rules, from [ICONS.md](../littlenemo/gui/ICONS.md): `frames` are 0-based indices into the
+Rules, from [ICONS.md](../../main/littlenemo/gui/ICONS.md): `frames` are 0-based indices into the
 strip and must land inside the pack (an out-of-range index rejects the pack and the GUI
 falls back); `fps` is in (0, 60] and playback is capped at 20 fps; `loop` defaults to
 true (`error` and `done` should be false); `motion` is optional, one of `flip`, `bob`,
@@ -401,7 +401,7 @@ DPI so the layout never collapses. Chat bubbles re-wrap on resize.
 
 ## Protocol v3 message reference
 
-The wire format is [littlenemo/PROTOCOL.md](../littlenemo/PROTOCOL.md): one UTF-8 line per
+The wire format is [littlenemo/PROTOCOL.md](../../main/littlenemo/PROTOCOL.md): one UTF-8 line per
 message, text pieces escaped (`\\`, `\n`, `\t`), key=value values on v3 lines
 percent-encoded, lines over 256 KiB ignored. v3 is additive: a v2 engine works unchanged,
 and a v2 client ignores the new lines.

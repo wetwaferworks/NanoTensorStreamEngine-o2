@@ -5,7 +5,7 @@ for real from the NTSE chat window. Pure C, zero mutexes, no downloads, local co
 Work lives in the NTSE repository under supernemo/.
 
 This is the plan as written on 2026-11-27, with its status table. Current results, options and measurements are in
-[docs/SUPERNEMO.md](../docs/SUPERNEMO.md); the notes marked "Since then" below point to them.
+[docs/SUPERNEMO.md](../../research/docs/SUPERNEMO.md); the notes marked "Since then" below point to them.
 
 ## The model, as the checkpoint says it is
 
@@ -48,7 +48,7 @@ This is the plan as written on 2026-11-27, with its status table. Current result
    the stream at `<image>` positions.
 4. **Speed**: CUDA expert kernels (PQ4 decode in registers as DTC does for dense), hot-expert residency, MTP speculative decode.
    Since then: all three are done (2026-11-27 and 2026-11-28), and on 2026-12-01 the CPU lane gained pinned non-expert weights
-   and whole-prompt prefill, both on by default ([docs/SUPERNEMO.md](../docs/SUPERNEMO.md#runtime-options)).
+   and whole-prompt prefill, both on by default ([docs/SUPERNEMO.md](../../research/docs/SUPERNEMO.md#runtime-options)).
 
 ## Expected speed and memory, honestly
 
@@ -59,7 +59,7 @@ not a fast one.
 
 Since then, measured (real-world, 8 threads): the CPU lane decodes at about 0.18 to 0.24 tok/s unpinned (about 4.2 to 5.6 s per token)
 and about 0.25 to 0.32 tok/s with the non-expert weights pinned (about 3.2 to 4.0 s per token), so the rough bound above was optimistic.
-Details: [docs/SUPERNEMO.md](../docs/SUPERNEMO.md#performance-history).
+Details: [docs/SUPERNEMO.md](../../research/docs/SUPERNEMO.md#performance-history).
 
 ## Quality, honestly
 

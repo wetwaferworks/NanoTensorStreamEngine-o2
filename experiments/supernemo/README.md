@@ -79,7 +79,7 @@ and is verified hash-identical is on by default.
 `--ini FILE` reads the `[supernemo-tuning]` section; command-line flags win. The cache budgets are separate from `--gpu-mb`
 (dense tensors); on the 4 GB card `--gpu-mb 3000` leaves roughly 0.8 GB, so keep `--gpu-cache-mb` at or below about 600.
 
-Every environment option, with its default, fallback and measured effect, is in [docs/SUPERNEMO.md](../docs/SUPERNEMO.md#runtime-options), and the measurements in [CPU-lane read options, real-world](../docs/SUPERNEMO.md#cpu-lane-read-options-real-world). `test_sn_r32` and `test_sn_dread` check that pinning, whole-prompt prefill, the unbuffered reads, the sequential-scan hint and the fp32 router leave the output bit-identical; `SN_XS_BIGREAD`, `SN_XS_READAHEAD` and `SN_XS_OVERLAP` have no test of their own yet.
+Every environment option, with its default, fallback and measured effect, is in [docs/SUPERNEMO.md](../../research/docs/SUPERNEMO.md#runtime-options), and the measurements in [CPU-lane read options, real-world](../../research/docs/SUPERNEMO.md#cpu-lane-read-options-real-world). `test_sn_r32` and `test_sn_dread` check that pinning, whole-prompt prefill, the unbuffered reads, the sequential-scan hint and the fp32 router leave the output bit-identical; `SN_XS_BIGREAD`, `SN_XS_READAHEAD` and `SN_XS_OVERLAP` have no test of their own yet.
 
 What is guaranteed (tests: `test_sn_pqk`, `test_sn_spec`, `test_sn_cache`, `test_sn_cuda`):
 - DTC equals the direct kernels to float noise (about 1e-6 relative; bounds 3e-2 per layer, 5e-2 on logits, argmax must match).
