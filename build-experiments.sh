@@ -5,19 +5,19 @@
 # baseline; build.sh builds the six production tools, and
 # build-all.sh builds everything in one go.
 set -e
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-tensorstat tools/nq2-tensorstat.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-streamtest tools/nq2-streamtest.c -lm
-cc -O3 -march=native -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-rsqrtbench tools/nq2-rsqrtbench.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-hadamard tools/nq2-hadamard.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-pq tools/nq2-pq.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-additive tools/nq2-additive.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-framed tools/nq2-framed.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-fused tools/nq2-fused.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-entries tools/nq2-entries.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-correct tools/nq2-correct.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-rpq tools/nq2-rpq.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-logitcmp tools/nq2-logitcmp.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-infer-lab tools/nq2-infer-lab.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-infer-triforce tools/nq2-infer-triforce.c -lm
-cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-infer-triforce-dbg tools/nq2-infer-triforce-dbg.c -lm
-echo "built the fifteen experimental tools (see EXPERIMENTS-2026-11-24.md and PIPELINE-2026-11-24.md)"
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-tensorstat main/tools/nq2-tensorstat.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-streamtest main/tools/nq2-streamtest.c -lm
+cc -O3 -march=native -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-rsqrtbench main/tools/nq2-rsqrtbench.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-hadamard main/tools/nq2-hadamard.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-pq main/tools/nq2-pq.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-additive main/tools/nq2-additive.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-framed main/tools/nq2-framed.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-fused main/tools/nq2-fused.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-entries main/tools/nq2-entries.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-correct main/tools/nq2-correct.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-rpq main/tools/nq2-rpq.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o nq2-logitcmp main/tools/nq2-logitcmp.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-infer-lab main/tools/nq2-infer-lab.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-infer-triforce main/tools/nq2-infer-triforce.c -lm
+cc -O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -pthread -o nq2-infer-triforce-dbg main/tools/nq2-infer-triforce-dbg.c -lm
+echo "built the fifteen experimental tools (see research/EXPERIMENTS-2026-11-24.md and research/PIPELINE-2026-11-24.md)"

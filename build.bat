@@ -1,8 +1,8 @@
 @echo off
 rem NanoQuatTwo build, Windows with MinGW gcc. Run from the repo root.
-rem Builds everything: all 24 tools in tools\, the tool tests
+rem Builds everything: all 24 tools in main\tools\, the tool tests
 rem test-handshake and test-merge-refine, and the Little Nemo engine
-rem with its test suites (littlenemo\bin\), and the plus-one pack tools
+rem with its test suites (main\littlenemo\bin\), and the plus-one pack tools
 rem with their test (build\plusone\), statically linked so no
 rem MinGW runtime DLLs are needed.
 rem Note: the threaded tools (nq2-infer, nq2-infer-lab,
@@ -14,29 +14,29 @@ setlocal
 cd /d "%~dp0"
 set FLAGS=-O2 -std=c99 -Wall -Wextra -static -D_FILE_OFFSET_BITS=64
 for %%T in (quantize run audit frameprobe errprobe tensorstat entries hadamard pq additive framed fused correct rpq dc dc-adv logitcmp merge-refine) do (
-    gcc %FLAGS% -o nq2-%%T.exe tools\nq2-%%T.c -lm
+    gcc %FLAGS% -o nq2-%%T.exe main\tools\nq2-%%T.c -lm
     if errorlevel 1 (echo build failed: nq2-%%T - is MinGW gcc on your PATH? & exit /b 1)
 )
 rem rsqrtbench is a benchmark: its AVX2/AVX-512 sections are
 rem guarded by __AVX2__/__AVX512F__ and silently vanish without
 rem the flags (Archie P2-3). Build it like build-experiments.bat.
-gcc %FLAGS% -O3 -march=native -o nq2-rsqrtbench.exe tools\nq2-rsqrtbench.c -lm
+gcc %FLAGS% -O3 -march=native -o nq2-rsqrtbench.exe main\tools\nq2-rsqrtbench.c -lm
 if errorlevel 1 (echo build failed: nq2-rsqrtbench & exit /b 1)
 for %%T in (infer infer-lab infer-triforce infer-triforce-dbg streamtest) do (
-    gcc %FLAGS% -pthread -o nq2-%%T.exe tools\nq2-%%T.c -lm
+    gcc %FLAGS% -pthread -o nq2-%%T.exe main\tools\nq2-%%T.c -lm
     if errorlevel 1 (echo build failed: nq2-%%T - the threaded tools need a POSIX-thread MinGW & exit /b 1)
 )
 rem tool tests: the zero-mutex handshake pool, and merge-refine's
 rem no-overwrite publish (run test-merge-refine.exe from the repo root)
-gcc %FLAGS% -pthread -I tools -o test-handshake.exe tools\test-handshake.c
+gcc %FLAGS% -pthread -I tools -o test-handshake.exe main\tools\test-handshake.c
 if errorlevel 1 (echo build failed: test-handshake & exit /b 1)
-gcc %FLAGS% -o test-merge-refine.exe tools\test-merge-refine.c
+gcc %FLAGS% -o test-merge-refine.exe main\tools\test-merge-refine.c
 if errorlevel 1 (echo build failed: test-merge-refine & exit /b 1)
-cd littlenemo
+cd main\littlenemo
 call build.bat
-if errorlevel 1 (echo build failed: littlenemo & exit /b 1)
-cd ..
+if errorlevel 1 (echo build failed: main\littlenemo & exit /b 1)
+cd ..\..
 rem the plus-one pack tools and their test (build\plusone\)
-call tools\plusone\build-plusone.bat
+call main\tools\plusone\build-plusone.bat
 if errorlevel 1 (echo build failed: plus-one tools & exit /b 1)
-echo built all 24 nq2 tools, test-handshake, test-merge-refine, Little Nemo (littlenemo\bin\) and the plus-one tools (build\plusone\)
+echo built all 24 nq2 tools, test-handshake, test-merge-refine, Little Nemo (main\littlenemo\bin\) and the plus-one tools (build\plusone\)

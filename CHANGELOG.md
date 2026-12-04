@@ -2,6 +2,20 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-04: release 0.3.0, build 0003 (repository restructure, Glimmer support, full GSM8K U4)
+
+**Release identity:** release version 0.2.0 → 0.3.0, rolling build counter 0002 → 0003 (Build 0003), tag v0.2.0 → v0.3.0.
+
+**Changed**
+- **Repository layout.** The tree is reorganized into three top-level folders: `main/` holds the shipping code (littlenemo, accel, tools, including tools/plusone), `experiments/` holds the engines and studies outside the shipping path (supernemo, parakeet, fidelity, examples), and `research/` holds the record (docs, results, frozen). Every build script and path reference was updated to match. The full build passes in the new layout, and the plus-one suite is unchanged: `u_conv_test` 72,108 checks, 0 failed; `pk_test` 1,404 PASS, 0 FAIL; the test packs' generation hashes are unchanged at every thread count (U4 `423b736367a2879e`, U6 `863a815a44009161`, U8 `2961af2fac64f9b7`).
+- **Plus-one build tools rewired.** `tools/plusone` now builds from an explicit Makefile that lists and echoes every compile command; building never runs the built programs, and the tests are a separate explicit `make check` target. The old shell and batch drivers are thin wrappers over it. See `main/tools/plusone/BUILDING.md`.
+
+**Added**
+- **Glimmer converter (Elfie).** `main/tools/plusone/nq2_uconv_glimmer.c` converts the Muse Glimmer 30B text stack (52 layers, hidden 6656, 418 matrices, 27,853,389,824 weights) into the same `.nq2` v3 uniform packs. U4: 14,361,948,928 bytes, exactly 4.1250 bpw, SHA-256 `268916f161c8af3938f3381dbf69be25492fa4fd7bb64936200c06de693efa17`, generation `7550de49b19468fc`, decode error vs bf16 rel L2 0.12414. U6: 21,325,296,384 bytes, 6.1250 bpw, SHA-256 `42a15113d33614c737e019378cb334fa6885b7c8eaf5c03ff4bb75a8ecaa63f3`, generation `9756842783d5f7fb`, rel L2 0.02851. U8: 28,288,643,840 bytes, 8.1250 bpw, SHA-256 `498446735a3026d3181b225dcfb95ff07e12fdeaa547dba7f191b3aa634b7592`, generation `d425c0ea47f63b1e`, rel L2 0.00696. All three packs validate end to end: generation hashes recomputed from the payload match, zero canonical-code violations across all 217,604,608 groups, DTC reader spot checks 12 of 12.
+- **Glimmer forward engine (Elfie).** `main/tools/nq2_glimmer_infer.c`, a pure C forward engine for the Glimmer text stack (gated attention, sandwich RMSNorms read from the bf16 checkpoint, 16:1 grouped-query attention). Preliminary validation on five fixed prompts: first-token agreement with the engine's own bf16 mode 5 of 5 at U4, U6 and U8; mean logit cosine 0.9969 (U4), 0.99985 (U6), 0.99999 (U8). Small prompt set, internal comparison, no speed work yet; no lossless claim for U4.
+- **Full GSM8K result for U4.** The full official test split is done: Nemotron Nano 9B v2 (aligned chat checkpoint), U4 pack, 1,141 of 1,319 correct, **86.50%** (Wilson 95% CI 84.55 to 88.24), completed 3 December 2026 on TheWorkstation (i5-12450H, RTX 3050 Ti 4 GB, CUDA lane, DTC on, EXPAND off, greedy, thinking off, 256-token cap, 3.81 tok/s real-world). The run's first 250 problems reproduced the 29 to 30 November run exactly, token for token, at U4 (223 of 250) and U6 (225 of 250). The U6 and U8 full runs are not done yet. NVIDIA's 91.36% is a different checkpoint at full precision under a different harness and is not a comparison.
+- **DTCi named.** Dense Tensor Compute Indexing, coined by JD on 4 December 2026: DTC operations resolved through precomputed lookup tables indexed by the packed codes instead of multiplied out, aimed at hardware-limited devices. A design direction, not yet implemented.
+
 ## 2026-12-01: Ozaki II converters on the GPU, and U4M / U6M (unreleased)
 
 Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. The CPU path is the reference. Details and every figure: [docs/GPU-QUANTIZER.md](docs/GPU-QUANTIZER.md).

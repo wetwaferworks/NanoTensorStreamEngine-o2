@@ -5,16 +5,41 @@ obj/
 *.exe
 /test-handshake
 /test-merge-refine
+# The nq2 command-line tools, built at the repository root by build.sh
+/nq2-additive
+/nq2-audit
+/nq2-correct
+/nq2-dc
+/nq2-dc-adv
+/nq2-entries
+/nq2-errprobe
+/nq2-framed
+/nq2-frameprobe
+/nq2-fused
+/nq2-hadamard
+/nq2-infer
+/nq2-infer-lab
+/nq2-infer-triforce
+/nq2-infer-triforce-dbg
+/nq2-logitcmp
+/nq2-merge-refine
+/nq2-pq
+/nq2-quantize
+/nq2-rpq
+/nq2-rsqrtbench
+/nq2-run
+/nq2-streamtest
+/nq2-tensorstat
 *.dll
 *.o
 __pycache__/
 *.pyc
 
 # Written at build time by accel/mk_engine_gui_cuda.py from littlenemo/src/engine_gui.c
-accel/engine_gui_cuda.c
+main/accel/engine_gui_cuda.c
 
 # Screenshots the GUI tests write
-parakeet/shots/
+experiments/parakeet/shots/
 
 # Run logs, packs, weights and fixtures made from private checkpoints stay out of the repository
 *.log

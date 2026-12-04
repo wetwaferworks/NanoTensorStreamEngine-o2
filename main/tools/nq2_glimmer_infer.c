@@ -1,0 +1,1032 @@
+/* nq2_glimmer_infer.c - forward inference for the Muse Glimmer 30B TEXT
+ * model, pure C, built for pack-vs-bf16 validation of the NTSE U-packs.
+ *
+ * Weight sources (per tensor, chosen at load):
+ *   bf16 mode : the safetensors checkpoint itself (weights streamed with
+ *               pread() in ~4 MB row blocks and widened on the fly; nothing
+ *               like the full 56 GB is ever resident).
+ *   pack mode : a .nq2 v3 U-pack (flags 8) written by
+ *               plusone/nq2_uconv_glimmer.c, read through plusone/u_pack.h
+ *               (up_open / up_decode_row - the same dense decode path that
+ *               plusone/u_dtc_sgn.c uses as its control lane). A tensor
+ *               missing from the pack falls back to bf16, and the run
+ *               reports how many tensors came from the pack, so a subset
+ *               pack is always labelled as the hybrid it is.
+ * The 209 RMSNorm gains are not in the packs (matrices-only convention);
+ * they are loaded from the checkpoint in BOTH modes.
+ *
+ * Architecture, from the checkpoint's config.json (read directly):
+ *   52 layers, hidden 6656, intermediate 19968 (SwiGLU, silu), 32 Q heads,
+ *   2 KV heads (GQA 16:1), head_dim 128, vocab 202,048, untied embeddings.
+ *   Layer pattern 3x sliding_attention (window 2048, RoPE theta 500,000)
+ *   + 1x full_attention, repeating. layer_rope_theta is 0 on the full
+ *   layers and RoPE is skipped there, as the config states.
+ *   Sandwich norms: input_layernorm -> attn ->
+ *   post_attention_layernorm -> +residual -> pre_feedforward_layernorm ->
+ *   MLP -> post_feedforward_layernorm -> +residual. The two "post" norms
+ *   use post_norm_eps (1e-8); the pre norms and the final norm use
+ *   rms_norm_eps (1e-5) - the config carries exactly these two eps values.
+ *   Per the reference architecture notes for this model (mlx-lm PR #1710,
+ *   verified against Meta's transformers implementation): the four
+ *   per-block norms are CENTERED RMSNorm, y = xhat * (1 + weight); the
+ *   final norm is standard; the token embeddings get a scaleless RMSNorm
+ *   (NOT Gemma's sqrt(hidden) scaling - an earlier build tried both raw
+ *   and sqrt-scaled embeddings and produced incoherent logits, as did
+ *   standard (non-centered) block norms and unnormalized Q/K).
+ *   Gated attention: self_attn.gate_proj is [4096x6656] = heads*head_dim,
+ *   so the gate can only live on the concatenated attention output before
+ *   o_proj: out_h *= sigmoid(gate_h), gate computed from the normed layer
+ *   input (the standard gated-attention placement). --gate raw switches
+ *   the gate's input to the residual stream, for interpretation checks.
+ *   Attention logit scale: --qk-scale F (default qk_scale_factor/sqrt(d)
+ *   = 3.87/sqrt(128)); qk_scale_factor is config's own constant.
+ *   Q/K normalization: per the reference architecture notes (mlx-lm PR
+ *   #1710 for this model), Q and K get a SCALELESS per-head RMSNorm (no
+ *   gain tensors - which is why the checkpoint has no qk-norm weights)
+ *   before scoring; the gate placement above is confirmed by the same
+ *   source: attn * sigmoid(gate_proj(normed input)) before o_proj, and
+ *   the full layers run NoPE. Without the Q/K norm the score ranges
+ *   collapse per-layer (measured: 22 nats at L1, ~1 at L2+); with it
+ *   they stay calibrated.
+ *   Logits: lm_head, then * output_multiplier (0.19611613513818404),
+ *   then final_logit_softcapping 20: 20*tanh(z/20). Both are monotonic,
+ *   so argmax / top-k do not depend on them; they are applied anyway so
+ *   the reported logits are the model's own.
+ *
+ * Prompts are batched: one weight sweep serves every prompt and every
+ * position, which is what makes bf16 validation affordable at disk speed.
+ * Positions are processed with a KV cache; greedy decode appends one
+ * position at a time through the same layer loop.
+ *
+ * Tokenizer: glimmer_tok.h (the checkpoint's own tokenizer.json).
+ *
+ * Build: cc -O3 -march=native -std=gnu11 -I . -o nq2_glimmer_infer \
+ *          nq2_glimmer_infer.c -lm -lpthread
+ * (run from main/tools; u_pack.h is included as plusone/u_pack.h)
+ *
+ * usage:
+ *   nq2_glimmer_infer --ckpt DIR tokenize "text"
+ *   nq2_glimmer_infer --ckpt DIR [--pack FILE] [--gen N] run "prompt text"
+ *   nq2_glimmer_infer --ckpt DIR [--pack FILE] [--gen N] runids 200000,954,...
+ *   nq2_glimmer_infer --ckpt DIR validate [--pack4 F] [--pack6 F] [--pack8 F]
+ * switches: --threads N (default 4), --qk-scale F, --rope half|interleaved,
+ *           --gate normed|raw
+ * Direction by JD. Implementation by Elfie (Muse Wonder). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <pthread.h>
+
+#include "plusone/u_pack.h"
+#include "glimmer_tok.h"
+
+/* ---- config.json constants (text_config) ---- */
+#define LAYERS 52
+#define HID 6656
+#define INTER 19968
+#define NHEAD 32
+#define NKV 2
+#define HDIM 128
+#define QDIM (NHEAD * HDIM)   /* 4096 */
+#define KVDIM (NKV * HDIM)    /* 256 */
+#define VOCAB 202048
+#define WINDOW 2048
+#define EPS_PRE 1e-5f         /* rms_norm_eps */
+#define EPS_POST 1e-8f        /* post_norm_eps */
+#define SOFT_CAP 20.0f        /* final_logit_softcapping */
+#define OUT_MULT 0.19611613513818404
+#define QK_FACTOR 3.87        /* qk_scale_factor */
+#define ROPE_THETA 500000.0
+
+static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
+static float bf2f(uint16_t h) { uint32_t u = (uint32_t)h << 16; float f; memcpy(&f, &u, 4); return f; }
+
+/* ================= checkpoint (safetensors) ================= */
+/* Weights are streamed with pread() in multi-MB row blocks (see wcache):
+ * mmap page faults measured ~10x slower than block reads on this host. */
+typedef struct { char name[128]; int fd; uint64_t off; uint64_t count; uint32_t rows, cols; } st_tensor;
+typedef struct { st_tensor *t; int n, cap; int fds[64]; int nfd; } ckpt;
+
+static const st_tensor *st_find(const ckpt *C, const char *name) {
+    for (int i = 0; i < C->n; i++) if (!strcmp(C->t[i].name, name)) return &C->t[i];
+    return NULL;
+}
+
+/* minimal JSON helpers for the safetensors header */
+static const char *js_skip(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++; return p; }
+static const char *js_string(const char *p, char *out, size_t cap) {
+    if (*p != '"') return NULL;
+    p++; size_t o = 0;
+    while (*p && *p != '"') {
+        char c = *p++;
+        if (c == '\\' && *p) c = *p++;
+        if (o + 1 < cap) out[o++] = c;
+    }
+    if (*p != '"') return NULL;
+    out[o] = 0; return p + 1;
+}
+static int js_long(const char *p, long *v) { char *e; *v = strtol(p, &e, 10); return e != p; }
+
+static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
+    memset(C, 0, sizeof *C);
+    DIR *d = opendir(dir);
+    if (!d) { snprintf(why, wl, "cannot open dir %s", dir); return -1; }
+    struct dirent *de;
+    char path[1200];
+    while ((de = readdir(d)) != NULL) {
+        const char *nm = de->d_name;
+        size_t L = strlen(nm);
+        if (L < 13 || strcmp(nm + L - 12, ".safetensors")) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, nm);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) { snprintf(why, wl, "cannot open %s", path); closedir(d); return -1; }
+        if (C->nfd >= 64) { snprintf(why, wl, "too many shards"); closedir(d); return -1; }
+        int fdi = C->nfd;
+        C->fds[C->nfd++] = fd;
+        uint64_t hlen;
+        if (pread(fd, &hlen, 8, 0) != 8) { snprintf(why, wl, "%s: cannot read header length", path); closedir(d); return -1; }
+        uint8_t *base = (uint8_t *)malloc(8 + (size_t)hlen);
+        if (pread(fd, base, 8 + (size_t)hlen, 0) != (ssize_t)(8 + (size_t)hlen)) { snprintf(why, wl, "%s: cannot read header", path); free(base); closedir(d); return -1; }
+        const char *hp = (const char *)base + 8, *hend = hp + hlen;
+        const char *p = hp;
+        if (*p == '{') p++;
+        while (p < hend) {
+            p = js_skip(p);
+            if (p >= hend || *p == '}') break;
+            char name[128];
+            const char *q = js_string(p, name, sizeof name);
+            if (!q) { snprintf(why, wl, "%s: header name parse failed", path); closedir(d); return -1; }
+            p = js_skip(q);
+            if (*p == ':') p++;
+            p = js_skip(p);
+            if (*p != '{') continue;
+            /* find this entry's closing brace (no nested objects inside) */
+            const char *e = p; int depth = 0;
+            while (e < hend) { if (*e == '{') depth++; else if (*e == '}') { depth--; if (!depth) break; } e++; }
+            /* fields within [p, e] */
+            char dtype[16] = ""; uint32_t shape[2] = {0, 0}; int nshape = 0;
+            uint64_t off0 = 0, off1 = 0; int have = 0;
+            const char *fp;
+            if ((fp = strstr(p, "\"dtype\"")) && fp < e) {
+                const char *s = strchr(fp + 7, '"');
+                if (s && s < e) { const char *s2 = strchr(s + 1, '"'); size_t dl = (size_t)(s2 - s - 1); if (dl >= sizeof dtype) dl = sizeof dtype - 1; memcpy(dtype, s + 1, dl); dtype[dl] = 0; }
+            }
+            if ((fp = strstr(p, "\"shape\"")) && fp < e) {
+                const char *s = strchr(fp + 7, '[');
+                if (s && s < e) {
+                    s++;
+                    while (s < e && *s != ']') {
+                        long v; if (!js_long(s, &v)) break;
+                        if (nshape < 2) shape[nshape] = (uint32_t)v;
+                        nshape++;
+                        const char *cm = strchr(s, ','), *rb = strchr(s, ']');
+                        if (!cm || (rb && rb < cm)) break;
+                        s = cm + 1;
+                    }
+                }
+            }
+            if ((fp = strstr(p, "\"data_offsets\"")) && fp < e) {
+                const char *s = strchr(fp + 14, '[');
+                if (s && s < e) { long v; if (js_long(s + 1, &v)) { off0 = (uint64_t)v; s = strchr(s, ','); if (s && js_long(s + 1, &v)) { off1 = (uint64_t)v; have = 1; } } }
+            }
+            if (have && !strcmp(dtype, "BF16")) {
+                if (C->n == C->cap) { C->cap = C->cap ? C->cap * 2 : 1024; C->t = (st_tensor *)realloc(C->t, (size_t)C->cap * sizeof(st_tensor)); }
+                st_tensor *T = &C->t[C->n++];
+                snprintf(T->name, sizeof T->name, "%s", name);
+                T->fd = fdi;
+                T->off = 8 + hlen + off0;
+                T->count = (off1 - off0) / 2;
+                if (nshape == 2) { T->rows = shape[0]; T->cols = shape[1]; }
+                else if (nshape == 1) { T->rows = shape[0]; T->cols = 1; }
+                else { T->rows = 0; T->cols = 0; }
+            }
+            p = e + 1;
+        }
+        free(base);
+    }
+    closedir(d);
+    if (!C->n) { snprintf(why, wl, "no BF16 tensors found in %s", dir); return -1; }
+    return 0;
+}
+
+/* ================= weight matrix handle ================= */
+/* A wmat is read through a per-thread block cache (wcache): rows are
+ * fetched with pread() in ~4 MB blocks, so a sequential row sweep is a
+ * handful of large reads instead of a page fault per 4 KB. */
+typedef struct {
+    char name[160];
+    int rows, cols;
+    int fd;                    /* checkpoint shard fd (bf16) or -1 */
+    uint64_t off;              /* bf16: absolute file offset of row 0 */
+    const up_tensor *ut;       /* pack tensor or NULL */
+    int pfd;                   /* pack file fd */
+    int bits;
+} wmat;
+
+typedef struct {
+    const wmat *W;
+    int bstart, brows;         /* cached row range [bstart, bstart+brows) */
+    uint8_t *buf; size_t bufcap;   /* payload block (bf16 words / pack codes) */
+    uint8_t *sbuf; size_t sbufcap; /* pack scales block */
+} wcache;
+
+static void wcache_init(wcache *C) { memset(C, 0, sizeof *C); C->bstart = -1; }
+static void wcache_free(wcache *C) { free(C->buf); free(C->sbuf); C->buf = C->sbuf = NULL; }
+
+#define WCACHE_BYTES (4u << 20)
+static void wcache_load(wcache *C, const wmat *W, int r) {
+    C->W = W;
+    if (W->ut) {
+        int ng = (W->cols + UP_G - 1) / UP_G;
+        size_t rowbytes = (size_t)ng * up_gbytes(W->bits);
+        int brows = (int)(WCACHE_BYTES / (rowbytes ? rowbytes : 1));
+        if (brows < 1) brows = 1;
+        int bs = (r / brows) * brows;
+        if (bs + brows > W->rows) brows = W->rows - bs;
+        size_t cb = (size_t)brows * rowbytes, sb = (size_t)brows * ng * 2;
+        if (cb > C->bufcap) { C->buf = (uint8_t *)realloc(C->buf, cb); C->bufcap = cb; }
+        if (sb > C->sbufcap) { C->sbuf = (uint8_t *)realloc(C->sbuf, sb); C->sbufcap = sb; }
+        if (pread(W->pfd, C->buf, cb, (off_t)(W->ut->coff + (uint64_t)bs * rowbytes)) != (ssize_t)cb ||
+            pread(W->pfd, C->sbuf, sb, (off_t)(W->ut->soff + (uint64_t)bs * ng * 2)) != (ssize_t)sb) {
+            fprintf(stderr, "pack read failed on %s\n", W->name); exit(1);
+        }
+        C->bstart = bs; C->brows = brows;
+    } else {
+        size_t rowbytes = (size_t)W->cols * 2;
+        int brows = (int)(WCACHE_BYTES / (rowbytes ? rowbytes : 1));
+        if (brows < 1) brows = 1;
+        int bs = (r / brows) * brows;
+        if (bs + brows > W->rows) brows = W->rows - bs;
+        size_t cb = (size_t)brows * rowbytes;
+        if (cb > C->bufcap) { C->buf = (uint8_t *)realloc(C->buf, cb); C->bufcap = cb; }
+        if (pread(W->fd, C->buf, cb, (off_t)(W->off + (uint64_t)bs * rowbytes)) != (ssize_t)cb) {
+            fprintf(stderr, "checkpoint read failed on %s\n", W->name); exit(1);
+        }
+        C->bstart = bs; C->brows = brows;
+    }
+}
+static inline void wmat_row(wcache *C, const wmat *W, int r, float *out) {
+    if (C->W != W || r < C->bstart || r >= C->bstart + C->brows) wcache_load(C, W, r);
+    int lr = r - C->bstart;
+    if (W->ut) {
+        int ng = (W->cols + UP_G - 1) / UP_G;
+        up_decode_row(C->buf + (size_t)lr * ng * up_gbytes(W->bits),
+                      (const uint16_t *)(C->sbuf + (size_t)lr * ng * 2), W->cols, W->bits, out);
+    } else {
+        const uint16_t *s = (const uint16_t *)C->buf + (size_t)lr * W->cols;
+        for (int k = 0; k < W->cols; k++) out[k] = bf2f(s[k]);
+    }
+}
+
+typedef struct {
+    ckpt ck;
+    up_pack pk; int have_pack;
+    int pkfd;                  /* pack file descriptor */
+    /* norms [layer][HID] fp32, from the checkpoint in both modes */
+    float *n_in, *n_pa, *n_pf, *n_pff, *n_final;
+    int n_packed;              /* tensors resolved from the pack */
+    /* switches */
+    float qk_scale; int rope_interleaved; int gate_raw; int threads;
+} model;
+
+static int wmat_open(model *M, wmat *W, const char *name, int rows, int cols, char *why, size_t wl) {
+    memset(W, 0, sizeof *W);
+    snprintf(W->name, sizeof W->name, "%s", name);
+    W->rows = rows; W->cols = cols; W->fd = -1; W->pfd = -1;
+    if (M->have_pack) {
+        const up_tensor *ut = up_find(&M->pk, name);
+        if (ut) {
+            if ((int)ut->rows != rows || (int)ut->cols != cols) { snprintf(why, wl, "pack tensor %s shape %ux%u, expected %dx%d", name, ut->rows, ut->cols, rows, cols); return -1; }
+            W->ut = ut; W->bits = M->pk.bits; W->pfd = M->pkfd;
+            M->n_packed++;
+            return 0;
+        }
+    }
+    const st_tensor *st = st_find(&M->ck, name);
+    if (!st) { snprintf(why, wl, "tensor %s not in checkpoint or pack", name); return -1; }
+    if ((int)st->rows != rows || (int)st->cols != cols) { snprintf(why, wl, "tensor %s shape %ux%u, expected %dx%d", name, st->rows, st->cols, rows, cols); return -1; }
+    W->fd = M->ck.fds[st->fd];
+    W->off = st->off;
+    return 0;
+}
+
+/* ================= small math ================= */
+static float dot4(const float *a, const float *b, int n) {
+    float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    int i = 0;
+    for (; i + 3 < n; i += 4) { s0 += a[i] * b[i]; s1 += a[i + 1] * b[i + 1]; s2 += a[i + 2] * b[i + 2]; s3 += a[i + 3] * b[i + 3]; }
+    float s = (s0 + s1) + (s2 + s3);
+    for (; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+static void rmsnorm(const float *x, const float *g, float *y, int n, float eps) {
+    double ss = 0;
+    for (int i = 0; i < n; i++) ss += (double)x[i] * x[i];
+    float inv = (float)(1.0 / sqrt(ss / n + eps));
+    for (int i = 0; i < n; i++) y[i] = x[i] * inv * g[i];
+}
+/* centered RMSNorm: y = xhat * (1 + g). The reference architecture uses
+ * this form for all four per-block norms (the final norm is standard). */
+static void rmsnorm_c(const float *x, const float *g, float *y, int n, float eps) {
+    double ss = 0;
+    for (int i = 0; i < n; i++) ss += (double)x[i] * x[i];
+    float inv = (float)(1.0 / sqrt(ss / n + eps));
+    for (int i = 0; i < n; i++) y[i] = x[i] * inv * (1.0f + g[i]);
+}
+static float silu(float x) { return x / (1.0f + expf(-x)); }
+static float sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
+
+/* ================= batched GEMV (y_v = W x_v), rows over threads ======= */
+typedef struct { const wmat *W; const float **xs; float **ys; int nv; int r0, r1; } gemm_job;
+static void *gemm_worker(void *arg) {
+    gemm_job *J = (gemm_job *)arg;
+    float *row = (float *)malloc((size_t)J->W->cols * sizeof(float));
+    wcache C; wcache_init(&C);
+    for (int r = J->r0; r < J->r1; r++) {
+        wmat_row(&C, J->W, r, row);
+        for (int v = 0; v < J->nv; v++) J->ys[v][r] = dot4(row, J->xs[v], J->W->cols);
+    }
+    wcache_free(&C);
+    free(row);
+    return NULL;
+}
+static int g_threads = 4;
+static void gemm(const wmat *W, const float **xs, float **ys, int nv) {
+    int nt = g_threads; if (nt > W->rows) nt = W->rows; if (nt < 1) nt = 1;
+    if (nt == 1) { gemm_job J = { W, xs, ys, nv, 0, W->rows }; gemm_worker(&J); return; }
+    pthread_t th[64]; gemm_job J[64];
+    int per = (W->rows + nt - 1) / nt;
+    for (int i = 0; i < nt; i++) {
+        J[i].W = W; J[i].xs = xs; J[i].ys = ys; J[i].nv = nv;
+        J[i].r0 = i * per; J[i].r1 = J[i].r0 + per; if (J[i].r1 > W->rows) J[i].r1 = W->rows;
+        pthread_create(&th[i], NULL, gemm_worker, &J[i]);
+    }
+    for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+}
+
+/* ================= model loading ================= */
+static float *load_norm(model *M, const char *name, char *why, size_t wl) {
+    const st_tensor *st = st_find(&M->ck, name);
+    if (!st || st->count != HID) { snprintf(why, wl, "norm %s missing or wrong size", name); return NULL; }
+    uint16_t *raw = (uint16_t *)malloc(HID * sizeof(uint16_t));
+    if (pread(M->ck.fds[st->fd], raw, HID * sizeof(uint16_t), (off_t)st->off) != (ssize_t)(HID * sizeof(uint16_t))) {
+        snprintf(why, wl, "norm %s read failed", name); free(raw); return NULL;
+    }
+    float *g = (float *)malloc(HID * sizeof(float));
+    for (int i = 0; i < HID; i++) g[i] = bf2f(raw[i]);
+    free(raw);
+    return g;
+}
+static int model_load(model *M, const char *ckpt_dir, const char *pack_path, char *why, size_t wl) {
+    memset(M, 0, sizeof *M);
+    M->qk_scale = (float)(QK_FACTOR / sqrt((double)HDIM));
+    M->threads = 4;
+    if (ckpt_open(&M->ck, ckpt_dir, why, wl)) return -1;
+    if (pack_path) {
+        if (up_open(&M->pk, pack_path, why, wl)) return -1;
+        M->pkfd = open(pack_path, O_RDONLY);
+        if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
+        M->have_pack = 1;
+    }
+    char nm[160];
+    M->n_in = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
+    M->n_pa = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
+    M->n_pf = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
+    M->n_pff = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
+    float *tmp;
+    for (int L = 0; L < LAYERS; L++) {
+        snprintf(nm, sizeof nm, "model.language_model.layers.%d.input_layernorm.weight", L);
+        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_in + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        snprintf(nm, sizeof nm, "model.language_model.layers.%d.post_attention_layernorm.weight", L);
+        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_pa + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        snprintf(nm, sizeof nm, "model.language_model.layers.%d.pre_feedforward_layernorm.weight", L);
+        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_pf + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        snprintf(nm, sizeof nm, "model.language_model.layers.%d.post_feedforward_layernorm.weight", L);
+        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_pff + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+    }
+    M->n_final = load_norm(M, "model.language_model.norm.weight", why, wl);
+    if (!M->n_final) return -1;
+    return 0;
+}
+
+/* per-layer weight handles, resolved once */
+typedef struct { wmat q, k, v, o, gate, mg, mu, md; } layer_w;
+static int layer_open(model *M, int L, layer_w *W, char *why, size_t wl) {
+    char nm[160]; const char *pre = "model.language_model.layers.";
+    snprintf(nm, sizeof nm, "%s%d.self_attn.q_proj.weight", pre, L);    if (wmat_open(M, &W->q, nm, QDIM, HID, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.self_attn.k_proj.weight", pre, L);    if (wmat_open(M, &W->k, nm, KVDIM, HID, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.self_attn.v_proj.weight", pre, L);    if (wmat_open(M, &W->v, nm, KVDIM, HID, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.self_attn.o_proj.weight", pre, L);    if (wmat_open(M, &W->o, nm, HID, QDIM, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.self_attn.gate_proj.weight", pre, L); if (wmat_open(M, &W->gate, nm, QDIM, HID, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.mlp.gate_proj.weight", pre, L);       if (wmat_open(M, &W->mg, nm, INTER, HID, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.mlp.up_proj.weight", pre, L);         if (wmat_open(M, &W->mu, nm, INTER, HID, why, wl)) return -1;
+    snprintf(nm, sizeof nm, "%s%d.mlp.down_proj.weight", pre, L);       if (wmat_open(M, &W->md, nm, HID, INTER, why, wl)) return -1;
+    return 0;
+}
+
+/* ================= prompt state ================= */
+#define MAXPOS 4096
+typedef struct {
+    int ids[MAXPOS]; int n;         /* sequence so far */
+    int t0, t1;                     /* positions to process in this pass */
+    float *x;      /* cap x HID residual stream */
+    float *h;      /* cap x HID scratch (normed / branch output) */
+    float *h2;     /* cap x HID scratch */
+    float *q;      /* cap x QDIM */
+    float *attn;   /* cap x QDIM */
+    float *gt;     /* cap x QDIM gate logits */
+    float *kt, *vt;/* cap x KVDIM projection outputs (pre-cache) */
+    float *g8, *u8;/* cap x INTER */
+    float *kc[LAYERS], *vc[LAYERS]; /* cap x KVDIM */
+    float *logits; /* VOCAB */
+    int cap;
+} prompt_t;
+
+static void prompt_alloc(prompt_t *P, int cap) {
+    memset(P, 0, sizeof *P);
+    P->cap = cap;
+    P->x = (float *)malloc((size_t)cap * HID * sizeof(float));
+    P->h = (float *)malloc((size_t)cap * HID * sizeof(float));
+    P->h2 = (float *)malloc((size_t)cap * HID * sizeof(float));
+    P->q = (float *)malloc((size_t)cap * QDIM * sizeof(float));
+    P->attn = (float *)malloc((size_t)cap * QDIM * sizeof(float));
+    P->gt = (float *)malloc((size_t)cap * QDIM * sizeof(float));
+    P->kt = (float *)malloc((size_t)cap * KVDIM * sizeof(float));
+    P->vt = (float *)malloc((size_t)cap * KVDIM * sizeof(float));
+    P->g8 = (float *)malloc((size_t)cap * INTER * sizeof(float));
+    P->u8 = (float *)malloc((size_t)cap * INTER * sizeof(float));
+    for (int L = 0; L < LAYERS; L++) {
+        P->kc[L] = (float *)malloc((size_t)cap * KVDIM * sizeof(float));
+        P->vc[L] = (float *)malloc((size_t)cap * KVDIM * sizeof(float));
+    }
+    P->logits = (float *)malloc(VOCAB * sizeof(float));
+}
+static void prompt_free(prompt_t *P) {
+    free(P->x); free(P->h); free(P->h2); free(P->q); free(P->attn); free(P->gt);
+    free(P->kt); free(P->vt); free(P->g8); free(P->u8); free(P->logits);
+    for (int L = 0; L < LAYERS; L++) { free(P->kc[L]); free(P->vc[L]); }
+}
+
+/* ================= forward ================= */
+/* Process positions [t0,t1) of every prompt through all layers, sharing
+ * each weight sweep across all prompts/positions. Embeddings for those
+ * positions must already be in x (see embed_positions). On exit, logits
+ * are computed for each prompt's last processed position (t1-1). */
+static wmat g_embed, g_lmhead;
+static int g_upto = LAYERS;          /* debug: stop after this many layers */
+static int g_debug = 0;              /* debug: per-layer instrumentation */
+static double g_dbg_ent = 0, g_dbg_maxw = 0; static int g_dbg_cnt = 0;
+static double g_dbg_srange = 0, g_dbg_argmax = 0, g_dbg_kdiv = -1, g_dbg_hdiv = -1;
+static int g_lens = 0;
+static double vec_rms(const float *x, int n) { double s = 0; for (int i = 0; i < n; i++) s += (double)x[i] * x[i]; return sqrt(s / n); }
+static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
+    /* collect (input,output) vector pairs across prompts for a gemm */
+    int maxv = 0;
+    for (int p = 0; p < np; p++) maxv += ps[p].t1 - ps[p].t0;
+    const float **xs = (const float **)malloc((size_t)maxv * sizeof(float *));
+    float **ys = (float **)malloc((size_t)maxv * sizeof(float *));
+    float *scores = (float *)malloc(MAXPOS * sizeof(float));
+    char nm[160];
+    (void)nm;
+    for (int L = 0; L < LAYERS && L < g_upto; L++) {
+        layer_w W;
+        if (layer_open(M, L, &W, why, wl)) { free(xs); free(ys); free(scores); return -1; }
+        if (g_debug) { g_dbg_ent = 0; g_dbg_maxw = 0; g_dbg_cnt = 0; g_dbg_srange = 0; g_dbg_argmax = 0; g_dbg_kdiv = -1; g_dbg_hdiv = -1; }
+        int sliding = (L % 4) != 3;
+        double theta = sliding ? ROPE_THETA : 0.0;
+        /* phase 1: input norm */
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++)
+                rmsnorm_c(ps[p].x + (size_t)t * HID, M->n_in + (size_t)L * HID, ps[p].h + (size_t)t * HID, HID, EPS_PRE);
+        /* phase 2: q/k/v/gate projections, one weight sweep for all */
+        int nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].q + (size_t)t * QDIM; nv++; }
+        gemm(&W.q, xs, ys, nv);
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].kt + (size_t)t * KVDIM; nv++; }
+        gemm(&W.k, xs, ys, nv);
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].vt + (size_t)t * KVDIM; nv++; }
+        gemm(&W.v, xs, ys, nv);
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) {
+                xs[nv] = (M->gate_raw ? ps[p].x : ps[p].h) + (size_t)t * HID;
+                ys[nv] = ps[p].gt + (size_t)t * QDIM; nv++;
+            }
+        gemm(&W.gate, xs, ys, nv);
+        if (g_debug && np >= 1) {
+            prompt_t *P = &ps[0];
+            int lt = P->t1 - 1;
+            const float *hA = P->h + (size_t)lt * HID, *hB = P->h;
+            const float *kA = P->kt + (size_t)lt * KVDIM, *kB = P->kt;
+            double dh = 0, nh = 0, dk = 0, nk = 0;
+            for (int i = 0; i < HID; i++) { double d = hA[i] - hB[i]; dh += d * d; nh += (double)hA[i] * hA[i]; }
+            for (int i = 0; i < KVDIM; i++) { double d = kA[i] - kB[i]; dk += d * d; nk += (double)kA[i] * kA[i]; }
+            g_dbg_hdiv = sqrt(dh / nh); g_dbg_kdiv = sqrt(dk / nk);
+        }
+        /* phase 3: RoPE, cache, attention, gate */
+        if (g_debug && (L == 1 || L == 2)) {
+            prompt_t *P = &ps[0];
+            int lt = P->t1 - 1;
+            const float *qq = P->q + (size_t)lt * QDIM;
+            printf("  [L%d pre-RoPE] ||q_last|| %.3f; per-head ||q_h||:", L, vec_rms(qq, QDIM) * sqrt((double)QDIM));
+            for (int hd = 0; hd < NHEAD; hd += 8) printf(" %.2f", vec_rms(qq + hd * HDIM, HDIM) * sqrt((double)HDIM));
+            printf("\n  [L%d pre-RoPE] ||k_j|| j=0..%d:", L, lt);
+            for (int j = 0; j <= lt; j++) printf(" %.2f", vec_rms(P->kt + (size_t)j * KVDIM, KVDIM) * sqrt((double)KVDIM));
+            printf("\n");
+        }
+        for (int p = 0; p < np; p++) {
+            prompt_t *P = &ps[p];
+            for (int t = P->t0; t < P->t1; t++) {
+                float *q = P->q + (size_t)t * QDIM;
+                float *k = P->kt + (size_t)t * KVDIM;
+                if (theta > 0) {
+                    for (int hd = 0; hd < NHEAD; hd++) {
+                        float *v = q + hd * HDIM;
+                        for (int i = 0; i < HDIM / 2; i++) {
+                            double ang = t * pow(theta, -2.0 * i / HDIM);
+                            float c = (float)cos(ang), s = (float)sin(ang);
+                            if (M->rope_interleaved) {
+                                float a = v[2 * i], b = v[2 * i + 1];
+                                v[2 * i] = a * c - b * s; v[2 * i + 1] = a * s + b * c;
+                            } else {
+                                float a = v[i], b = v[i + HDIM / 2];
+                                v[i] = a * c - b * s; v[i + HDIM / 2] = b * c + a * s;
+                            }
+                        }
+                    }
+                    for (int hd = 0; hd < NKV; hd++) {
+                        float *v = k + hd * HDIM;
+                        for (int i = 0; i < HDIM / 2; i++) {
+                            double ang = t * pow(theta, -2.0 * i / HDIM);
+                            float c = (float)cos(ang), s = (float)sin(ang);
+                            if (M->rope_interleaved) {
+                                float a = v[2 * i], b = v[2 * i + 1];
+                                v[2 * i] = a * c - b * s; v[2 * i + 1] = a * s + b * c;
+                            } else {
+                                float a = v[i], b = v[i + HDIM / 2];
+                                v[i] = a * c - b * s; v[i + HDIM / 2] = b * c + a * s;
+                            }
+                        }
+                    }
+                }
+                /* scaleless per-head RMSNorm on Q and K (no gain tensors
+                 * exist for it in the checkpoint; reference arch detail),
+                 * then scores use qk_scale_factor/sqrt(head_dim) as before.
+                 * RoPE is orthogonal within a head, so norm order is free. */
+                for (int hd = 0; hd < NHEAD; hd++) {
+                    float *v = q + hd * HDIM; double ss = 0;
+                    for (int i = 0; i < HDIM; i++) ss += (double)v[i] * v[i];
+                    float inv = (float)(1.0 / sqrt(ss / HDIM + 1e-5));
+                    for (int i = 0; i < HDIM; i++) v[i] *= inv;
+                }
+                for (int hd = 0; hd < NKV; hd++) {
+                    float *v = k + hd * HDIM; double ss = 0;
+                    for (int i = 0; i < HDIM; i++) ss += (double)v[i] * v[i];
+                    float inv = (float)(1.0 / sqrt(ss / HDIM + 1e-5));
+                    for (int i = 0; i < HDIM; i++) v[i] *= inv;
+                }
+                memcpy(P->kc[L] + (size_t)t * KVDIM, k, KVDIM * sizeof(float));
+                memcpy(P->vc[L] + (size_t)t * KVDIM, P->vt + (size_t)t * KVDIM, KVDIM * sizeof(float));
+                /* attention for this position */
+                float *out = P->attn + (size_t)t * QDIM;
+                const float *gtv = P->gt + (size_t)t * QDIM;
+                int j0 = sliding ? (t - (WINDOW - 1) > 0 ? t - (WINDOW - 1) : 0) : 0;
+                for (int hd = 0; hd < NHEAD; hd++) {
+                    int kvh = hd / (NHEAD / NKV);
+                    const float *qh = q + hd * HDIM;
+                    float mx = -1e30f;
+                    for (int j = j0; j <= t; j++) {
+                        float s = M->qk_scale * dot4(qh, P->kc[L] + (size_t)j * KVDIM + kvh * HDIM, HDIM);
+                        scores[j] = s; if (s > mx) mx = s;
+                    }
+                    double sum = 0;
+                    for (int j = j0; j <= t; j++) { scores[j] = expf(scores[j] - mx); sum += scores[j]; }
+                    float *oh = out + hd * HDIM;
+                    memset(oh, 0, HDIM * sizeof(float));
+                    for (int j = j0; j <= t; j++) {
+                        float w = (float)(scores[j] / sum);
+                        const float *vv = P->vc[L] + (size_t)j * KVDIM + kvh * HDIM;
+                        for (int i = 0; i < HDIM; i++) oh[i] += w * vv[i];
+                    }
+                    if (g_debug && p == 0 && t == P->t1 - 1) {
+                        double ent = 0; float mw = 0; int am = -1;
+                        float smn = 1e30f, smx = -1e30f;
+                        for (int j = j0; j <= t; j++) {
+                            /* scores[j] here is exp(s-mx); recover range from weights instead */
+                            double w = scores[j] / sum; if (w > 1e-12) ent -= w * log(w);
+                            if ((float)w > mw) { mw = (float)w; am = j; }
+                        }
+                        /* score range: recompute raw scores for this head */
+                        for (int j = j0; j <= t; j++) { float s = M->qk_scale * dot4(qh, P->kc[L] + (size_t)j * KVDIM + kvh * HDIM, HDIM); if (s < smn) smn = s; if (s > smx) smx = s; }
+                        if ((L == 1 || L == 2) && (hd == 0 || hd == 16)) {
+                            printf("  [L%d head %d kv%d] raw scores:", L, hd, kvh);
+                            for (int j = j0; j <= t; j++) printf(" %.3f", M->qk_scale * dot4(qh, P->kc[L] + (size_t)j * KVDIM + kvh * HDIM, HDIM));
+                            printf("  (||q_h|| %.2f)\n", vec_rms(qh, HDIM) * sqrt((double)HDIM));
+                        }
+                        g_dbg_ent += ent; g_dbg_maxw += mw; g_dbg_cnt++;
+                        g_dbg_srange += (smx - smn); g_dbg_argmax += am;
+                    }
+                    for (int i = 0; i < HDIM; i++) oh[i] *= sigmoid(gtv[hd * HDIM + i]);
+                }
+            }
+        }
+        /* phase 4: o_proj, post-attn norm, residual add */
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].attn + (size_t)t * QDIM; ys[nv] = ps[p].h + (size_t)t * HID; nv++; }
+        gemm(&W.o, xs, ys, nv);
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) {
+                float *x = ps[p].x + (size_t)t * HID;
+                rmsnorm_c(ps[p].h + (size_t)t * HID, M->n_pa + (size_t)L * HID, ps[p].h2 + (size_t)t * HID, HID, EPS_POST);
+                for (int i = 0; i < HID; i++) x[i] += ps[p].h2[(size_t)t * HID + i];
+            }
+        /* phase 5: pre-ffn norm, SwiGLU, down, post-ffn norm, residual add */
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++)
+                rmsnorm_c(ps[p].x + (size_t)t * HID, M->n_pf + (size_t)L * HID, ps[p].h + (size_t)t * HID, HID, EPS_PRE);
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].g8 + (size_t)t * INTER; nv++; }
+        gemm(&W.mg, xs, ys, nv);
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].u8 + (size_t)t * INTER; nv++; }
+        gemm(&W.mu, xs, ys, nv);
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) {
+                float *g = ps[p].g8 + (size_t)t * INTER, *u = ps[p].u8 + (size_t)t * INTER;
+                for (int i = 0; i < INTER; i++) g[i] = silu(g[i]) * u[i];
+            }
+        nv = 0;
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].g8 + (size_t)t * INTER; ys[nv] = ps[p].h + (size_t)t * HID; nv++; }
+        gemm(&W.md, xs, ys, nv);
+        for (int p = 0; p < np; p++)
+            for (int t = ps[p].t0; t < ps[p].t1; t++) {
+                float *x = ps[p].x + (size_t)t * HID;
+                rmsnorm_c(ps[p].h + (size_t)t * HID, M->n_pff + (size_t)L * HID, ps[p].h2 + (size_t)t * HID, HID, EPS_POST);
+                for (int i = 0; i < HID; i++) x[i] += ps[p].h2[(size_t)t * HID + i];
+            }
+        if (g_lens && np >= 2 && (L < 4 || L == 5 || L == 8 || L == 12 || L == 20 || L == 35 || L == 51)) {
+            static const int TGT[2] = { 13796, 30827 };   /* " Paris", " Rome" */
+            const float *xs2[2]; float *ys2[2];
+            for (int p = 0; p < 2; p++) {
+                prompt_t *P = &ps[p];
+                rmsnorm(P->x + (size_t)(P->t1 - 1) * HID, M->n_final, P->h, HID, EPS_PRE);
+                xs2[p] = P->h; ys2[p] = P->logits;
+            }
+            gemm(&g_lmhead, xs2, ys2, 2);
+            for (int p = 0; p < 2; p++) {
+                prompt_t *P = &ps[p];
+                int best = 0; float bv = -1e30f;
+                for (int i = 0; i < VOCAB; i++) { double z = P->logits[i] * OUT_MULT; P->logits[i] = (float)(SOFT_CAP * tanh(z / SOFT_CAP)); if (P->logits[i] > bv) { bv = P->logits[i]; best = i; } }
+                float tv = P->logits[TGT[p]]; int rank = 0;
+                for (int i = 0; i < VOCAB; i++) if (P->logits[i] > tv) rank++;
+                printf("  [lens L%02d prompt %d] top1 %d (%.2f), target %d logit %.2f rank %d\n", L, p, best, bv, TGT[p], tv, rank);
+            }
+        }
+        if (g_debug && np >= 2) {
+            prompt_t *A = &ps[0], *B = &ps[1];
+            const float *xa = A->x + (size_t)(A->t1 - 1) * HID, *xb = B->x + (size_t)(B->t1 - 1) * HID;
+            double dd = 0, na = 0;
+            for (int i = 0; i < HID; i++) { double d = xa[i] - xb[i]; dd += d * d; na += (double)xa[i] * xa[i]; }
+            printf("  L%02d %s: xRMS A %.4f B %.4f, last-pos reldiv %.5f, attn ent %.3f nats, maxw %.3f, srange %.3f, argmax %.1f, hdiv %.4f, kdiv %.4f\n",
+                   L, sliding ? "sliding" : "FULL   ",
+                   vec_rms(xa, HID), vec_rms(xb, HID), sqrt(dd / na),
+                   g_dbg_cnt ? g_dbg_ent / g_dbg_cnt : -1, g_dbg_cnt ? g_dbg_maxw / g_dbg_cnt : -1,
+                   g_dbg_cnt ? g_dbg_srange / g_dbg_cnt : -1, g_dbg_cnt ? g_dbg_argmax / g_dbg_cnt : -1,
+                   g_dbg_hdiv, g_dbg_kdiv);
+        }
+    }
+    if (g_upto < LAYERS) { free(xs); free(ys); free(scores); return 0; }
+    /* final norm + lm_head for each prompt's last processed position */
+    for (int p = 0; p < np; p++) {
+        prompt_t *P = &ps[p];
+        int t = P->t1 - 1;
+        rmsnorm(P->x + (size_t)t * HID, M->n_final, P->h, HID, EPS_PRE);
+        const float *xs1[1] = { P->h };
+        float *ys1[1] = { P->logits };
+        gemm(&g_lmhead, xs1, ys1, 1);
+        for (int i = 0; i < VOCAB; i++) {
+            double z = P->logits[i] * OUT_MULT;
+            P->logits[i] = (float)(SOFT_CAP * tanh(z / SOFT_CAP));
+        }
+    }
+    free(xs); free(ys); free(scores);
+    return 0;
+}
+
+static float g_embed_scale = 1.0f;
+static int g_embed_norm = 1;   /* reference arch: scaleless RMSNorm on embeddings */
+static void embed_positions(prompt_t *P, int t0, int t1) {
+    static wcache C; static int ready = 0;
+    if (!ready) { wcache_init(&C); ready = 1; }
+    for (int t = t0; t < t1; t++) {
+        float *x = P->x + (size_t)t * HID;
+        wmat_row(&C, &g_embed, P->ids[t], x);
+        if (g_embed_norm) {
+            double ss = 0;
+            for (int i = 0; i < HID; i++) ss += (double)x[i] * x[i];
+            float inv = (float)(1.0 / sqrt(ss / HID + 1e-5));
+            for (int i = 0; i < HID; i++) x[i] *= inv;
+        }
+        if (g_embed_scale != 1.0f)
+            for (int i = 0; i < HID; i++) x[i] *= g_embed_scale;
+    }
+}
+
+/* ================= reporting helpers ================= */
+static void topk(const float *lg, int k, int *ids, float *vals) {
+    for (int i = 0; i < k; i++) { ids[i] = -1; vals[i] = -1e30f; }
+    for (int i = 0; i < VOCAB; i++) {
+        float v = lg[i];
+        if (v > vals[k - 1]) {
+            int j = k - 1;
+            while (j > 0 && vals[j - 1] < v) { vals[j] = vals[j - 1]; ids[j] = ids[j - 1]; j--; }
+            vals[j] = v; ids[j] = i;
+        }
+    }
+}
+static int argmax(const float *lg) { int b = 0; for (int i = 1; i < VOCAB; i++) if (lg[i] > lg[b]) b = i; return b; }
+static double logit_prob(const float *lg, int id) {
+    float mx = lg[argmax(lg)];
+    double s = 0;
+    for (int i = 0; i < VOCAB; i++) s += exp((double)lg[i] - mx);
+    return exp((double)lg[id] - mx) / s;
+}
+
+/* ================= driver ================= */
+static const char *VAL_PROMPTS[] = {
+    "The capital of France is",
+    "The first person to walk on the moon was",
+    "Water is made of hydrogen and",
+    "In a shocking turn of events, the small town of",
+    "The mitochondria is known as the powerhouse of the",
+};
+#define NVAL 5
+
+static gtok TK;
+static int g_gen = 0;
+
+static void print_top5(const char *tag, prompt_t *P, const gtok *T) {
+    int ids[5]; float vals[5];
+    topk(P->logits, 5, ids, vals);
+    char buf[256];
+    printf("%s top-5:", tag);
+    for (int i = 0; i < 5; i++) {
+        int one[1] = { ids[i] };
+        gtok_decode(T, one, 1, buf, sizeof buf);
+        printf("  [%d \"%s\" logit %.3f p %.4f]", ids[i], buf, vals[i], logit_prob(P->logits, ids[i]));
+    }
+    printf("\n");
+}
+
+/* greedy-generate g_gen tokens for a single prompt whose prefill is done;
+ * P->n is the current length, logits hold the next-token distribution. */
+static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl) {
+    char buf[1024]; int nb = 0;
+    buf[0] = 0;
+    for (int s = 0; s < g_gen; s++) {
+        int nx = argmax(P->logits);
+        if (nx == 200001 || nx == 200008) { printf("  [eos at step %d]\n", s); break; }
+        if (P->n >= P->cap || P->n >= MAXPOS) { printf("  [sequence full]\n"); break; }
+        P->ids[P->n] = nx; P->n++;
+        P->t0 = P->n - 1; P->t1 = P->n;
+        embed_positions(P, P->t0, P->t1);
+        if (forward_pass(M, P, 1, why, wl)) { fprintf(stderr, "forward failed: %s\n", why); return; }
+        int one[1] = { nx };
+        char tb[64]; gtok_decode(T, one, 1, tb, sizeof tb);
+        size_t l = strlen(tb);
+        if ((size_t)nb + l < sizeof buf - 1) { memcpy(buf + nb, tb, l); nb += (int)l; buf[nb] = 0; }
+    }
+    printf("  generated text: \"%s\"\n", buf);
+}
+
+int main(int argc, char **argv) {
+    const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
+    const char *reffile = NULL, *dumpref = NULL;
+    const char *mode = NULL, *arg = NULL;
+    float qk = -1; int rope_i = -1, gate_r = -1, threads = 4;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--ckpt") && i + 1 < argc) ckpt_dir = argv[++i];
+        else if (!strcmp(a, "--pack") && i + 1 < argc) pack = argv[++i];
+        else if (!strcmp(a, "--pack4") && i + 1 < argc) pack4 = argv[++i];
+        else if (!strcmp(a, "--pack6") && i + 1 < argc) pack6 = argv[++i];
+        else if (!strcmp(a, "--pack8") && i + 1 < argc) pack8 = argv[++i];
+        else if (!strcmp(a, "--ref") && i + 1 < argc) reffile = argv[++i];
+        else if (!strcmp(a, "--dump-ref") && i + 1 < argc) dumpref = argv[++i];
+        else if (!strcmp(a, "--gen") && i + 1 < argc) g_gen = atoi(argv[++i]);
+        else if (!strcmp(a, "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
+        else if (!strcmp(a, "--qk-scale") && i + 1 < argc) qk = (float)atof(argv[++i]);
+        else if (!strcmp(a, "--embed-scale") && i + 1 < argc) g_embed_scale = (float)atof(argv[++i]);
+        else if (!strcmp(a, "--upto") && i + 1 < argc) { g_upto = atoi(argv[++i]); g_debug = 1; }
+        else if (!strcmp(a, "--lens")) g_lens = 1;
+        else if (!strcmp(a, "--rope") && i + 1 < argc) rope_i = !strcmp(argv[++i], "interleaved") ? 1 : 0;
+        else if (!strcmp(a, "--gate") && i + 1 < argc) gate_r = !strcmp(argv[++i], "raw") ? 1 : 0;
+        else if (!mode) mode = a;
+        else if (!arg) arg = a;
+        else { fprintf(stderr, "unexpected argument %s\n", a); return 2; }
+    }
+    if (!ckpt_dir || !mode) {
+        fprintf(stderr, "usage: nq2_glimmer_infer --ckpt DIR [--pack FILE] tokenize|run|runids|validate [arg]\n");
+        return 2;
+    }
+    char why[512];
+    char tokpath[1200];
+    snprintf(tokpath, sizeof tokpath, "%s/tokenizer.json", ckpt_dir);
+    double t0 = now_s();
+    if (gtok_load(&TK, tokpath, why, sizeof why)) { fprintf(stderr, "tokenizer: %s\n", why); return 1; }
+    printf("tokenizer loaded: %d vocab, %d merges (%.1f s)\n", GTOK_VOCAB, TK.n_merges, now_s() - t0);
+
+    if (!strcmp(mode, "tokenize")) {
+        if (!arg) { fprintf(stderr, "tokenize needs a text argument\n"); return 2; }
+        int offs[256], lens[256];
+        int np = gtok_split(arg, offs, lens, 256);
+        printf("pieces (%d):", np);
+        for (int i = 0; i < np; i++) printf(" \"%.*s\"", lens[i], arg + offs[i]);
+        printf("\n");
+        int ids[1024];
+        int n = gtok_encode(&TK, arg, ids, 1024);
+        if (n < 0) { fprintf(stderr, "encode failed\n"); return 1; }
+        printf("ids (%d):", n);
+        for (int i = 0; i < n; i++) printf(" %d", ids[i]);
+        printf("\n");
+        char buf[2048]; gtok_decode(&TK, ids, n, buf, sizeof buf);
+        printf("round-trip: \"%s\"\n", buf);
+        return 0;
+    }
+
+    model M;
+    if (model_load(&M, ckpt_dir, pack, why, sizeof why)) { fprintf(stderr, "model: %s\n", why); return 1; }
+    if (qk > 0) M.qk_scale = qk;
+    if (rope_i >= 0) M.rope_interleaved = rope_i;
+    if (gate_r >= 0) M.gate_raw = gate_r;
+    M.threads = threads; g_threads = threads;
+    if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
+           pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
+           M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
+
+    if (!strcmp(mode, "debug")) {
+        /* fixed probe pair: identical except one context token, same last token */
+        const char *PA = "The capital of France is", *PB = "The capital of Italy is";
+        prompt_t ps[2];
+        for (int i = 0; i < 2; i++) {
+            prompt_alloc(&ps[i], 64);
+            ps[i].n = gtok_encode(&TK, i ? PB : PA, ps[i].ids, MAXPOS);
+            ps[i].t0 = 0; ps[i].t1 = ps[i].n;
+            embed_positions(&ps[i], 0, ps[i].n);
+            printf("debug prompt %d (%d tokens): \"%s\"; last-pos embed RMS %.4f\n",
+                   i, ps[i].n, i ? PB : PA, vec_rms(ps[i].x + (size_t)(ps[i].n - 1) * HID, HID));
+        }
+        if (forward_pass(&M, ps, 2, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
+        printf("debug done (layers run: %d)\n", g_upto);
+        return 0;
+    }
+
+    if (!strcmp(mode, "run") || !strcmp(mode, "runids")) {
+        if (!arg) { fprintf(stderr, "%s needs an argument\n", mode); return 2; }
+        prompt_t P;
+        int cap = 64 + g_gen + 16;
+        prompt_alloc(&P, cap);
+        if (!strcmp(mode, "run")) {
+            P.n = gtok_encode(&TK, arg, P.ids, MAXPOS);
+            if (P.n < 0) { fprintf(stderr, "encode failed\n"); return 1; }
+        } else {
+            P.n = 0;
+            char *s = (char *)arg, *e;
+            while (*s) { long v = strtol(s, &e, 10); if (e == s) break; P.ids[P.n++] = (int)v; s = (*e == ',') ? e + 1 : e; }
+        }
+        printf("prompt ids (%d):", P.n);
+        for (int i = 0; i < P.n; i++) printf(" %d", P.ids[i]);
+        printf("\n");
+        P.t0 = 0; P.t1 = P.n;
+        double ts = now_s();
+        embed_positions(&P, 0, P.n);
+        if (forward_pass(&M, &P, 1, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
+        printf("prefill: %.1f s for %d positions\n", now_s() - ts, P.n);
+        print_top5("next-token", &P, &TK);
+        if (g_gen > 0) generate(&M, &P, &TK, why, sizeof why);
+        prompt_free(&P);
+        return 0;
+    }
+
+    if (!strcmp(mode, "validate")) {
+        /* prompts, tokenized once */
+        prompt_t base[NVAL];
+        int cap = 64;
+        for (int i = 0; i < NVAL; i++) {
+            prompt_alloc(&base[i], cap);
+            base[i].n = gtok_encode(&TK, VAL_PROMPTS[i], base[i].ids, MAXPOS);
+            if (base[i].n < 0) { fprintf(stderr, "encode failed for prompt %d\n", i); return 1; }
+            base[i].t0 = 0; base[i].t1 = base[i].n;
+            printf("prompt %d (%d tokens): \"%s\"\n", i, base[i].n, VAL_PROMPTS[i]);
+        }
+        /* bf16 reference pass (or load a dumped reference) */
+        float *ref[NVAL];
+        for (int i = 0; i < NVAL; i++) ref[i] = (float *)malloc(VOCAB * sizeof(float));
+        if (reffile) {
+            FILE *f = fopen(reffile, "rb");
+            if (!f) { fprintf(stderr, "cannot open ref %s\n", reffile); return 1; }
+            for (int i = 0; i < NVAL; i++)
+                if (fread(ref[i], sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "ref file short\n"); return 1; }
+            fclose(f);
+            printf("reference logits loaded from %s (bf16 pass skipped)\n", reffile);
+            for (int i = 0; i < NVAL; i++) {
+                prompt_t tmp; memset(&tmp, 0, sizeof tmp); tmp.logits = ref[i];
+                char tag[64]; snprintf(tag, sizeof tag, "bf16(ref) prompt %d", i);
+                print_top5(tag, &tmp, &TK);
+            }
+        } else {
+            double ts = now_s();
+            for (int i = 0; i < NVAL; i++) embed_positions(&base[i], 0, base[i].n);
+            if (forward_pass(&M, base, NVAL, why, sizeof why)) { fprintf(stderr, "forward bf16: %s\n", why); return 1; }
+            printf("bf16 pass: %.1f s (tensors from pack: %d)\n", now_s() - ts, M.n_packed);
+            for (int i = 0; i < NVAL; i++) {
+                memcpy(ref[i], base[i].logits, VOCAB * sizeof(float));
+                char tag[64]; snprintf(tag, sizeof tag, "bf16 prompt %d", i);
+                print_top5(tag, &base[i], &TK);
+            }
+            if (dumpref) {
+                FILE *f = fopen(dumpref, "wb");
+                if (!f) { fprintf(stderr, "cannot write ref %s\n", dumpref); return 1; }
+                for (int i = 0; i < NVAL; i++) fwrite(ref[i], sizeof(float), VOCAB, f);
+                fclose(f);
+                printf("reference logits dumped to %s\n", dumpref);
+            }
+        }
+        double ts;
+        const char *names[3] = { "U4", "U6", "U8" };
+        const char *paths[3] = { pack4, pack6, pack8 };
+        for (int w = 0; w < 3; w++) {
+            if (!paths[w]) { printf("%s: no pack given, skipped\n", names[w]); continue; }
+            model MP;
+            if (model_load(&MP, ckpt_dir, paths[w], why, sizeof why)) { fprintf(stderr, "%s model: %s\n", names[w], why); return 1; }
+            MP.qk_scale = M.qk_scale; MP.rope_interleaved = M.rope_interleaved; MP.gate_raw = M.gate_raw; MP.threads = threads;
+            wmat em, lh;
+            if (wmat_open(&MP, &em, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+            if (wmat_open(&MP, &lh, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+            /* swap the globals to this model's handles for the pass */
+            wmat save_e = g_embed, save_l = g_lmhead;
+            g_embed = em; g_lmhead = lh;
+            prompt_t pp[NVAL];
+            for (int i = 0; i < NVAL; i++) {
+                prompt_alloc(&pp[i], cap);
+                pp[i].n = base[i].n; memcpy(pp[i].ids, base[i].ids, (size_t)base[i].n * sizeof(int));
+                pp[i].t0 = 0; pp[i].t1 = pp[i].n;
+                embed_positions(&pp[i], 0, pp[i].n);
+            }
+            ts = now_s();
+            int rc = forward_pass(&MP, pp, NVAL, why, sizeof why);
+            double dt = now_s() - ts;
+            g_embed = save_e; g_lmhead = save_l;
+            if (rc) { fprintf(stderr, "%s forward: %s\n", names[w], why); return 1; }
+            printf("== %s pass: %.1f s, tensors from pack: %d / %d ==\n", names[w], dt, MP.n_packed, 418);
+            int agree = 0;
+            for (int i = 0; i < NVAL; i++) {
+                int a_ref = argmax(ref[i]), a_pk = argmax(pp[i].logits);
+                int match = a_ref == a_pk; agree += match;
+                int t5r[5], t5p[5]; float v5[5];
+                topk(ref[i], 5, t5r, v5); topk(pp[i].logits, 5, t5p, v5);
+                int ov = 0;
+                for (int a = 0; a < 5; a++) for (int b = 0; b < 5; b++) if (t5r[a] == t5p[b]) ov++;
+                double dot = 0, nr = 0, nd = 0;
+                for (int v = 0; v < VOCAB; v++) {
+                    double r = ref[i][v], q = pp[i].logits[v];
+                    dot += r * q; nr += r * r; nd += (r - q) * (r - q);
+                }
+                double nq = 0; for (int v = 0; v < VOCAB; v++) { double q = pp[i].logits[v]; nq += q * q; }
+                double cos = dot / sqrt(nr * nq);
+                double rell2 = sqrt(nd / nr);
+                char tb[128]; int one[1] = { a_pk };
+                gtok_decode(&TK, one, 1, tb, sizeof tb);
+                printf("  prompt %d: argmax %s (ref %d, pack %d \"%s\"), top5 overlap %d/5, logit cos %.6f, rel L2 %.4f\n",
+                       i, match ? "MATCH" : "DIFF", a_ref, a_pk, tb, ov, cos, rell2);
+                char tag[64]; snprintf(tag, sizeof tag, "%s prompt %d", names[w], i);
+                print_top5(tag, &pp[i], &TK);
+                prompt_free(&pp[i]);
+            }
+            printf("== %s first-token agreement: %d/%d ==\n", names[w], agree, NVAL);
+        }
+        return 0;
+    }
+
+    fprintf(stderr, "unknown mode %s\n", mode);
+    return 2;
+}

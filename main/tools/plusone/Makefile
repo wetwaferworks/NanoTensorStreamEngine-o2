@@ -1,0 +1,110 @@
+# Makefile for the plus-one pack tools (pure C), in this folder.
+#
+# Build:   make            (compiles the tools into ../../../build/plusone/)
+# Test:    make check      (builds, then runs u_conv_test and pk_test)
+# Clean:   make clean      (removes ../../../build/plusone/)
+# Preview: make -n         (prints every command without running any)
+#
+# What this build does, in full: it runs the C compiler on the .c files
+# listed below and links the tools. Nothing else. It does not download
+# anything, open the network, install anything, write outside
+# ../../../build/plusone/, or run the programs it builds (running the tests
+# is the separate, explicit "check" target). Every command make runs is
+# echoed to the terminal as it runs. See BUILDING.md.
+
+CC       ?= cc
+ROOT     := ../../..
+OUT      := $(ROOT)/build/plusone
+LN       := $(ROOT)/main/littlenemo/src
+OBJ      := $(OUT)/obj
+
+FLAGS    := -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64
+ENGFLAGS := -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64
+
+# AVX2 for the SIMD engine file on x86_64 only, as in the old script.
+UNAME_M  := $(shell uname -m)
+ifneq ($(filter x86_64 amd64,$(UNAME_M)),)
+SIMD     := -mavx2
+else
+SIMD     :=
+endif
+
+# Little Nemo engine objects the pack tools link against, in the same
+# order the old build-plusone.sh used.
+LIB      := $(OBJ)/forward.o $(OBJ)/attn.o $(OBJ)/mamba.o $(OBJ)/nn.o $(OBJ)/nn_simd.o \
+            $(OBJ)/loader.o $(OBJ)/json.o $(OBJ)/pool.o $(OBJ)/tokenizer.o
+
+TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_glimmer $(OUT)/pk_mconv \
+            $(OUT)/pk_dtc $(OUT)/pk_mk $(OUT)/pk_check $(OUT)/u_dtc_sgn $(OUT)/mk_u \
+            $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test
+
+all: $(TOOLS)
+	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv and the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer) in $(OUT)"
+
+$(OBJ):
+	mkdir -p $(OBJ)
+
+$(OBJ)/%.o: $(LN)/%.c | $(OBJ)
+	$(CC) $(ENGFLAGS) -c -o $@ $<
+
+$(OBJ)/nn_simd.o: $(LN)/nn_simd.c | $(OBJ)
+	$(CC) -O2 -std=c99 $(SIMD) -D_POSIX_C_SOURCE=200809L -c -o $@ $<
+
+$(OUT)/nq2_plusone: nq2_plusone.c $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_plusone.c $(LIB) -lm -pthread
+
+$(OUT)/pk_diag: pk_diag.c $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ pk_diag.c $(LIB) -lm -pthread
+
+$(OUT)/nq2_uconv: nq2_uconv.c $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_uconv.c $(LIB) -lm -pthread
+
+$(OUT)/nq2_uconv_glimmer: nq2_uconv_glimmer.c $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_uconv_glimmer.c $(LIB) -lm -pthread
+
+$(OUT)/pk_mconv: o2mid/pk_mconv.c $(LIB)
+	$(CC) $(FLAGS) -I. -I$(LN) -o $@ o2mid/pk_mconv.c $(LIB) -lm -pthread
+
+$(OUT)/pk_dtc: pk_dtc.c
+	$(CC) $(FLAGS) -o $@ pk_dtc.c -lm -pthread
+
+$(OUT)/pk_mk: pk_mk.c
+	$(CC) $(FLAGS) -o $@ pk_mk.c -lm -pthread
+
+$(OUT)/pk_check: pk_check.c
+	$(CC) $(FLAGS) -o $@ pk_check.c -lm -pthread
+
+$(OUT)/u_dtc_sgn: u_dtc_sgn.c
+	$(CC) $(FLAGS) -o $@ u_dtc_sgn.c -lm -pthread
+
+$(OUT)/mk_u: mk_u.c
+	$(CC) $(FLAGS) -o $@ mk_u.c -lm -pthread
+
+$(OUT)/u_conv_test: u_conv_test.c
+	$(CC) $(FLAGS) -o $@ u_conv_test.c -lm -pthread
+
+$(OUT)/u_io_test: u_io_test.c
+	$(CC) $(FLAGS) -o $@ u_io_test.c -lm -pthread
+
+$(OUT)/u_crt_audit: u_crt_audit.c
+	$(CC) $(FLAGS) -o $@ u_crt_audit.c -lm -pthread
+
+$(OUT)/u_kmax: u_kmax.c
+	$(CC) $(FLAGS) -o $@ u_kmax.c -lm -pthread
+
+$(OUT)/pk_test: pk_test.c
+	$(CC) $(FLAGS) -DPK_WITH_UPACK -o $@ pk_test.c -lm -pthread
+
+# The tests are run only here, never as part of the build itself.
+# pk_test writes small synthetic packs into the work dir given to it and
+# removes them itself; the dir is created and removed around it.
+check: all
+	$(OUT)/u_conv_test
+	mkdir -p $(OUT)/check-tmp
+	$(OUT)/pk_test $(OUT)/check-tmp
+	rmdir $(OUT)/check-tmp
+
+clean:
+	rm -rf $(OUT)
+
+.PHONY: all check clean
