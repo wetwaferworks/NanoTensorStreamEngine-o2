@@ -1,0 +1,132 @@
+dtc_gpu runs 2026-11-28 22:09 ET; commit 3c09f67 + proto dtc_gpu.c; CUDA via NVRTC sm_86; single launch per matvec, batch 1 (decode)
+device NVIDIA GeForce RTX 3050 Ti Laptop GPU sm_86, card free 3296 / 4096 MiB at start
+host->card copy, 64 MiB, median of 9 (real-world): pinned 12.78 GB/s (5.25 ms), pageable 6.60 GB/s (10.17 ms)
+layer 0 in_proj 22656 x 4480 (K padded to 4480) 8-bit uniform g128 f16 scale | weight rel L2 0.00650 | packed 96.8 MiB codes + 1.51 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.5723  (2nd series   0.5812)  traffic 98.4 MiB -> 180.3 GB/s, 177.4 Gweights/s
+    dense control: expand codes -> fp32     :   3.2102  traffic 485.5 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   2.2122  traffic 387.3 MiB -> 183.6 GB/s   => expand+GEMV   5.4224 (9.47x DTC); resident fp32 GEMV alone 3.87x DTC (needs 387 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 6.94e-08; dense fp32 rel L2 1.33e-07
+  DTC output hash run1 04d166f53c36734f run2 04d166f53c36734f (deterministic)
+rc=0
+layer 0 out_proj 4480 x 10240 (K padded to 10240) 8-bit uniform g128 f16 scale | weight rel L2 0.00686 | packed 43.8 MiB codes + 0.68 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.2734  (2nd series   0.2792)  traffic 44.5 MiB -> 170.5 GB/s, 167.8 Gweights/s
+    dense control: expand codes -> fp32     :   1.4756  traffic 219.4 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   1.0411  traffic 175.1 MiB -> 176.3 GB/s   => expand+GEMV   2.5167 (9.21x DTC); resident fp32 GEMV alone 3.81x DTC (needs 175 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 9.05e-08; dense fp32 rel L2 1.80e-07
+  DTC output hash run1 81c4a49814b285ab run2 81c4a49814b285ab (deterministic)
+rc=0
+layer 1 up_proj 15680 x 4480 (K padded to 4480) 8-bit uniform g128 f16 scale | weight rel L2 0.00658 | packed 67.0 MiB codes + 1.05 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.4048  (2nd series   0.4054)  traffic 68.1 MiB -> 176.4 GB/s, 173.5 Gweights/s
+    dense control: expand codes -> fp32     :   2.2999  traffic 336.0 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   1.5347  traffic 268.0 MiB -> 183.1 GB/s   => expand+GEMV   3.8346 (9.47x DTC); resident fp32 GEMV alone 3.79x DTC (needs 268 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 6.46e-08; dense fp32 rel L2 1.27e-07
+  DTC output hash run1 8fbc1356135f7858 run2 8fbc1356135f7858 (deterministic)
+rc=0
+layer 1 down_proj 4480 x 15680 (K padded to 15744) 8-bit uniform g128 f16 scale | weight rel L2 0.00660 | packed 67.3 MiB codes + 1.05 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.3993  (2nd series   0.4000)  traffic 68.3 MiB -> 179.5 GB/s, 175.9 Gweights/s
+    dense control: expand codes -> fp32     :   2.2222  traffic 337.4 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   1.5347  traffic 269.1 MiB -> 183.9 GB/s   => expand+GEMV   3.7569 (9.41x DTC); resident fp32 GEMV alone 3.84x DTC (needs 269 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 1.10e-07; dense fp32 rel L2 2.20e-07
+  DTC output hash run1 df655b1129c6d4f8 run2 df655b1129c6d4f8 (deterministic)
+rc=0
+layer 14 q_proj 5120 x 4480 (K padded to 4480) 8-bit uniform g128 f16 scale | weight rel L2 0.00672 | packed 21.9 MiB codes + 0.34 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.1393  (2nd series   0.1402)  traffic 22.2 MiB -> 167.4 GB/s, 164.7 Gweights/s
+    dense control: expand codes -> fp32     :   0.7275  traffic 109.7 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.5086  traffic 87.5 MiB -> 180.5 GB/s   => expand+GEMV   1.2361 (8.87x DTC); resident fp32 GEMV alone 3.65x DTC (needs 88 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 6.74e-08; dense fp32 rel L2 1.29e-07
+  DTC output hash run1 c0b931c114648327 run2 c0b931c114648327 (deterministic)
+rc=0
+layer 14 k_proj 1024 x 4480 (K padded to 4480) 8-bit uniform g128 f16 scale | weight rel L2 0.00675 | packed 4.4 MiB codes + 0.07 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.0414  (2nd series   0.0415)  traffic 4.5 MiB -> 112.8 GB/s, 110.8 Gweights/s
+    dense control: expand codes -> fp32     :   0.1547  traffic 21.9 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.1108  traffic 17.5 MiB -> 165.8 GB/s   => expand+GEMV   0.2655 (6.41x DTC); resident fp32 GEMV alone 2.68x DTC (needs 18 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 6.92e-08; dense fp32 rel L2 1.36e-07
+  DTC output hash run1 bff11ce52d320ef3 run2 bff11ce52d320ef3 (deterministic)
+rc=0
+layer 14 v_proj 1024 x 4480 (K padded to 4480) 8-bit uniform g128 f16 scale | weight rel L2 0.00677 | packed 4.4 MiB codes + 0.07 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.0416  (2nd series   0.0415)  traffic 4.5 MiB -> 112.2 GB/s, 110.3 Gweights/s
+    dense control: expand codes -> fp32     :   0.1543  traffic 21.9 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.1118  traffic 17.5 MiB -> 164.3 GB/s   => expand+GEMV   0.2661 (6.40x DTC); resident fp32 GEMV alone 2.69x DTC (needs 18 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 6.89e-08; dense fp32 rel L2 1.38e-07
+  DTC output hash run1 e40a3298bc297f41 run2 e40a3298bc297f41 (deterministic)
+rc=0
+layer 14 o_proj 4480 x 5120 (K padded to 5120) 8-bit uniform g128 f16 scale | weight rel L2 0.00671 | packed 21.9 MiB codes + 0.34 MiB scales = 8.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.1392  (2nd series   0.1393)  traffic 22.2 MiB -> 167.5 GB/s, 164.8 Gweights/s
+    dense control: expand codes -> fp32     :   0.7251  traffic 109.7 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.5078  traffic 87.5 MiB -> 180.8 GB/s   => expand+GEMV   1.2329 (8.86x DTC); resident fp32 GEMV alone 3.65x DTC (needs 88 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 7.11e-08; dense fp32 rel L2 1.43e-07
+  DTC output hash run1 2ab8297154c5c55b run2 2ab8297154c5c55b (deterministic)
+rc=0
+layer 0 in_proj 22656 x 4480 (K padded to 4480) 6-bit uniform g128 f16 scale | weight rel L2 0.02663 | packed 72.6 MiB codes + 1.51 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.4412  (2nd series   0.4445)  traffic 74.2 MiB -> 176.3 GB/s, 230.1 Gweights/s
+    dense control: expand codes -> fp32     :   3.3788  traffic 461.3 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   2.2021  traffic 387.3 MiB -> 184.4 GB/s   => expand+GEMV   5.5809 (12.65x DTC); resident fp32 GEMV alone 4.99x DTC (needs 387 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 3.79e-08; dense fp32 rel L2 1.31e-07
+  DTC output hash run1 3efac83afb96258d run2 3efac83afb96258d (deterministic)
+rc=0
+layer 0 out_proj 4480 x 10240 (K padded to 10240) 6-bit uniform g128 f16 scale | weight rel L2 0.02811 | packed 32.8 MiB codes + 0.68 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.2070  (2nd series   0.2080)  traffic 33.5 MiB -> 169.8 GB/s, 221.6 Gweights/s
+    dense control: expand codes -> fp32     :   1.4272  traffic 208.5 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   1.0052  traffic 175.1 MiB -> 182.6 GB/s   => expand+GEMV   2.4324 (11.75x DTC); resident fp32 GEMV alone 4.86x DTC (needs 175 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 5.04e-08; dense fp32 rel L2 1.81e-07
+  DTC output hash run1 608bab746bac227f run2 608bab746bac227f (deterministic)
+rc=0
+layer 1 up_proj 15680 x 4480 (K padded to 4480) 6-bit uniform g128 f16 scale | weight rel L2 0.02696 | packed 50.2 MiB codes + 1.05 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.3070  (2nd series   0.3074)  traffic 51.4 MiB -> 175.4 GB/s, 228.8 Gweights/s
+    dense control: expand codes -> fp32     :   2.2293  traffic 319.3 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   1.5298  traffic 268.0 MiB -> 183.7 GB/s   => expand+GEMV   3.7591 (12.24x DTC); resident fp32 GEMV alone 4.98x DTC (needs 268 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 3.64e-08; dense fp32 rel L2 1.26e-07
+  DTC output hash run1 8c394ea09e91599f run2 8c394ea09e91599f (deterministic)
+rc=0
+layer 1 down_proj 4480 x 15680 (K padded to 15744) 6-bit uniform g128 f16 scale | weight rel L2 0.02704 | packed 50.4 MiB codes + 1.05 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.3076  (2nd series   0.3098)  traffic 51.5 MiB -> 175.7 GB/s, 228.4 Gweights/s
+    dense control: expand codes -> fp32     :   2.2290  traffic 320.6 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   1.5304  traffic 269.1 MiB -> 184.4 GB/s   => expand+GEMV   3.7594 (12.22x DTC); resident fp32 GEMV alone 4.98x DTC (needs 269 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 6.68e-08; dense fp32 rel L2 2.17e-07
+  DTC output hash run1 8672699dd3ed1d2f run2 8672699dd3ed1d2f (deterministic)
+rc=0
+layer 14 q_proj 5120 x 4480 (K padded to 4480) 6-bit uniform g128 f16 scale | weight rel L2 0.02821 | packed 16.4 MiB codes + 0.34 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.1100  (2nd series   0.1102)  traffic 16.8 MiB -> 159.9 GB/s, 208.5 Gweights/s
+    dense control: expand codes -> fp32     :   0.7103  traffic 104.2 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.5076  traffic 87.5 MiB -> 180.8 GB/s   => expand+GEMV   1.2179 (11.07x DTC); resident fp32 GEMV alone 4.61x DTC (needs 88 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 3.80e-08; dense fp32 rel L2 1.29e-07
+  DTC output hash run1 e87837b85f53b6a1 run2 e87837b85f53b6a1 (deterministic)
+rc=0
+layer 14 k_proj 1024 x 4480 (K padded to 4480) 6-bit uniform g128 f16 scale | weight rel L2 0.02825 | packed 3.3 MiB codes + 0.07 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.0362  (2nd series   0.0365)  traffic 3.4 MiB -> 97.3 GB/s, 126.7 Gweights/s
+    dense control: expand codes -> fp32     :   0.1546  traffic 20.8 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.1141  traffic 17.5 MiB -> 161.0 GB/s   => expand+GEMV   0.2687 (7.42x DTC); resident fp32 GEMV alone 3.15x DTC (needs 18 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 3.64e-08; dense fp32 rel L2 1.35e-07
+  DTC output hash run1 faa247e79b2cdb18 run2 faa247e79b2cdb18 (deterministic)
+rc=0
+layer 14 v_proj 1024 x 4480 (K padded to 4480) 6-bit uniform g128 f16 scale | weight rel L2 0.02804 | packed 3.3 MiB codes + 0.07 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.0359  (2nd series   0.0362)  traffic 3.4 MiB -> 98.1 GB/s, 127.8 Gweights/s
+    dense control: expand codes -> fp32     :   0.1519  traffic 20.8 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.1126  traffic 17.5 MiB -> 163.2 GB/s   => expand+GEMV   0.2645 (7.37x DTC); resident fp32 GEMV alone 3.14x DTC (needs 18 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 3.58e-08; dense fp32 rel L2 1.35e-07
+  DTC output hash run1 07219577ee3901cc run2 07219577ee3901cc (deterministic)
+rc=0
+layer 14 o_proj 4480 x 5120 (K padded to 5120) 6-bit uniform g128 f16 scale | weight rel L2 0.02777 | packed 16.4 MiB codes + 0.34 MiB scales = 6.125 bpw complete
+  GPU timings, median (host clock around a synchronized launch, real-world, card shared with the desktop), ms per matvec:
+    DTC on packed codes (no expansion)       :   0.1105  (2nd series   0.1103)  traffic 16.8 MiB -> 159.1 GB/s, 207.6 Gweights/s
+    dense control: expand codes -> fp32     :   0.7122  traffic 104.2 MiB (read codes + write fp32)
+                 + fp32 GEMV                :   0.5112  traffic 87.5 MiB -> 179.6 GB/s   => expand+GEMV   1.2234 (11.07x DTC); resident fp32 GEMV alone 4.63x DTC (needs 88 MiB on the card)
+  outputs vs exact double reference on the same quantized weights + dequantized int8 activations: DTC rel L2 3.66e-08; dense fp32 rel L2 1.41e-07
+  DTC output hash run1 07cfa70e5536dc19 run2 07cfa70e5536dc19 (deterministic)
+rc=0
+host->card copy, 64 MiB, median of 9 (real-world): pinned 12.75 GB/s (5.26 ms), pageable 5.48 GB/s (12.25 ms)

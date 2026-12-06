@@ -1,0 +1,37 @@
+diff --git "a/D:\\scratch\\ntse-o2-2026-11-27\\supernemo\\src\\sn_model.c" "b/src\\sn_model.c"
+index 81cfb45..3f695e9 100644
+--- "a/D:\\scratch\\ntse-o2-2026-11-27\\supernemo\\src\\sn_model.c"
++++ "b/src\\sn_model.c"
+@@ -794,6 +794,23 @@ static int cache_admit(sn_model *m, size_t key, uint64_t sz)
+     return fits;
+ }
+ 
++/* SCRATCH (retention proto, not the tree): SN_APF_FORCE=1 keeps every early-fetch guess in the RAM cache, displacing the coldest
++ * resident entry the current step does not protect, whatever its count. Main thread, counts only, so still deterministic. */
++static int apf_force(void) { static int v = -1; if (v < 0) { const char *s = getenv("SN_APF_FORCE"); v = (s && atoi(s)) ? 1 : 0; } return v; }
++static int cache_admit_force(sn_model *m, uint64_t sz)
++{
++    int fits = m->ec_used + m->ec_reserved + sz <= m->ec_budget;
++    while (!fits) {
++        int vi = -1; uint32_t vu = 0xffffffffu;
++        for (int r = 0; r < m->nrlist; r++) { const ecent *c = &m->ec[m->rlist[r]]; if (c->epoch != m->epoch && c->uses < vu) { vu = c->uses; vi = r; } }
++        if (vi < 0) break;
++        cache_evict(m, (size_t)m->rlist[vi]);
++        fits = m->ec_used + m->ec_reserved + sz <= m->ec_budget;
++    }
++    if (fits) m->ec_reserved += sz;
++    return fits;
++}
++
+ /* Decide, before the parallel job, how each used expert is served; admission and eviction happen here, on the main thread,
+  * from counts alone, so the cache state never depends on thread timing. */
+ static void cache_plan(sn_model *m, int li, fws *w, int nu)
+@@ -1022,7 +1039,7 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
+             if (!(ce && ce->ram) && (m->xs_pfmode == 3 || m->xs_pfmode == 4)) {   /* modes 3, 4: never read the pack on the main thread for a guess */
+                 if (m->xs_pfmode == 4 && ce && m->prd_ok && !m->xs_nopin && m->apf_n < K) {   /* mode 4: queue it for the prep thread if the cache would keep it */
+                     uint64_t sz = sn_res_bytes(&m->pack, m->L[nx].eup[ex]) + sn_res_bytes(&m->pack, m->L[nx].edn[ex]);
+-                    if (cache_admit(m, (size_t)key, sz)) {
++                    if (cache_admit(m, (size_t)key, sz) || (apf_force() && cache_admit_force(m, sz))) {   /* SCRATCH SN_APF_FORCE: keep every guess */
+                         int pbk = sn_cuda_xs_pool_get(c);
+                         if (pbk < 0) m->ec_reserved -= sz;
+                         else {

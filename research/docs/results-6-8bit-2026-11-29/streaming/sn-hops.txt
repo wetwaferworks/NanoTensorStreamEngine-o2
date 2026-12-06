@@ -1,0 +1,105 @@
+sn_hops runs 2026-11-28 22:28 ET; ln_retain queue paused via its pause file during these runs; desktop apps (OBS etc.) still running; build: gcc -O2 static, NVRTC sm_86
+=== part 1 start 22:28:49
+shard set: 64 files, 248.9 GB (SuperNemo bf16 originals on the D: NVMe)
+device NVIDIA GeForce RTX 3050 Ti Laptop GPU sm_86, card free 3296 of 4096 MiB
+
+[hop 1] disk -> RAM, unbuffered (cold: bypasses the file cache), 2 GiB per repeat, fresh random region each repeat, 5 repeats
+  8 MiB sequential                     pinned   threads 1 : median   1.09 GB/s (min 0.77, max 1.38)
+  8 MiB sequential                     pinned   threads 4 : median   1.59 GB/s (min 1.40, max 1.97)
+  8 MiB sequential                     pinned   threads 6 : median   1.81 GB/s (min 1.22, max 2.01)
+  8 MiB sequential                     pinned   threads 8 : median   1.60 GB/s (min 1.33, max 1.92)
+  8 MiB sequential                     pageable threads 1 : median   1.10 GB/s (min 0.74, max 1.37)
+  8 MiB sequential                     pageable threads 4 : median   1.96 GB/s (min 1.24, max 2.32)
+  8 MiB sequential                     pageable threads 6 : median   1.89 GB/s (min 1.21, max 1.96)
+  8 MiB sequential                     pageable threads 8 : median   1.79 GB/s (min 1.12, max 1.95)
+  5.34 MiB random (one 8-bit expert)   pinned   threads 1 : median   0.81 GB/s (min 0.80, max 0.83)
+  5.34 MiB random (one 8-bit expert)   pinned   threads 4 : median   1.46 GB/s (min 1.44, max 1.49)
+  5.34 MiB random (one 8-bit expert)   pinned   threads 6 : median   1.50 GB/s (min 1.46, max 1.53)
+  5.34 MiB random (one 8-bit expert)   pinned   threads 8 : median   1.49 GB/s (min 1.45, max 1.53)
+  5.34 MiB random (one 8-bit expert)   pageable threads 1 : median   0.79 GB/s (min 0.78, max 0.80)
+  5.34 MiB random (one 8-bit expert)   pageable threads 4 : median   1.47 GB/s (min 1.43, max 1.49)
+  5.34 MiB random (one 8-bit expert)   pageable threads 6 : median   1.47 GB/s (min 1.46, max 1.50)
+  5.34 MiB random (one 8-bit expert)   pageable threads 8 : median   1.49 GB/s (min 1.47, max 1.53)
+
+[hop 1b] disk -> RAM, buffered: cold first touch vs warm re-read of the same 1 GiB (file cache), pinned destination, 6 threads, 5 repeats
+  buffered cold (first touch)          : median   1.61 GB/s (min 1.08, max 1.68)
+  buffered warm (re-read, in cache)    : median  10.31 GB/s (min 10.22, max 10.39)
+=== part 1 rc= end 22:31:05
+=== part 2 start 22:31:05
+shard set: 64 files, 248.9 GB (SuperNemo bf16 originals on the D: NVMe)
+device NVIDIA GeForce RTX 3050 Ti Laptop GPU sm_86, card free 3296 of 4096 MiB
+
+[hop 2] RAM -> card over PCIe, 15 repeats each
+      4.00 MiB pinned   : median  12.02 GB/s (min 0.54, max 12.42)
+      4.00 MiB pageable : median  13.85 GB/s (min 8.95, max 14.16)
+      5.34 MiB pinned   : median  12.15 GB/s (min 6.42, max 12.77)
+      5.34 MiB pageable : median  14.06 GB/s (min 12.17, max 14.24)
+     64.00 MiB pinned   : median  12.90 GB/s (min 12.66, max 12.99)
+     64.00 MiB pageable : median  11.34 GB/s (min 9.11, max 12.08)
+    170.00 MiB pinned   : median  12.94 GB/s (min 12.88, max 12.99)
+    170.00 MiB pageable : median  11.24 GB/s (min 9.64, max 11.47)
+    256.00 MiB pinned   : median  12.96 GB/s (min 12.70, max 12.98)
+    256.00 MiB pageable : median  10.65 GB/s (min 8.71, max 11.49)
+
+[eviction] a layer falls away after use: ring-slot reuse costs nothing (the next copy overwrites it); free+alloc per layer measured for contrast, 15 repeats
+  cuMemAlloc+cuMemFree  170.00 MiB : median 5.094 ms (min 5.019, max 5.930); ring-slot reuse 0 ms
+  cuMemAlloc+cuMemFree    5.34 MiB : median 0.369 ms (min 0.344, max 0.415); ring-slot reuse 0 ms
+=== part 2 rc= end 22:31:06
+=== part 3 start 22:31:06
+shard set: 64 files, 248.9 GB (SuperNemo bf16 originals on the D: NVMe)
+device NVIDIA GeForce RTX 3050 Ti Laptop GPU sm_86, card free 3296 of 4096 MiB
+
+[hop 3] on-card DTC, 8-bit uniform g128 (real SuperNemo weights re-quantized), batch 1, 31 repeats per tensor; 22 routed experts stacked into one launch
+  Mamba er.in_proj.weight%.0d                                       18560 x 4096    73.63 MiB : median 0.4276 ms (min 0.4216, max 0.4681) ->  180.6 GB/s
+  Mamba er.out_proj.weight%.0d                                       4096 x 8192    32.50 MiB : median 0.1957 ms (min 0.1932, max 0.2041) ->  174.1 GB/s
+  MoE   er.experts.%d.up_proj.weight                                59136 x 1024    58.65 MiB : median 0.3445 ms (min 0.3388, max 0.9482) ->  178.5 GB/s
+        (one expert alone 0.0232 ms -> 22 separate launches ~0.510 ms vs stacked 0.3445 ms)
+  MoE   er.experts.%d.down_proj.weight                              22528 x 2688    58.65 MiB : median 0.3640 ms (min 0.3451, max 0.8930) ->  169.0 GB/s
+  MoE   er.shared_experts.up_proj.weight%.0d                         5376 x 4096    21.33 MiB : median 0.1301 ms (min 0.1296, max 0.5062) ->  171.9 GB/s
+  MoE   er.shared_experts.down_proj.weight%.0d                       4096 x 5376    21.33 MiB : median 0.1324 ms (min 0.1313, max 0.8840) ->  168.9 GB/s
+  MoE   er.fc1_latent_proj.weight%.0d                                1024 x 4096     4.06 MiB : median 0.0360 ms (min 0.0355, max 0.0409) ->  118.3 GB/s
+  MoE   er.fc2_latent_proj.weight%.0d                                4096 x 1024     4.06 MiB : median 0.0327 ms (min 0.0320, max 0.0525) ->  130.3 GB/s
+  MoE   er.gate.weight%.0d                                            512 x 4096     2.03 MiB : median 0.0152 ms (min 0.0136, max 0.0309) ->  140.1 GB/s
+  Attn  er.q_proj.weight%.0d                                         4096 x 4096    16.25 MiB : median 0.1221 ms (min 0.1058, max 0.1246) ->  139.6 GB/s
+  Attn  er.k_proj.weight%.0d                                          256 x 4096     1.02 MiB : median 0.0119 ms (min 0.0114, max 0.0437) ->   89.5 GB/s
+  Attn  er.v_proj.weight%.0d                                          256 x 4096     1.02 MiB : median 0.0118 ms (min 0.0114, max 0.0355) ->   90.3 GB/s
+  Attn  er.o_proj.weight%.0d                                         4096 x 4096    16.25 MiB : median 0.1020 ms (min 0.1015, max 0.1165) ->  167.1 GB/s
+  => Mamba layer                                             0.623 ms, 106.1 MiB, 178.5 GB/s, 1604 layers/s (x40 per token)
+  => MoE layer (active: 22 routed + shared + latent + gate)  1.055 ms, 170.1 MiB, 169.1 GB/s, 948 layers/s (x40 per token)
+  => Attention layer                                         0.248 ms, 34.5 MiB, 146.1 GB/s, 4036 layers/s (x8 per token)
+  => all 88 layers, everything resident: 69.11 ms per token -> 14.47 tok/s, 11.06 GiB read per token, 171.8 GB/s effective on-card
+
+[hop 3] on-card DTC, 6-bit uniform g128 (real SuperNemo weights re-quantized), batch 1, 31 repeats per tensor; 22 routed experts stacked into one launch
+  Mamba er.in_proj.weight%.0d                                       18560 x 4096    55.51 MiB : median 0.3293 ms (min 0.3271, max 0.3653) ->  176.8 GB/s
+  Mamba er.out_proj.weight%.0d                                       4096 x 8192    24.50 MiB : median 0.1713 ms (min 0.1503, max 0.1796) ->  150.0 GB/s
+  MoE   er.experts.%d.up_proj.weight                                59136 x 1024    44.21 MiB : median 0.2638 ms (min 0.2605, max 0.2871) ->  175.7 GB/s
+        (one expert alone 0.0167 ms -> 22 separate launches ~0.367 ms vs stacked 0.2638 ms)
+  MoE   er.experts.%d.down_proj.weight                              22528 x 2688    44.21 MiB : median 0.2663 ms (min 0.2629, max 0.5071) ->  174.1 GB/s
+  MoE   er.shared_experts.up_proj.weight%.0d                         5376 x 4096    16.08 MiB : median 0.1018 ms (min 0.1011, max 0.1030) ->  165.6 GB/s
+  MoE   er.shared_experts.down_proj.weight%.0d                       4096 x 5376    16.08 MiB : median 0.1057 ms (min 0.1042, max 0.1075) ->  159.5 GB/s
+  MoE   er.fc1_latent_proj.weight%.0d                                1024 x 4096     3.06 MiB : median 0.0300 ms (min 0.0294, max 0.0319) ->  107.0 GB/s
+  MoE   er.fc2_latent_proj.weight%.0d                                4096 x 1024     3.06 MiB : median 0.0271 ms (min 0.0265, max 0.0280) ->  118.5 GB/s
+  MoE   er.gate.weight%.0d                                            512 x 4096     1.53 MiB : median 0.0153 ms (min 0.0146, max 0.0304) ->  104.9 GB/s
+  Attn  er.q_proj.weight%.0d                                         4096 x 4096    12.25 MiB : median 0.1001 ms (min 0.0803, max 0.1389) ->  128.3 GB/s
+  Attn  er.k_proj.weight%.0d                                          256 x 4096     0.77 MiB : median 0.0122 ms (min 0.0118, max 0.0306) ->   65.8 GB/s
+  Attn  er.v_proj.weight%.0d                                          256 x 4096     0.77 MiB : median 0.0122 ms (min 0.0118, max 0.0345) ->   65.8 GB/s
+  Attn  er.o_proj.weight%.0d                                         4096 x 4096    12.25 MiB : median 0.0809 ms (min 0.0799, max 0.0991) ->  158.8 GB/s
+  => Mamba layer                                             0.501 ms, 80.0 MiB, 167.6 GB/s, 1998 layers/s (x40 per token)
+  => MoE layer (active: 22 routed + shared + latent + gate)  0.810 ms, 128.2 MiB, 166.0 GB/s, 1235 layers/s (x40 per token)
+  => Attention layer                                         0.205 ms, 26.0 MiB, 132.9 GB/s, 4869 layers/s (x8 per token)
+  => all 88 layers, everything resident: 54.07 ms per token -> 18.50 tok/s, 8.34 GiB read per token, 165.6 GB/s effective on-card
+=== part 3 rc= end 22:31:12
+=== part 4 start 22:31:12
+shard set: 64 files, 248.9 GB (SuperNemo bf16 originals on the D: NVMe)
+device NVIDIA GeForce RTX 3050 Ti Laptop GPU sm_86, card free 3296 of 4096 MiB
+
+[end to end] disk -> pinned RAM (6 reader threads) -> card (copy stream) -> DTC kernel (compute stream), one MoE active layer per step
+             layer = 22 expert-size random reads + 1 contiguous non-expert block (8-bit 170 MiB / 6-bit 128 MiB); 3 repeats of 48 layers
+  8-bit cold, expert-size random reads          : median   2.10 GB/s (min 1.51, max 2.16), 11.76 layers/s, main thread waited on disk 81% of the wall
+  8-bit cold, one contiguous read per layer     : median   1.88 GB/s (min 1.46, max 1.97), 10.50 layers/s, main thread waited on disk 81% of the wall
+  8-bit warm (1.5 GiB working set in file cache): median   8.24 GB/s (min 3.79, max 8.32), 46.17 layers/s, main thread waited on disk 31% of the wall
+  6-bit cold, expert-size random reads          : median   2.18 GB/s (min 1.52, max 2.25), 16.22 layers/s, main thread waited on disk 80% of the wall
+  6-bit cold, one contiguous read per layer     : median   1.89 GB/s (min 1.46, max 1.95), 14.04 layers/s, main thread waited on disk 80% of the wall
+  6-bit warm (1.5 GiB working set in file cache): median   8.15 GB/s (min 3.40, max 8.30), 60.53 layers/s, main thread waited on disk 31% of the wall
+=== part 4 rc= end 22:32:06
+=== done 22:32:06

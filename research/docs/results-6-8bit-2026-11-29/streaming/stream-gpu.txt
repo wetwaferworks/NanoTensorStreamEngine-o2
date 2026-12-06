@@ -1,0 +1,37 @@
+dtc_stream runs 2026-11-28 22:12 ET (scratch prototype; real packed layers 0/1/14 replicated over the 56-layer pattern; projections only)
+dtc_stream 8-bit uniform g128 | device NVIDIA GeForce RTX 3050 Ti Laptop GPU | card free 3296 MiB before, 682 MiB after placing the window (total 4096)
+  model (56-layer pattern, real packed layers 0/1/14 replicated): 7476 MiB of projection weights; resident window 17 layers = 2203 MiB (budget 2240); streamed 39 layers = 5273 MiB per token; 2 stream slots of 142.7 MiB
+  per token, median of 24 (real-world, host clock, card shared with the desktop):
+    projections compute only (no stream)   :    42.95 ms  -> 23.29 tok/s ceiling
+    stream copies only (host->card, pinned):   431.06 ms  -> 12.83 GB/s
+    pipelined decode (compute + stream)    :   431.01 ms  -> 2.32 tok/s   stall (waiting on the stream) = 388.07 ms per token (90% of the token)
+    bytes moved per token over PCIe        : 5273.2 MiB; bytes read by the kernels per token: 7476.2 MiB
+    pipelined token times ms (sorted): min 429.68 median 431.01 max 474.15
+rc=0
+dtc_stream 8-bit uniform g128 | device NVIDIA GeForce RTX 3050 Ti Laptop GPU | card free 3296 MiB before, 506 MiB after placing the window (total 4096)
+  model (56-layer pattern, real packed layers 0/1/14 replicated): 7476 MiB of projection weights; resident window 18 layers = 2346 MiB (budget 2380); streamed 38 layers = 5130 MiB per token; 2 stream slots of 142.7 MiB
+  per token, median of 24 (real-world, host clock, card shared with the desktop):
+    projections compute only (no stream)   :    42.95 ms  -> 23.29 tok/s ceiling
+    stream copies only (host->card, pinned):   418.67 ms  -> 12.85 GB/s
+    pipelined decode (compute + stream)    :   418.53 ms  -> 2.39 tok/s   stall (waiting on the stream) = 375.58 ms per token (90% of the token)
+    bytes moved per token over PCIe        : 5130.4 MiB; bytes read by the kernels per token: 7476.2 MiB
+    pipelined token times ms (sorted): min 417.10 median 418.53 max 447.42
+rc=0
+dtc_stream 6-bit uniform g128 | device NVIDIA GeForce RTX 3050 Ti Laptop GPU | card free 3296 MiB before, 1360 MiB after placing the window (total 4096)
+  model (56-layer pattern, real packed layers 0/1/14 replicated): 5636 MiB of projection weights; resident window 18 layers = 1701 MiB (budget 1722); streamed 38 layers = 3935 MiB per token; 2 stream slots of 107.6 MiB
+  per token, median of 24 (real-world, host clock, card shared with the desktop):
+    projections compute only (no stream)   :    32.92 ms  -> 30.37 tok/s ceiling
+    stream copies only (host->card, pinned):   321.06 ms  -> 12.85 GB/s
+    pipelined decode (compute + stream)    :   320.98 ms  -> 3.12 tok/s   stall (waiting on the stream) = 288.05 ms per token (90% of the token)
+    bytes moved per token over PCIe        : 3935.0 MiB; bytes read by the kernels per token: 5635.9 MiB
+    pipelined token times ms (sorted): min 319.60 median 320.98 max 329.73
+rc=0
+dtc_stream 6-bit uniform g128 | device NVIDIA GeForce RTX 3050 Ti Laptop GPU | card free 3296 MiB before, 584 MiB after placing the window (total 4096)
+  model (56-layer pattern, real packed layers 0/1/14 replicated): 5636 MiB of projection weights; resident window 25 layers = 2372 MiB (budget 2380); streamed 31 layers = 3264 MiB per token; 2 stream slots of 107.6 MiB
+  per token, median of 24 (real-world, host clock, card shared with the desktop):
+    projections compute only (no stream)   :    32.94 ms  -> 30.36 tok/s ceiling
+    stream copies only (host->card, pinned):   266.29 ms  -> 12.85 GB/s
+    pipelined decode (compute + stream)    :   266.31 ms  -> 3.76 tok/s   stall (waiting on the stream) = 233.37 ms per token (88% of the token)
+    bytes moved per token over PCIe        : 3263.6 MiB; bytes read by the kernels per token: 5635.9 MiB
+    pipelined token times ms (sorted): min 265.14 median 266.31 max 285.58
+rc=0

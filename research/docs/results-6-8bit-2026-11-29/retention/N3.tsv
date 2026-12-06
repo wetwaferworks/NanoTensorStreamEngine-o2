@@ -1,0 +1,12 @@
+base	start=0	tune_nll=163.605913	tune_tok=164	tune_first=17/50	tune_all=16/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=216.6	hash=2dbb65ab1fdc090b	wl2=0.00000
+a3g32	start=0	tune_nll=24.588780	tune_tok=164	tune_first=45/50	tune_all=43/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=280.2	hash=75494ac07d46f330	wl2=0.17950
+a3g64	start=0	tune_nll=29.774486	tune_tok=164	tune_first=44/50	tune_all=42/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=277.0	hash=37ac8bd2f6219028	wl2=0.19416
+a3g128	start=0	tune_nll=22.781439	tune_tok=164	tune_first=46/50	tune_all=44/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=276.2	hash=83bff5a7f3986dc1	wl2=0.20652
+a3g256	start=0	tune_nll=30.589501	tune_tok=164	tune_first=47/50	tune_all=45/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=273.3	hash=bd3a8ac2255a0893	wl2=0.21672
+b3g128	start=0	tune_nll=40.307660	tune_tok=164	tune_first=44/50	tune_all=42/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=272.0	hash=8751ee261085bb34	wl2=0.24101
+k3g128	start=0	tune_nll=163.021158	tune_tok=164	tune_first=22/50	tune_all=12/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=278.1	hash=38ff3f4c5ed3f09c	wl2=0.19237
+u3g128r	start=0	tune_nll=36.789121	tune_tok=164	tune_first=45/50	tune_all=40/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=239.8	hash=ccd60aae4e6191a9	wl2=0.27348
+a3g128r	start=0	tune_nll=29.141051	tune_tok=164	tune_first=45/50	tune_all=42/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=291.6	hash=330dcd523b722a28	wl2=0.20220
+u3g64r	start=0	tune_nll=31.532187	tune_tok=164	tune_first=47/50	tune_all=43/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=237.7	hash=8ae048be90731064	wl2=0.25102
+wm_u3g128	start=0	tune_nll=52.926673	tune_tok=164	tune_first=45/50	tune_all=37/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=236.9	hash=7ec7df827508be59	wl2=0.28261
+wm_a3g128	start=0	tune_nll=20.840620	tune_tok=164	tune_first=47/50	tune_all=45/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=336.6	hash=e717a9982ed326e5	wl2=0.20509

@@ -1,0 +1,8 @@
+base base
+ref ref
+wm_u8g128 q8g128:class:in_proj+q8g128:class:out_proj+q8g128:class:up_proj+q8g128:class:down_proj+q8g128:class:attn
+wm_u6g128 q6g128:class:in_proj+q6g128:class:out_proj+q6g128:class:up_proj+q6g128:class:down_proj+q6g128:class:attn
+wm_u8row q8:class:in_proj+q8:class:out_proj+q8:class:up_proj+q8:class:down_proj+q8:class:attn
+wm_u6g64 q6g64:class:in_proj+q6g64:class:out_proj+q6g64:class:up_proj+q6g64:class:down_proj+q6g64:class:attn
+wm_u8g128h q8g128h:class:in_proj+q8g128h:class:out_proj+q8g128h:class:up_proj+q8g128h:class:down_proj+q8g128h:class:attn
+wm_u6g128h q6g128h:class:in_proj+q6g128h:class:out_proj+q6g128h:class:up_proj+q6g128h:class:down_proj+q6g128h:class:attn

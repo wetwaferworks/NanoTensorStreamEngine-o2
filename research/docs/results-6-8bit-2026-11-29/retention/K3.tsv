@@ -1,0 +1,8 @@
+base	start=0	tune_nll=163.605913	tune_tok=164	tune_first=17/50	tune_all=16/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=211.9	hash=2dbb65ab1fdc090b	wl2=0.00000
+u3g128	start=0	tune_nll=53.199312	tune_tok=164	tune_first=43/50	tune_all=37/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=224.1	hash=b8dd29905ee19933	wl2=0.00000
+u3g32	start=0	tune_nll=45.324002	tune_tok=164	tune_first=45/50	tune_all=39/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=229.6	hash=3edc6d61dc791be2	wl2=0.00000
+u3g64	start=0	tune_nll=38.118627	tune_tok=164	tune_first=45/50	tune_all=42/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=231.4	hash=151a3e6874f8d071	wl2=0.00000
+u3g256	start=0	tune_nll=83.590003	tune_tok=164	tune_first=43/50	tune_all=36/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=233.6	hash=206b7c350ca9e539	wl2=0.00000
+u3g128h	start=0	tune_nll=49.732216	tune_tok=164	tune_first=44/50	tune_all=39/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=227.6	hash=57f21d3ac19a105b	wl2=0.00000
+u3g128p	start=0	tune_nll=248.712112	tune_tok=164	tune_first=14/50	tune_all=8/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=225.7	hash=51e4fb7bbf268bd4	wl2=0.00000
+u3g128m	start=0	tune_nll=84.690743	tune_tok=164	tune_first=37/50	tune_all=31/50	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=246.2	hash=430cb015b4adc3a5	wl2=0.00000

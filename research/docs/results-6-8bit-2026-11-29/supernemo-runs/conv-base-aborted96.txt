@@ -1,0 +1,6 @@
+sn_conv base start 2026-11-28T23:16:28 args: --pack D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl --shapes D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl.shapes.tsv --config D:\models\nemotron-3.5-super-vl-120b-a12b-bf16\original\config.json --tokenizer D:\models\nemotron-3.5-super-vl-120b-a12b-bf16\original\tokenizer.json --threads 6 --max-new 96 --max-pos 4096 --below-normal --no-vision --gpu-mb 3000 --no-spec
+READY nemo-engine 3 model=SuperNemo weights=packed layers=88 cores=12 threads=6 mode=custom simd=0 accel=cuda chat=1 think=0 moe=512
+READY after 7.8 s
+--- turn 1 : Give me a short packing list for a two-day hiking trip, as a numbered list.
+HW cores=12 threads=6 accel=cuda
+PREFILL tokens=34 ms=72922 tps=0.466

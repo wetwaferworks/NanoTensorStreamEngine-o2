@@ -1,0 +1,37 @@
+sn_conv ctrl start 2026-11-29T00:58:44 args: --pack D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl --shapes D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl.shapes.tsv --config D:\models\nemotron-3.5-super-vl-120b-a12b-bf16\original\config.json --tokenizer D:\models\nemotron-3.5-super-vl-120b-a12b-bf16\original\tokenizer.json --threads 6 --max-new 64 --max-pos 4096 --below-normal --no-vision --gpu-mb 3000 --spec --draft-len 3
+READY nemo-engine 3 model=SuperNemo weights=packed layers=88 cores=12 threads=6 mode=custom simd=0 accel=cuda chat=1 think=0 moe=512
+READY after 6.6 s
+--- turn 1 : Give me a short packing list for a two-day hiking trip, as a numbered list.
+HW cores=12 threads=6 accel=cuda
+PREFILL tokens=34 ms=76718 tps=0.443
+STATS tokens=64 ms=441539 tps=0.1754 ms_per_tok=5700.0 gbs_avg=0 peak_mb=1140.8 prompt_tokens=34 prompt_ms=76718 prompt_tps=0.443 stopped=0 lane=cuda gen_tps=0.1754 ttft_ms=76718
+SPEC cycles=15 drafted=29 accepted=19 accept_rate=0.655
+MEM peak_mb=1140.8
+DONE
+REPLY (441.6 s): 1. Hiking boots   / 2. Backpack   / 3. Water bottle   / 4. Snacks   / 5. Rain jacket   / 6. Map and compass   / 6. First aid kit   / 7. Emergency blanket   / 8. Headlay   / 9. Sunscreen   / 
+--- turn 2 : Now repeat that same list exactly, but put the word (essential) after the three most important items.
+PREFILL tokens=33 ms=80877 tps=0.408
+STATS tokens=64 ms=434746 tps=0.1809 ms_per_tok=5528.9 gbs_avg=0 peak_mb=1145.4 prompt_tokens=33 prompt_ms=80877 prompt_tps=0.408 stopped=0 lane=cuda gen_tps=0.1809 ttft_ms=80877
+SPEC cycles=19 drafted=37 accepted=24 accept_rate=0.649
+MEM peak_mb=1145.4
+DONE
+REPLY (434.8 s): 1. Hiking boots (essential)   / 2. Backpack (essential)   / 3. Water bottle (essential)   / 4. Snacks   / 5. Rain jacket   / 6. Map and compass   / 6. First aid kit   / 7. Emergency blanket   / 7. Headl
+exit 0 2026-11-29T01:13:28
+--- stderr ---
+sn-engine: CUDA lane on NVIDIA GeForce RTX 3050 Ti Laptop GPU: 273 tensors, 2830 MB resident
+sn-engine: expert cache on: RAM 4096 MB
+sn-engine: speculative decoding on (MTP head, draft 3)
+SCRATCH-CTRL cyc 1 cost_ms k0..3 6113 0 0 0 n 1 0 0 0 p1..3 0.00 0.00 0.00 picks 1 0 0 0
+SCRATCH-CTRL cyc 7 cost_ms k0..3 6113 11279 13415 18442 n 2 2 2 1 p1..3 1.00 1.00 0.00 picks 2 2 2 1
+SCRATCH-CTRL cyc 12 cost_ms k0..3 6113 11279 14010 18409 n 2 2 6 2 p1..3 0.80 1.00 0.00 picks 2 2 6 2
+SCRATCH-CTRL cyc 17 cost_ms k0..3 5634 11279 14786 18409 n 3 2 10 2 p1..3 0.71 1.00 0.00 picks 3 2 10 2
+SCRATCH-CTRL cyc 30 cost_ms k0..3 5243 11279 14786 18409 n 16 2 10 2 p1..3 0.71 1.00 0.00 picks 16 2 10 2
+SCRATCH-CTRL cyc 41 cost_ms k0..3 4712 11290 14786 18409 n 26 3 10 2 p1..3 0.73 1.00 0.00 picks 26 3 10 2
+SCRATCH-CTRL cyc 45 cost_ms k0..3 5962 11290 14786 18409 n 31 3 10 2 p1..3 0.73 1.00 0.00 picks 30 3 10 2
+SCRATCH-CTRL cyc 54 cost_ms k0..3 5142 11290 14786 18968 n 39 3 10 3 p1..3 0.75 0.89 0.00 picks 38 3 10 3
+SCRATCH-CTRL cyc 65 cost_ms k0..3 4955 11550 14786 18968 n 49 4 10 3 p1..3 0.76 0.89 0.00 picks 48 4 10 3
+SCRATCH-CTRL cyc 77 cost_ms k0..3 5345 11550 14786 18968 n 61 4 10 3 p1..3 0.76 0.89 0.00 picks 60 4 10 3
+SCRATCH-CTRL cyc 86 cost_ms k0..3 5167 11550 14786 19638 n 69 4 10 4 p1..3 0.78 0.90 0.00 picks 68 4 10 4
+SCRATCH-CTRL cyc 96 cost_ms k0..3 5065 11863 14786 19638 n 78 5 10 4 p1..3 0.79 0.90 0.00 picks 77 5 10 4
+SCRATCH-STALL routed-expert section: 664751.2 ms total over 4293 MoE calls (343229.7 ms in 3439 one-token calls, 99.81 ms per call)
+

@@ -1,0 +1,3 @@
+base base
+wm_u8g128h q8g128h:class:in_proj+q8g128h:class:out_proj+q8g128h:class:up_proj+q8g128h:class:down_proj+q8g128h:class:attn
+wm_u6g128h q6g128h:class:in_proj+q6g128h:class:out_proj+q6g128h:class:up_proj+q6g128h:class:down_proj+q6g128h:class:attn

@@ -1,0 +1,71 @@
+
+=== ln_spec 6-bit, open 110.1 s, device NVIDIA GeForce RTX 3050 Ti Laptop GPU, chunk 64, resident 19 layers (1938.6 MiB), streamed 37 layers (3697.3 MiB), head int8 (587 MiB), max_new 128, draft K 7, adaptive 1, min n-gram 2
+[C] baseline: one token per pass
+  turn 1: prompt 32 tok prefill 1.20 s (26.6 tok/s) | 106 tokens in 32.95 s = 3.22 tok/s | 3697 MiB H2D per generated token | "1. Water bottle or hydration pack.  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes.  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device.  
+6. ..."
+  turn 2: prompt 34 tok prefill 1.14 s (29.8 tok/s) | 112 tokens in 35.00 s = 3.20 tok/s | 3697 MiB H2D per generated token | "1. Water bottle or hydration pack (essential).  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes (essential).  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device ( ..."
+  turn 3: prompt 27 tok prefill 0.92 s (29.2 tok/s) | 64 tokens in 20.17 s = 3.17 tok/s | 3697 MiB H2D per generated token | "Water is essential for hydration, preventing dehydration and maintaining energy levels during physical exertion. It supports bodily functions like temperature regulation and digestion, which are critical in varying outdoor conditions. Without adequate water, fatigue, dizziness, or worse, heatstroke can occur, making it a top priority on any ..."
+  turn 4: prompt 28 tok prefill 0.97 s (28.8 tok/s) | 128 tokens in 40.14 s = 3.19 tok/s | 3697 MiB H2D per generated token | "Sure! Here's a Python function that returns the n-th Fibonacci number using an **iterative** approach:
+
+```python
+def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    
+    a, ..."
+  turn 5: prompt 31 tok prefill 1.11 s (28.0 tok/s) | 128 tokens in 40.16 s = 3.19 tok/s | 3697 MiB H2D per generated token | "Certainly! Here's the function rewritten with a docstring and type hints, while keeping the body identical:
+
+```python
+def fibonacci(n: int) -> int:
+    """
+    Returns the n-th Fibonacci number iteratively.
+
+    The Fibonacci sequence is defined as:
+    F( ..."
+  TOTAL base: 538 tokens in 168.43 s decode = 3.19 tok/s; 538 passes = 1.00 tokens per weight read; one-token-equivalent weight traffic 18.9 GB/s = 10% of 192; H2D 3697 MiB per token
+[D] speculative: prompt-lookup drafts verified in one pass, greedy, snapshot rollback
+  turn 1: prompt 32 tok prefill 1.01 s (31.7 tok/s) | 106 tokens in 31.63 s = 3.35 tok/s | 3453 MiB H2D per generated token | "1. Water bottle or hydration pack.  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes.  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device.  
+6. ..."
+  turn 2: prompt 34 tok prefill 1.13 s (30.1 tok/s) | 112 tokens in 10.59 s = 10.58 tok/s | 891 MiB H2D per generated token | "1. Water bottle or hydration pack (essential).  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes (essential).  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device ( ..."
+  turn 3: prompt 27 tok prefill 0.90 s (30.0 tok/s) | 64 tokens in 19.77 s = 3.24 tok/s | 3640 MiB H2D per generated token | "Water is essential for hydration, preventing dehydration and maintaining energy levels during physical exertion. It supports bodily functions like temperature regulation and digestion, which are critical in varying outdoor conditions. Without adequate water, fatigue, dizziness, or worse, heatstroke can occur, making it a top priority on any ..."
+  turn 4: prompt 28 tok prefill 0.95 s (29.4 tok/s) | 128 tokens in 36.76 s = 3.48 tok/s | 3322 MiB H2D per generated token | "Sure! Here's a Python function that returns the n-th Fibonacci number using an **iterative** approach:
+
+```python
+def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    
+    a, ..."
+  turn 5: prompt 31 tok prefill 1.10 s (28.2 tok/s) | 128 tokens in 33.59 s = 3.81 tok/s | 2975 MiB H2D per generated token | "Certainly! Here's the function rewritten with a docstring and type hints, while keeping the body identical:
+
+```python
+def fibonacci(n: int) -> int:
+    """
+    Returns the n-th Fibonacci number iteratively.
+
+    The Fibonacci sequence is defined as:
+    F( ..."
+  TOTAL spec: 538 tokens in 132.34 s decode = 4.07 tok/s; 406 passes = 1.33 tokens per weight read; one-token-equivalent weight traffic 24.0 GB/s = 13% of 192; H2D 2797 MiB per token
+  drafts: 240 drafted, 132 accepted (55.0%)
+[identity] speculative tokens IDENTICAL to one-token decode (538 tokens compared)
+rc= 2026-11-29T00:33:45

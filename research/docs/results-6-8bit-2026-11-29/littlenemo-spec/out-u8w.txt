@@ -1,0 +1,83 @@
+
+=== ln_spec 8-bit, open 118.9 s, device NVIDIA GeForce RTX 3050 Ti Laptop GPU, chunk 64, resident 13 layers (1817.3 MiB), streamed 43 layers (5658.9 MiB), head int8 (587 MiB), max_new 128, draft K 7, adaptive 0, min n-gram 1
+[A] one batched pass of B tokens; each layer weight read once per pass (real-world, median of 7; logits not computed)
+  B=1 :   474.75 ms per pass (min 474.09 max 487.44) ->    2.11 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 16.5 GB/s = 9% of 192 | x1.00 vs B=1
+  B=2 :   475.25 ms per pass (min 474.17 max 479.85) ->    4.21 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 33.0 GB/s = 17% of 192 | x2.00 vs B=1
+  B=3 :   483.52 ms per pass (min 480.40 max 485.45) ->    6.20 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 48.6 GB/s = 25% of 192 | x2.95 vs B=1
+  B=4 :   491.39 ms per pass (min 489.83 max 514.01) ->    8.14 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 63.8 GB/s = 33% of 192 | x3.86 vs B=1
+  B=5 :   540.08 ms per pass (min 533.44 max 548.19) ->    9.26 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 72.6 GB/s = 38% of 192 | x4.40 vs B=1
+  B=6 :   539.01 ms per pass (min 529.34 max 551.57) ->   11.13 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 87.3 GB/s = 45% of 192 | x5.28 vs B=1
+  B=7 :   552.87 ms per pass (min 538.78 max 566.99) ->   12.66 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 99.3 GB/s = 52% of 192 | x6.01 vs B=1
+  B=8 :   531.89 ms per pass (min 528.16 max 550.37) ->   15.04 tok/s | 5659 MiB H2D per pass | weights 7.84 GB per pass, effective 117.9 GB/s = 61% of 192 | x7.14 vs B=1
+[B] prompt of 32 tokens: stepped 2.03 tok/s (15.74 s), batched prefill 21.30 tok/s (1.50 s), 10.5x; logits after both bit-identical (0 of 131072 differ), argmax 1049 vs 1049
+[C] baseline: one token per pass
+  turn 1: prompt 32 tok prefill 1.02 s (31.5 tok/s) | 106 tokens in 52.68 s = 2.01 tok/s | 5659 MiB H2D per generated token | "1. Water bottle or hydration pack.  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes.  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device.  
+6. ..."
+  turn 2: prompt 34 tok prefill 1.14 s (29.9 tok/s) | 112 tokens in 55.71 s = 2.01 tok/s | 5659 MiB H2D per generated token | "1. Water bottle or hydration pack (essential).  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes (essential).  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device ( ..."
+  turn 3: prompt 27 tok prefill 0.90 s (30.0 tok/s) | 58 tokens in 29.02 s = 2.00 tok/s | 5659 MiB H2D per generated token | "Water is essential for hydration, preventing dehydration and maintaining energy levels during physical exertion. It supports bodily functions like temperature regulation and digestion, which are critical in varying outdoor conditions. Without adequate water, fatigue, dizziness, or worse health risks can arise quickly on a hike.
+"
+  turn 4: prompt 28 tok prefill 0.95 s (29.6 tok/s) | 128 tokens in 63.63 s = 2.01 tok/s | 5659 MiB H2D per generated token | "Sure! Here's a Python function that returns the n-th Fibonacci number using an **iterative** approach:
+
+```python
+def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    
+    a, ..."
+  turn 5: prompt 31 tok prefill 1.09 s (28.3 tok/s) | 128 tokens in 63.41 s = 2.02 tok/s | 5659 MiB H2D per generated token | "Certainly! Here's the function rewritten with a docstring and type hints, while keeping the body identical:
+
+```python
+def fibonacci(n: int) -> int:
+    """
+    Returns the n-th Fibonacci number iteratively.
+
+    The Fibonacci sequence is defined as:
+    F( ..."
+  TOTAL base: 532 tokens in 264.45 s decode = 2.01 tok/s; 532 passes = 1.00 tokens per weight read; one-token-equivalent weight traffic 15.8 GB/s = 8% of 192; H2D 5659 MiB per token
+[D] speculative: prompt-lookup drafts verified in one pass, greedy, snapshot rollback
+  turn 1: prompt 32 tok prefill 1.03 s (31.0 tok/s) | 106 tokens in 51.55 s = 2.06 tok/s | 5232 MiB H2D per generated token | "1. Water bottle or hydration pack.  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes.  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device.  
+6. ..."
+  turn 2: prompt 34 tok prefill 1.11 s (30.6 tok/s) | 112 tokens in 12.43 s = 9.01 tok/s | 1061 MiB H2D per generated token | "1. Water bottle or hydration pack (essential).  
+2. Snacks and meals (non-perishable).  
+3. Sturdy hiking boots or shoes (essential).  
+4. Weather-appropriate clothing (layers).  
+5. Map, compass, or GPS device ( ..."
+  turn 3: prompt 27 tok prefill 0.90 s (30.1 tok/s) | 58 tokens in 28.88 s = 2.01 tok/s | 5366 MiB H2D per generated token | "Water is essential for hydration, preventing dehydration and maintaining energy levels during physical exertion. It supports bodily functions like temperature regulation and digestion, which are critical in varying outdoor conditions. Without adequate water, fatigue, dizziness, or worse health risks can arise quickly on a hike.
+"
+  turn 4: prompt 28 tok prefill 0.94 s (29.7 tok/s) | 128 tokens in 55.83 s = 2.29 tok/s | 4333 MiB H2D per generated token | "Sure! Here's a Python function that returns the n-th Fibonacci number using an **iterative** approach:
+
+```python
+def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    
+    a, ..."
+  turn 5: prompt 31 tok prefill 1.10 s (28.3 tok/s) | 128 tokens in 58.10 s = 2.20 tok/s | 3758 MiB H2D per generated token | "Certainly! Here's the function rewritten with a docstring and type hints, while keeping the body identical:
+
+```python
+def fibonacci(n: int) -> int:
+    """
+    Returns the n-th Fibonacci number iteratively.
+
+    The Fibonacci sequence is defined as:
+    F( ..."
+  TOTAL spec: 532 tokens in 206.79 s decode = 2.57 tok/s; 353 passes = 1.51 tokens per weight read; one-token-equivalent weight traffic 20.2 GB/s = 11% of 192; H2D 3797 MiB per token
+  drafts: 1209 drafted, 179 accepted (14.8%)
+[identity] speculative tokens IDENTICAL to one-token decode (532 tokens compared)
+rc= 2026-11-29T00:18:20

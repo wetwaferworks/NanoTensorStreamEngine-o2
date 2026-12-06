@@ -1,0 +1,7 @@
+base	wl2=0.00000	layers=56	sec=0.0
+wm_u8g128	wl2=0.00670	layers=56	sec=62.5
+wm_u6g128	wl2=0.02784	layers=56	sec=73.7
+wm_u8row	wl2=0.01049	layers=56	sec=54.8
+wm_u6g64	wl2=0.02541	layers=56	sec=55.8
+wm_u6g256	wl2=0.03024	layers=56	sec=57.5
+wm_a6g128	wl2=0.06272	layers=56	sec=369.2

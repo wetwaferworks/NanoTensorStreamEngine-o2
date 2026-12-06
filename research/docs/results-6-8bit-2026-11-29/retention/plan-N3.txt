@@ -1,0 +1,14 @@
+base base
+a3g32 q3g32a:class:in_proj+q3g32a:class:out_proj
+a3g64 q3g64a:class:in_proj+q3g64a:class:out_proj
+a3g128 q3g128a:class:in_proj+q3g128a:class:out_proj
+a3g256 q3g256a:class:in_proj+q3g256a:class:out_proj
+b3g128 q3g128b:class:in_proj+q3g128b:class:out_proj
+k3g128 q3g128k:class:in_proj+q3g128k:class:out_proj
+u3g128r q3g128r:class:in_proj+q3g128r:class:out_proj
+a3g128r q3g128ar:class:in_proj+q3g128ar:class:out_proj
+u3g64r q3g64r:class:in_proj+q3g64r:class:out_proj
+wm_u3g128 q3g128:class:in_proj+q3g128:class:out_proj+q3g128:class:up_proj+q3g128:class:down_proj+q3g128:class:attn
+wm_a3g128 q3g128a:class:in_proj+q3g128a:class:out_proj+q3g128a:class:up_proj+q3g128a:class:down_proj+q3g128a:class:attn
+wm_b3g128 q3g128b:class:in_proj+q3g128b:class:out_proj+q3g128b:class:up_proj+q3g128b:class:down_proj+q3g128b:class:attn
+wm_u3g64 q3g64:class:in_proj+q3g64:class:out_proj+q3g64:class:up_proj+q3g64:class:down_proj+q3g64:class:attn

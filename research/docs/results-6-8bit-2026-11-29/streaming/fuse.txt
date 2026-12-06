@@ -1,0 +1,199 @@
+device NVIDIA GeForce RTX 3050 Ti Laptop GPU sm_86, L2 2048 KiB; card bandwidth reference 192 GB/s (spec: 128-bit GDDR6 at 12 Gbps)
+Attn q+k+v fused (rows) 4608 x 4096, 8-bit: 18.28 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.08e-08, output hash c32427f7defabf74
+   B=1 : median 0.1081 ms (min 0.1066, max 0.1470) | bytes read 177.4 GB/s = 92% of 192 | effective (bytes x B) 177.4 GB/s = 92% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.27e-08, output hash 116291cfd617c900
+   B=2 : median 0.1085 ms (min 0.1072, max 0.1550) | bytes read 176.7 GB/s = 92% of 192 | effective (bytes x B) 353.4 GB/s = 184% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.39e-08, output hash b6698c70255269c1
+   B=4 : median 0.1103 ms (min 0.1091, max 0.1268) | bytes read 173.8 GB/s = 91% of 192 | effective (bytes x B) 695.2 GB/s = 362% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.42e-08, output hash dae5927b7a82dde5
+   B=8 : median 0.1277 ms (min 0.1257, max 0.1795) | bytes read 150.1 GB/s = 78% of 192 | effective (bytes x B) 1200.9 GB/s = 625% of 192
+Attn q+k+v fused (rows) 4608 x 4096, 6-bit: 13.78 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.37e-08, output hash 415010d5528dbdad
+   B=1 : median 0.0840 ms (min 0.0833, max 0.1370) | bytes read 172.0 GB/s = 90% of 192 | effective (bytes x B) 172.0 GB/s = 90% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.47e-08, output hash b4dc4d3ea311914c
+   B=2 : median 0.0860 ms (min 0.0839, max 0.1302) | bytes read 168.0 GB/s = 87% of 192 | effective (bytes x B) 335.9 GB/s = 175% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.44e-08, output hash 9414258546cfe61c
+   B=4 : median 0.0964 ms (min 0.0953, max 0.1397) | bytes read 149.9 GB/s = 78% of 192 | effective (bytes x B) 599.4 GB/s = 312% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 6.65e-08, output hash a8dac5e682b5dbe9
+   B=8 : median 0.1362 ms (min 0.1336, max 0.1438) | bytes read 106.1 GB/s = 55% of 192 | effective (bytes x B) 849.0 GB/s = 442% of 192
+Attn q alone 4096 x 4096, 8-bit: 16.25 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.60e-08, output hash 99ee7cb2a3435e4e
+   B=1 : median 0.0963 ms (min 0.0951, max 0.1126) | bytes read 176.9 GB/s = 92% of 192 | effective (bytes x B) 176.9 GB/s = 92% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.71e-08, output hash f47f44ba80459258
+   B=2 : median 0.0964 ms (min 0.0953, max 0.1181) | bytes read 176.7 GB/s = 92% of 192 | effective (bytes x B) 353.4 GB/s = 184% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.80e-08, output hash a5207748a12158e7
+   B=4 : median 0.0984 ms (min 0.0966, max 0.1564) | bytes read 173.3 GB/s = 90% of 192 | effective (bytes x B) 693.0 GB/s = 361% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 6.93e-08, output hash 484062c1a092c1c0
+   B=8 : median 0.1196 ms (min 0.1158, max 0.1710) | bytes read 142.5 GB/s = 74% of 192 | effective (bytes x B) 1140.1 GB/s = 594% of 192
+Attn q alone 4096 x 4096, 6-bit: 12.25 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.89e-08, output hash c90c79fc78995184
+   B=1 : median 0.0757 ms (min 0.0750, max 0.0935) | bytes read 169.8 GB/s = 88% of 192 | effective (bytes x B) 169.8 GB/s = 88% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.73e-08, output hash 19eb5b71f490b992
+   B=2 : median 0.0766 ms (min 0.0756, max 0.0834) | bytes read 167.6 GB/s = 87% of 192 | effective (bytes x B) 335.2 GB/s = 175% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.75e-08, output hash c29c2869413c92e5
+   B=4 : median 0.0861 ms (min 0.0838, max 0.1004) | bytes read 149.2 GB/s = 78% of 192 | effective (bytes x B) 596.8 GB/s = 311% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 6.79e-08, output hash 1cc686ed79bc93de
+   B=8 : median 0.1180 ms (min 0.1119, max 0.1270) | bytes read 108.8 GB/s = 57% of 192 | effective (bytes x B) 870.6 GB/s = 453% of 192
+Attn k alone 256 x 4096, 8-bit: 1.02 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.12e-08, output hash a2a25bbb0a6d47c9
+   B=1 : median 0.0094 ms (min 0.0061, max 0.0483) | bytes read 113.7 GB/s = 59% of 192 | effective (bytes x B) 113.7 GB/s = 59% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.17e-08, output hash f9f5212fc722943c
+   B=2 : median 0.0097 ms (min 0.0066, max 0.0110) | bytes read 109.2 GB/s = 57% of 192 | effective (bytes x B) 218.5 GB/s = 114% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.27e-08, output hash 3beac34d6325de9e
+   B=4 : median 0.0094 ms (min 0.0077, max 0.0126) | bytes read 112.8 GB/s = 59% of 192 | effective (bytes x B) 451.3 GB/s = 235% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.14e-08, output hash 8afe89c185cbeb7e
+   B=8 : median 0.0110 ms (min 0.0109, max 0.0564) | bytes read 96.7 GB/s = 50% of 192 | effective (bytes x B) 773.8 GB/s = 403% of 192
+Attn k alone 256 x 4096, 6-bit: 0.77 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.61e-08, output hash decf3e18fb7bc9f1
+   B=1 : median 0.0093 ms (min 0.0064, max 0.0123) | bytes read 86.5 GB/s = 45% of 192 | effective (bytes x B) 86.5 GB/s = 45% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.55e-08, output hash ddc332447629b9f7
+   B=2 : median 0.0095 ms (min 0.0069, max 0.0688) | bytes read 84.2 GB/s = 44% of 192 | effective (bytes x B) 168.5 GB/s = 88% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.41e-08, output hash 4605eb29111fd2e3
+   B=4 : median 0.0091 ms (min 0.0086, max 0.0114) | bytes read 88.4 GB/s = 46% of 192 | effective (bytes x B) 353.7 GB/s = 184% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 6.80e-08, output hash eb88306482106ada
+   B=8 : median 0.0114 ms (min 0.0114, max 0.0169) | bytes read 70.2 GB/s = 37% of 192 | effective (bytes x B) 561.9 GB/s = 293% of 192
+Attn v alone 256 x 4096, 8-bit: 1.02 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.66e-08, output hash 790c905cfb901091
+   B=1 : median 0.0086 ms (min 0.0057, max 0.0225) | bytes read 124.3 GB/s = 65% of 192 | effective (bytes x B) 124.3 GB/s = 65% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.75e-08, output hash a3a74853552db2f8
+   B=2 : median 0.0096 ms (min 0.0062, max 0.0712) | bytes read 110.6 GB/s = 58% of 192 | effective (bytes x B) 221.2 GB/s = 115% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.07e-08, output hash 5e0664de5b0fdd4f
+   B=4 : median 0.0096 ms (min 0.0072, max 0.0173) | bytes read 111.0 GB/s = 58% of 192 | effective (bytes x B) 444.2 GB/s = 231% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.10e-08, output hash 894e318b00ff0e72
+   B=8 : median 0.0110 ms (min 0.0109, max 0.0153) | bytes read 96.7 GB/s = 50% of 192 | effective (bytes x B) 773.8 GB/s = 403% of 192
+Attn v alone 256 x 4096, 6-bit: 0.77 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.51e-08, output hash 57bc6ece0c919d6b
+   B=1 : median 0.0178 ms (min 0.0064, max 0.0198) | bytes read 45.1 GB/s = 23% of 192 | effective (bytes x B) 45.1 GB/s = 23% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.49e-08, output hash 25b2575e6c8d0b66
+   B=2 : median 0.0083 ms (min 0.0069, max 0.0123) | bytes read 96.6 GB/s = 50% of 192 | effective (bytes x B) 193.2 GB/s = 101% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.52e-08, output hash ef014a724ba6cd83
+   B=4 : median 0.0090 ms (min 0.0086, max 0.0596) | bytes read 88.7 GB/s = 46% of 192 | effective (bytes x B) 354.8 GB/s = 185% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.40e-08, output hash b30df1fe1092c8f0
+   B=8 : median 0.0115 ms (min 0.0113, max 0.0158) | bytes read 70.0 GB/s = 36% of 192 | effective (bytes x B) 559.9 GB/s = 292% of 192
+MoE gate+fc1_latent+shared_up fused (rows) 6912 x 4096, 8-bit: 27.42 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.07e-08, output hash 86177fb2880f9c3e
+   B=1 : median 0.1598 ms (min 0.1579, max 0.1627) | bytes read 179.9 GB/s = 94% of 192 | effective (bytes x B) 179.9 GB/s = 94% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.23e-08, output hash 77249752e1652312
+   B=2 : median 0.1611 ms (min 0.1588, max 0.1894) | bytes read 178.5 GB/s = 93% of 192 | effective (bytes x B) 356.9 GB/s = 186% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.12e-08, output hash bbfe092484e14f5c
+   B=4 : median 0.1628 ms (min 0.1608, max 0.1868) | bytes read 176.6 GB/s = 92% of 192 | effective (bytes x B) 706.4 GB/s = 368% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.17e-08, output hash 05dd94fee0a12aaf
+   B=8 : median 0.1833 ms (min 0.1813, max 0.2239) | bytes read 156.8 GB/s = 82% of 192 | effective (bytes x B) 1254.7 GB/s = 654% of 192
+MoE gate+fc1_latent+shared_up fused (rows) 6912 x 4096, 6-bit: 20.67 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.62e-08, output hash 0232afd12c4ba316
+   B=1 : median 0.1246 ms (min 0.1230, max 0.1352) | bytes read 173.9 GB/s = 91% of 192 | effective (bytes x B) 173.9 GB/s = 91% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.13e-08, output hash 532ab262a7dc5039
+   B=2 : median 0.1264 ms (min 0.1248, max 0.1316) | bytes read 171.4 GB/s = 89% of 192 | effective (bytes x B) 342.9 GB/s = 179% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.18e-08, output hash 0e9f28eaa22cf06d
+   B=4 : median 0.1377 ms (min 0.1352, max 0.1498) | bytes read 157.5 GB/s = 82% of 192 | effective (bytes x B) 629.9 GB/s = 328% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.08e-08, output hash e83425c9bc3aba72
+   B=8 : median 0.2113 ms (min 0.1926, max 0.2274) | bytes read 102.6 GB/s = 53% of 192 | effective (bytes x B) 820.8 GB/s = 427% of 192
+MoE gate alone 512 x 4096, 8-bit: 2.03 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.04e-08, output hash 7c26ccfd5646d6a6
+   B=1 : median 0.0134 ms (min 0.0099, max 0.0843) | bytes read 159.2 GB/s = 83% of 192 | effective (bytes x B) 159.2 GB/s = 83% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.23e-08, output hash 5c651083c16b5eae
+   B=2 : median 0.0137 ms (min 0.0098, max 0.0182) | bytes read 155.4 GB/s = 81% of 192 | effective (bytes x B) 310.7 GB/s = 162% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.92e-08, output hash 0189907c4b818c57
+   B=4 : median 0.0145 ms (min 0.0141, max 0.0325) | bytes read 146.7 GB/s = 76% of 192 | effective (bytes x B) 586.8 GB/s = 306% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.14e-08, output hash af018c09eac3e914
+   B=8 : median 0.0202 ms (min 0.0180, max 0.0531) | bytes read 105.2 GB/s = 55% of 192 | effective (bytes x B) 841.4 GB/s = 438% of 192
+MoE gate alone 512 x 4096, 6-bit: 1.53 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.78e-08, output hash 1e8ba895385e29bb
+   B=1 : median 0.0128 ms (min 0.0095, max 0.0521) | bytes read 125.6 GB/s = 65% of 192 | effective (bytes x B) 125.6 GB/s = 65% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.93e-08, output hash 9eb55d1edf62d1fc
+   B=2 : median 0.0127 ms (min 0.0094, max 0.0198) | bytes read 126.7 GB/s = 66% of 192 | effective (bytes x B) 253.5 GB/s = 132% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.99e-08, output hash 0510b5396aa80ebc
+   B=4 : median 0.0156 ms (min 0.0133, max 0.0467) | bytes read 103.2 GB/s = 54% of 192 | effective (bytes x B) 412.8 GB/s = 215% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 6.96e-08, output hash f1ccf3691e1df7ac
+   B=8 : median 0.0219 ms (min 0.0191, max 0.0566) | bytes read 73.1 GB/s = 38% of 192 | effective (bytes x B) 585.2 GB/s = 305% of 192
+MoE fc1_latent alone 1024 x 4096, 8-bit: 4.06 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.46e-08, output hash e20f7ef6f79c095f
+   B=1 : median 0.0299 ms (min 0.0295, max 0.0550) | bytes read 142.4 GB/s = 74% of 192 | effective (bytes x B) 142.4 GB/s = 74% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.31e-08, output hash 82b25862261ae846
+   B=2 : median 0.0301 ms (min 0.0298, max 0.0506) | bytes read 141.6 GB/s = 74% of 192 | effective (bytes x B) 283.2 GB/s = 148% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.13e-08, output hash 1ff042b6dc4f56b0
+   B=4 : median 0.0308 ms (min 0.0304, max 0.0329) | bytes read 138.2 GB/s = 72% of 192 | effective (bytes x B) 552.7 GB/s = 288% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.06e-08, output hash 6564dee1c308c86c
+   B=8 : median 0.0365 ms (min 0.0361, max 0.0497) | bytes read 116.8 GB/s = 61% of 192 | effective (bytes x B) 934.2 GB/s = 487% of 192
+MoE fc1_latent alone 1024 x 4096, 6-bit: 3.06 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.70e-08, output hash bba31530ed6d4834
+   B=1 : median 0.0247 ms (min 0.0244, max 0.0260) | bytes read 130.3 GB/s = 68% of 192 | effective (bytes x B) 130.3 GB/s = 68% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.85e-08, output hash 266d08ffb879c6ca
+   B=2 : median 0.0250 ms (min 0.0249, max 0.0574) | bytes read 128.4 GB/s = 67% of 192 | effective (bytes x B) 256.8 GB/s = 134% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.97e-08, output hash 4dd3bc08227f97f7
+   B=4 : median 0.0244 ms (min 0.0242, max 0.0261) | bytes read 131.6 GB/s = 69% of 192 | effective (bytes x B) 526.4 GB/s = 274% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.07e-08, output hash 97faf81837a41551
+   B=8 : median 0.0374 ms (min 0.0369, max 0.0609) | bytes read 85.8 GB/s = 45% of 192 | effective (bytes x B) 686.4 GB/s = 357% of 192
+MoE shared_up alone 5376 x 4096, 8-bit: 21.33 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 6.83e-08, output hash 9733a700bc3ccd7e
+   B=1 : median 0.1264 ms (min 0.1249, max 0.1485) | bytes read 176.9 GB/s = 92% of 192 | effective (bytes x B) 176.9 GB/s = 92% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 6.76e-08, output hash f744337a80a64aa2
+   B=2 : median 0.1270 ms (min 0.1255, max 0.1337) | bytes read 176.1 GB/s = 92% of 192 | effective (bytes x B) 352.2 GB/s = 183% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 6.85e-08, output hash 0f7550d4e6b286e5
+   B=4 : median 0.1283 ms (min 0.1261, max 0.1462) | bytes read 174.4 GB/s = 91% of 192 | effective (bytes x B) 697.5 GB/s = 363% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.09e-08, output hash 3578d2947dc9ab41
+   B=8 : median 0.1464 ms (min 0.1445, max 0.1551) | bytes read 152.8 GB/s = 80% of 192 | effective (bytes x B) 1222.1 GB/s = 637% of 192
+MoE shared_up alone 5376 x 4096, 6-bit: 16.08 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.19e-08, output hash c112175bf5d43233
+   B=1 : median 0.0974 ms (min 0.0962, max 0.1086) | bytes read 173.1 GB/s = 90% of 192 | effective (bytes x B) 173.1 GB/s = 90% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.01e-08, output hash 3dfa414fe6d60797
+   B=2 : median 0.0992 ms (min 0.0981, max 0.1203) | bytes read 170.0 GB/s = 89% of 192 | effective (bytes x B) 340.1 GB/s = 177% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.00e-08, output hash 61a7570b479f193d
+   B=4 : median 0.1134 ms (min 0.1111, max 0.1210) | bytes read 148.7 GB/s = 77% of 192 | effective (bytes x B) 594.7 GB/s = 310% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 6.98e-08, output hash 7dbd770a77d15874
+   B=8 : median 0.1752 ms (min 0.1640, max 0.2029) | bytes read 96.2 GB/s = 50% of 192 | effective (bytes x B) 769.9 GB/s = 401% of 192
+MoE shared_down+fc2_latent fused (K) 4096 x 6400, 8-bit: 25.39 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.49e-08, output hash f3538c4a2346bf8c
+   B=1 : median 0.1517 ms (min 0.1488, max 0.1708) | bytes read 175.6 GB/s = 91% of 192 | effective (bytes x B) 175.6 GB/s = 91% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.49e-08, output hash 11b4e47d9402ea7f
+   B=2 : median 0.1523 ms (min 0.1485, max 0.1696) | bytes read 174.9 GB/s = 91% of 192 | effective (bytes x B) 349.7 GB/s = 182% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.53e-08, output hash 866f233d862c5a81
+   B=4 : median 0.1533 ms (min 0.1499, max 0.1713) | bytes read 173.6 GB/s = 90% of 192 | effective (bytes x B) 694.5 GB/s = 362% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.53e-08, output hash 0147f5a7b15354d7
+   B=8 : median 0.1969 ms (min 0.1943, max 0.2113) | bytes read 135.2 GB/s = 70% of 192 | effective (bytes x B) 1081.7 GB/s = 563% of 192
+MoE shared_down+fc2_latent fused (K) 4096 x 6400, 6-bit: 19.14 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.43e-08, output hash d3133d9ea32dba4b
+   B=1 : median 0.1179 ms (min 0.1152, max 0.1306) | bytes read 170.3 GB/s = 89% of 192 | effective (bytes x B) 170.3 GB/s = 89% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.45e-08, output hash 90377c99c5632c5b
+   B=2 : median 0.1211 ms (min 0.1193, max 0.1418) | bytes read 165.7 GB/s = 86% of 192 | effective (bytes x B) 331.3 GB/s = 173% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.47e-08, output hash d3992dfe51033ff9
+   B=4 : median 0.1518 ms (min 0.1464, max 0.1564) | bytes read 132.2 GB/s = 69% of 192 | effective (bytes x B) 528.9 GB/s = 275% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.47e-08, output hash ae95f850cd274e32
+   B=8 : median 0.2189 ms (min 0.2020, max 0.2708) | bytes read 91.7 GB/s = 48% of 192 | effective (bytes x B) 733.6 GB/s = 382% of 192
+MoE shared_down alone 4096 x 5376, 8-bit: 21.33 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.91e-08, output hash c2a145889312a38d
+   B=1 : median 0.1280 ms (min 0.1263, max 0.1572) | bytes read 174.7 GB/s = 91% of 192 | effective (bytes x B) 174.7 GB/s = 91% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.91e-08, output hash c725ff5b3eb4e8b3
+   B=2 : median 0.1309 ms (min 0.1278, max 0.1483) | bytes read 170.8 GB/s = 89% of 192 | effective (bytes x B) 341.7 GB/s = 178% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.86e-08, output hash 6e4e1f88741f2ec4
+   B=4 : median 0.1337 ms (min 0.1301, max 0.1582) | bytes read 167.2 GB/s = 87% of 192 | effective (bytes x B) 668.8 GB/s = 348% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.81e-08, output hash 786f367037cc91e0
+   B=8 : median 0.1708 ms (min 0.1687, max 0.2210) | bytes read 130.9 GB/s = 68% of 192 | effective (bytes x B) 1047.3 GB/s = 545% of 192
+MoE shared_down alone 4096 x 5376, 6-bit: 16.08 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 7.45e-08, output hash 0f7d4373abffe867
+   B=1 : median 0.0992 ms (min 0.0979, max 0.1059) | bytes read 170.0 GB/s = 89% of 192 | effective (bytes x B) 170.0 GB/s = 89% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 7.58e-08, output hash 31b8f17c737878ab
+   B=2 : median 0.1017 ms (min 0.1007, max 0.1540) | bytes read 165.7 GB/s = 86% of 192 | effective (bytes x B) 331.4 GB/s = 173% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 7.57e-08, output hash 379edb56bb5ed862
+   B=4 : median 0.1236 ms (min 0.1206, max 0.1279) | bytes read 136.4 GB/s = 71% of 192 | effective (bytes x B) 545.6 GB/s = 284% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 7.55e-08, output hash f2c8877c388d1db0
+   B=8 : median 0.1579 ms (min 0.1533, max 0.2183) | bytes read 106.8 GB/s = 56% of 192 | effective (bytes x B) 854.1 GB/s = 445% of 192
+MoE fc2_latent alone 4096 x 1024, 8-bit: 4.06 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 5.63e-08, output hash c950ae9acce40809
+   B=1 : median 0.0273 ms (min 0.0270, max 0.0720) | bytes read 156.2 GB/s = 81% of 192 | effective (bytes x B) 156.2 GB/s = 81% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 5.59e-08, output hash d55a9058d1621902
+   B=2 : median 0.0274 ms (min 0.0270, max 0.0528) | bytes read 155.7 GB/s = 81% of 192 | effective (bytes x B) 311.4 GB/s = 162% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 5.56e-08, output hash 21edab66473d0eff
+   B=4 : median 0.0281 ms (min 0.0278, max 0.0739) | bytes read 151.5 GB/s = 79% of 192 | effective (bytes x B) 606.2 GB/s = 316% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 5.56e-08, output hash e960d08801b35ce7
+   B=8 : median 0.0366 ms (min 0.0349, max 0.0516) | bytes read 116.5 GB/s = 61% of 192 | effective (bytes x B) 932.1 GB/s = 485% of 192
+MoE fc2_latent alone 4096 x 1024, 6-bit: 3.06 MiB packed (codes + scales)
+   B=1 parity: all 1 outputs vs exact double reference rel L2 5.41e-08, output hash 8e08300ef0dad010
+   B=1 : median 0.0222 ms (min 0.0220, max 0.0245) | bytes read 144.6 GB/s = 75% of 192 | effective (bytes x B) 144.6 GB/s = 75% of 192
+   B=2 parity: all 2 outputs vs exact double reference rel L2 5.33e-08, output hash e727dc3fc364f603
+   B=2 : median 0.0224 ms (min 0.0221, max 0.0559) | bytes read 143.4 GB/s = 75% of 192 | effective (bytes x B) 286.8 GB/s = 149% of 192
+   B=4 parity: all 4 outputs vs exact double reference rel L2 5.36e-08, output hash 96a5439f891deb90
+   B=4 : median 0.0270 ms (min 0.0268, max 0.0662) | bytes read 118.9 GB/s = 62% of 192 | effective (bytes x B) 475.6 GB/s = 248% of 192
+   B=8 parity: all 8 outputs vs exact double reference rel L2 5.37e-08, output hash f68dad405a7af278
+   B=8 : median 0.0408 ms (min 0.0382, max 0.0866) | bytes read 78.8 GB/s = 41% of 192 | effective (bytes x B) 630.1 GB/s = 328% of 192

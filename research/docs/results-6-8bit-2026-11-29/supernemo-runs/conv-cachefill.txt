@@ -1,0 +1,26 @@
+sn_conv cachefill start 2026-11-29T01:37:24 args: --pack D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl --shapes D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl.shapes.tsv --config D:\models\nemotron-3.5-super-vl-120b-a12b-bf16\original\config.json --tokenizer D:\models\nemotron-3.5-super-vl-120b-a12b-bf16\original\tokenizer.json --threads 6 --max-new 64 --max-pos 4096 --below-normal --no-vision --gpu-mb 3000 --no-spec --cache-mb 2000
+READY nemo-engine 3 model=SuperNemo weights=packed layers=88 cores=12 threads=6 mode=custom simd=0 accel=cuda chat=1 think=0 moe=512
+READY after 6.9 s
+--- turn 1 : Give me a short packing list for a two-day hiking trip, as a numbered list.
+HW cores=12 threads=6 accel=cuda
+PREFILL tokens=34 ms=77617 tps=0.438
+STATS tokens=64 ms=311144 tps=0.2741 ms_per_tok=3648.5 gbs_avg=0 peak_mb=2689.1 prompt_tokens=34 prompt_ms=77617 prompt_tps=0.438 stopped=0 lane=cuda gen_tps=0.2741 ttft_ms=77617
+CACHE ram_hits=39648 gpu_hits=0 misses=16672 admits=22455 evicts=21400 ram_mb=1998.7 gpu_mb=0.0 experts=1055
+MEM peak_mb=2689.1
+DONE
+REPLY (311.2 s): 1. Hiking boots   / 2. Backpack   / 3. Water bottle   / 4. Snacks   / 5. Rain jacket   / 6. Map and compass   / 6. First aid kit   / 7. Emergency blanket   / 8. Headlay   / 9. Sunscreen   / 
+--- turn 2 : Now repeat that same list exactly, but put the word (essential) after the three most important items.
+PREFILL tokens=33 ms=79186 tps=0.417
+STATS tokens=64 ms=328382 tps=0.2568 ms_per_tok=3893.4 gbs_avg=0 peak_mb=2689.1 prompt_tokens=33 prompt_ms=79186 prompt_tps=0.417 stopped=0 lane=cuda gen_tps=0.2568 ttft_ms=79186
+CACHE ram_hits=76026 gpu_hits=0 misses=36614 admits=47457 evicts=46402 ram_mb=1998.7 gpu_mb=0.0 experts=1055
+MEM peak_mb=2689.1
+DONE
+REPLY (328.4 s): 1. Hiking boots (essential)   / 2. Backpack (essential)   / 3. Water bottle (essential)   / 4. Snacks   / 5. Rain jacket   / 6. Map and compass   / 6. First aid kit   / 7. Emergency blanket   / 7. Headl
+exit 0 2026-11-29T01:48:12
+--- stderr ---
+sn-engine: CUDA lane on NVIDIA GeForce RTX 3050 Ti Laptop GPU: 273 tensors, 2830 MB resident
+sn-engine: expert cache on: RAM 2000 MB
+SCRATCH-STALL routed-expert section: 455759.4 ms total over 5200 MoE calls (342022.8 ms in 5120 one-token calls, 66.80 ms per call)
+SCRATCH-PREFETCH-FILL loaded 60807 experts into slots, claimed by the cache plan 35603, ready-but-unused freed 25204, late 2684
+SCRATCH-PREFETCH guessed 109824 experts (decode), 70335 actually used (64.0%); 36285 already RAM-resident skipped; tensors queued 73539, read 60807, stale 10048; 126128.7 MB read
+
