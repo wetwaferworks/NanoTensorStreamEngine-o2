@@ -6,6 +6,7 @@
  *   - builds on Windows: win_pread.h, and 64-bit safetensors offsets
  *     (strtol stopped at 2 GiB on Windows, so later tensors were dropped).
  *   - the sequence is sized from the prompt (up to MAXPOS), not a fixed 80.
+ *   - generation also stops on <|eom|> (end of message), not only <|eot|>.
  * The original header follows.
  * * nq2_glimmer_infer.c - forward inference for the Muse Glimmer 30B TEXT
  * model, pure C, built for pack-vs-bf16 validation of the NTSE U-packs.
@@ -813,7 +814,11 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
     buf[0] = 0;
     for (int s = 0; s < g_gen; s++) {
         int nx = argmax(P->logits);
-        if (nx == 200001 || nx == 200008) { printf("  [eos at step %d]\n", s); break; }
+        /* stop tokens: <|end_of_text|> 200001, <|eom|> 200007, <|eot|> 200008 */
+        if (nx == 200001 || nx == 200007 || nx == 200008) {
+            printf("  [eos at step %d: %s]\n", s, nx == 200008 ? "eot" : nx == 200007 ? "eom" : "end_of_text");
+            break;
+        }
         if (P->n >= P->cap || P->n >= MAXPOS) { printf("  [sequence full]\n"); break; }
         P->ids[P->n] = nx; P->n++;
         P->t0 = P->n - 1; P->t1 = P->n;
