@@ -5,6 +5,7 @@
  * its own commit:
  *   - builds on Windows: win_pread.h, and 64-bit safetensors offsets
  *     (strtol stopped at 2 GiB on Windows, so later tensors were dropped).
+ *   - the sequence is sized from the prompt (up to MAXPOS), not a fixed 80.
  * The original header follows.
  * * nq2_glimmer_infer.c - forward inference for the Muse Glimmer 30B TEXT
  * model, pure C, built for pack-vs-bf16 validation of the NTSE U-packs.
@@ -912,17 +913,26 @@ int main(int argc, char **argv) {
 
     if (!strcmp(mode, "run") || !strcmp(mode, "runids")) {
         if (!arg) { fprintf(stderr, "%s needs an argument\n", mode); return 2; }
-        prompt_t P;
-        int cap = 64 + g_gen + 16;
-        prompt_alloc(&P, cap);
+        /* Read the prompt first, then size the sequence from it: room for the
+         * whole prompt plus the reply (it used to be a fixed 80 positions). */
+        static int pids[MAXPOS]; int pn = 0;
         if (!strcmp(mode, "run")) {
-            P.n = gtok_encode(&TK, arg, P.ids, MAXPOS);
-            if (P.n < 0) { fprintf(stderr, "encode failed\n"); return 1; }
+            pn = gtok_encode(&TK, arg, pids, MAXPOS);
+            if (pn < 0) { fprintf(stderr, "encode failed\n"); return 1; }
         } else {
-            P.n = 0;
             char *s = (char *)arg, *e;
-            while (*s) { long v = strtol(s, &e, 10); if (e == s) break; P.ids[P.n++] = (int)v; s = (*e == ',') ? e + 1 : e; }
+            while (*s) {
+                long v = strtol(s, &e, 10); if (e == s) break;
+                if (pn >= MAXPOS) { fprintf(stderr, "prompt longer than %d tokens\n", MAXPOS); return 2; }
+                pids[pn++] = (int)v; s = (*e == ',') ? e + 1 : e;
+            }
         }
+        if (pn < 1) { fprintf(stderr, "empty prompt\n"); return 2; }
+        if (pn + g_gen > MAXPOS) { fprintf(stderr, "prompt (%d) plus reply (%d) is longer than %d positions\n", pn, g_gen, MAXPOS); return 2; }
+        prompt_t P;
+        int cap = pn + g_gen + 1;
+        prompt_alloc(&P, cap);
+        P.n = pn; memcpy(P.ids, pids, (size_t)pn * sizeof(int));
         printf("prompt ids (%d):", P.n);
         for (int i = 0; i < P.n; i++) printf(" %d", P.ids[i]);
         printf("\n");
