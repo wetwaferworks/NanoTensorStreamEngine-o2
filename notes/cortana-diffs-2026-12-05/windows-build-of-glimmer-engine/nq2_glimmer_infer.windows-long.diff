@@ -1,0 +1,32 @@
+diff --git "elfie/D:\\scratch\\ntse-o2-2026-12-05\\main\\tools\\nq2_glimmer_infer.c" "windows/D:\\scratch\\sync-check-2026-12-05\\win-shim\\nq2_glimmer_infer.win.c"
+index 6deafc3..21261d7 100644
+--- "elfie/D:\\scratch\\ntse-o2-2026-12-05\\main\\tools\\nq2_glimmer_infer.c"
++++ "windows/D:\\scratch\\sync-check-2026-12-05\\win-shim\\nq2_glimmer_infer.win.c"
+@@ -133,7 +133,7 @@ static const char *js_string(const char *p, char *out, size_t cap) {
+     if (*p != '"') return NULL;
+     out[o] = 0; return p + 1;
+ }
+-static int js_long(const char *p, long *v) { char *e; *v = strtol(p, &e, 10); return e != p; }
++static int js_long(const char *p, long long *v) { char *e; *v = strtoll(p, &e, 10); return e != p; }
+ 
+ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
+     memset(C, 0, sizeof *C);
+@@ -184,7 +184,7 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
+                 if (s && s < e) {
+                     s++;
+                     while (s < e && *s != ']') {
+-                        long v; if (!js_long(s, &v)) break;
++                        long long v; if (!js_long(s, &v)) break;
+                         if (nshape < 2) shape[nshape] = (uint32_t)v;
+                         nshape++;
+                         const char *cm = strchr(s, ','), *rb = strchr(s, ']');
+@@ -195,7 +195,7 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
+             }
+             if ((fp = strstr(p, "\"data_offsets\"")) && fp < e) {
+                 const char *s = strchr(fp + 14, '[');
+-                if (s && s < e) { long v; if (js_long(s + 1, &v)) { off0 = (uint64_t)v; s = strchr(s, ','); if (s && js_long(s + 1, &v)) { off1 = (uint64_t)v; have = 1; } } }
++                if (s && s < e) { long long v; if (js_long(s + 1, &v)) { off0 = (uint64_t)v; s = strchr(s, ','); if (s && js_long(s + 1, &v)) { off1 = (uint64_t)v; have = 1; } } }
+             }
+             if (have && !strcmp(dtype, "BF16")) {
+                 if (C->n == C->cap) { C->cap = C->cap ? C->cap * 2 : 1024; C->t = (st_tensor *)realloc(C->t, (size_t)C->cap * sizeof(st_tensor)); }
+

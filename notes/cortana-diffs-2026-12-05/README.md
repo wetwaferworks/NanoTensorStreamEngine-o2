@@ -40,6 +40,11 @@ Pure additions from our side that were not added to the tree:
 - `glimmer-table-not-ported/`: our Glimmer conversion note and the table
   diff for `nq2_uconv.c`.
 
+## windows-build-of-glimmer-engine/
+
+How Elfie's Glimmer engine was built on Windows for the December 5 smoke test,
+including a three-line fix for offsets past 2 GiB. Her file is unchanged.
+
 ## Left only in the old weekly copy
 
 These were not copied, and they are still in the old weekly copy:
