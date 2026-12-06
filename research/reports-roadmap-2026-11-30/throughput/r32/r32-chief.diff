@@ -1,0 +1,945 @@
+diff --git a/supernemo/build.bat b/supernemo/build.bat
+index 3283e10..e080000 100644
+--- a/supernemo/build.bat
++++ b/supernemo/build.bat
+@@ -23,6 +23,7 @@ gcc %F% -o test_sn_xstream.exe tests\test_sn_xstream.c src\sn_model.c src\sn_pac
+ gcc %F% -o test_sn_cuda_close.exe tests\test_sn_cuda_close.c src\sn_cuda.c src\sn_pack.c src\sn_dread.c src\sn_pqk.c -lm -lpsapi || exit /b 1
+ gcc %F% -o test_sn_pack_manifest.exe tests\test_sn_pack_manifest.c src\sn_pack.c src\sn_dread.c -lm || exit /b 1
+ gcc %F% -o test_sn_dread.exe tests\test_sn_dread.c src\sn_dread.c src\sn_pack.c src\sn_pqk.c -lm || exit /b 1
++gcc %F% -o test_sn_r32.exe tests\test_sn_r32.c src\sn_model.c src\sn_pack.c src\sn_dread.c src\sn_pqk.c src\sn_moe.c src\sn_gemm.c src\sn_cuda.c %L%\mamba.c %L%\attn.c %L%\pool.c -lm || exit /b 1
+ echo built
+ 
+ 
+diff --git a/supernemo/src/sn_engine.c b/supernemo/src/sn_engine.c
+index 0b9fbce..64c0eca 100644
+--- a/supernemo/src/sn_engine.c
++++ b/supernemo/src/sn_engine.c
+@@ -265,6 +265,7 @@ static int run_templated(engine *e, const char *text, int think_on, const float
+     free(erow);
+     if (prc != 0) { free(ids); engine_reset(e); printf("ERROR forward pass failed during prompt; state reset\n"); fflush(stdout); return -1; }
+     double prefill_ms = now_ms() - t0;
++    unsigned long long io_pf_disk = 0, io_pf_pin = 0; sn_model_io_stats(e->m, &io_pf_disk, &io_pf_pin, NULL); unsigned long long io_pf_ops = sn_model_io_ops(e->m);
+     e->pos += n;
+     if (!e->quiet) { printf("PREFILL tokens=%d ms=%.0f tps=%.3f\n", n, prefill_ms, prefill_ms > 0 ? n / (prefill_ms / 1000.0) : 0.0); fflush(stdout); }
+     free(ids);
+@@ -321,6 +322,16 @@ static int run_templated(engine *e, const char *text, int think_on, const float
+         if (cs.ram_budget || cs.gpu_bytes)
+             printf("CACHE ram_hits=%llu gpu_hits=%llu misses=%llu admits=%llu evicts=%llu ram_mb=%.1f gpu_mb=%.1f experts=%d\n", (unsigned long long)cs.hits_ram, (unsigned long long)cs.hits_gpu, (unsigned long long)cs.misses, (unsigned long long)cs.admits, (unsigned long long)cs.evicts, cs.ram_bytes / 1048576.0, cs.gpu_bytes / 1048576.0, cs.ram_experts);
+     }
++    {   /* SN_XS_IOSTATS=1: engine-side byte counters (pack-file bytes vs pinned-RAM bytes), split at the end of prefill */
++        const char *iv = getenv("SN_XS_IOSTATS");
++        if (iv && !strcmp(iv, "1")) {
++            unsigned long long d = 0, q = 0, pr = 0; sn_model_io_stats(e->m, &d, &q, &pr);
++            unsigned long long ops = sn_model_io_ops(e->m);
++            printf("IO disk_bytes=%llu pin_bytes=%llu prefill_disk_bytes=%llu prefill_pin_bytes=%llu decode_disk_bytes=%llu decode_pin_bytes=%llu prefill_read_calls=%llu decode_read_calls=%llu pinned_mb=%.1f disk_per_prompt_tok=%.0f disk_per_gen_tok=%.0f\n",
++                   d, q, io_pf_disk, io_pf_pin, d - io_pf_disk, q - io_pf_pin, io_pf_ops, ops - io_pf_ops, pr / 1048576.0,
++                   n ? (double)io_pf_disk / n : 0.0, generated ? (double)(d - io_pf_disk) / generated : 0.0);
++        }
++    }
+     {
+         sn_xs_info xi; sn_model_gpu_experts_info(e->m, &xi);
+         if (xi.slots) fprintf(stderr, "GPUX on=%d slots=%d slot_hits=%llu loads=%llu mb_sent=%.1f decode_experts=%llu prefill_experts=%llu dense_prefill=%llu direct=%llu prefetch_sent=%llu prefetch_right=%llu pinned_cache_mb=%.0f\n",
+diff --git a/supernemo/src/sn_gemm.c b/supernemo/src/sn_gemm.c
+index 5a4d4d3..c48a97e 100644
+--- a/supernemo/src/sn_gemm.c
++++ b/supernemo/src/sn_gemm.c
+@@ -135,13 +135,21 @@ void sn_axpy(float *y, float a, const float *x, int n)
+ 
+ /* ------------------------------------------------------------ the pack-backed product */
+ 
+-typedef struct { sn_rd rd; float *book; float *wbuf; const sn_tensor *booked; } glane;
++/* SN_XS_DIRECT_PF=1 (default off): a lane reads its packed rows in windows of up to GW_BLOCKS blocks (2 MiB of
++ * indexes) and expands each 32-row chunk from memory, instead of one small synchronous read per 32-row chunk; with
++ * SN_XS_DIRECT the window is one batch of overlapped unbuffered reads. Same bytes, same expansion: bit-identical. */
++#define GW_BLOCKS 32768u
++typedef struct {
++    sn_rd rd; float *book; float *wbuf; const sn_tensor *booked;
++    uint8_t *widx; uint16_t *wmn, *wsc; const sn_tensor *wt; uint64_t wb0, wb1;   /* the window: tensor-local blocks [wb0, wb1) of wt */
++} glane;
+ 
+ struct sn_gemm {
+     const sn_pack *pack;
+     nemo_pool *pool;
+     int nthreads;
+     glane *lanes;
++    int pf;           /* SN_XS_DIRECT_PF */
+ };
+ 
+ static int lane_of(int n_items, int nthreads, int begin)
+@@ -155,10 +163,19 @@ static int lane_of(int n_items, int nthreads, int begin)
+ void sn_gemm_close(sn_gemm *g)
+ {
+     if (!g) return;
+-    if (g->lanes) for (int i = 0; i < g->nthreads; i++) { sn_rd_close(&g->lanes[i].rd); free(g->lanes[i].book); free(g->lanes[i].wbuf); }
++    if (g->lanes) for (int i = 0; i < g->nthreads; i++) { sn_rd_close(&g->lanes[i].rd); free(g->lanes[i].book); free(g->lanes[i].wbuf); free(g->lanes[i].widx); free(g->lanes[i].wmn); free(g->lanes[i].wsc); }
+     free(g->lanes); free(g);
+ }
+ 
++void sn_gemm_io(const sn_gemm *g, unsigned long long *disk, unsigned long long *pin, unsigned long long *ops)
++{
++    unsigned long long d = 0, q = 0, o = 0;
++    if (g && g->lanes) for (int i = 0; i < g->nthreads; i++) { d += g->lanes[i].rd.n_disk; q += g->lanes[i].rd.n_pin; o += g->lanes[i].rd.n_ops; }
++    if (ops) *ops = o;
++    if (disk) *disk = d;
++    if (pin) *pin = q;
++}
++
+ sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t max_cols)
+ {
+     sn_gemm *g = (sn_gemm *)calloc(1, sizeof *g);
+@@ -172,6 +189,12 @@ sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t ma
+         g->lanes[i].wbuf = (float *)malloc((size_t)CHUNK_ROWS * max_cols * sizeof(float));
+         if (!g->lanes[i].book || !g->lanes[i].wbuf) { sn_gemm_close(g); return NULL; }
+     }
++    g->pf = sn_dr_flag("SN_XS_DIRECT_PF");
++    if (g->pf) for (int i = 0; i < g->nthreads; i++) {
++        glane *l = &g->lanes[i];
++        l->widx = (uint8_t *)malloc((size_t)GW_BLOCKS * p->nsub); l->wmn = (uint16_t *)malloc((size_t)GW_BLOCKS * 2); l->wsc = (uint16_t *)malloc((size_t)GW_BLOCKS * 2);
++        if (!l->widx || !l->wmn || !l->wsc) { sn_gemm_close(g); return NULL; }
++    }
+     return g;
+ }
+ 
+@@ -189,9 +212,23 @@ static void gemm_job(void *vc, int b, int e)
+         if (sn_load_book(g->pack, &ln->rd, c->t, ln->book) != 0) { c->fail = 1; return; }
+         ln->booked = c->t;
+     }
++    const uint32_t B = g->pack->block;
++    const int win = g->pf && !c->t->raw && (uint64_t)CHUNK_ROWS * c->K <= (uint64_t)(GW_BLOCKS - 2) * B;
++    /* the last block this lane needs: windows never read past the lane's own rows */
++    const uint64_t lane_end = win ? ((uint64_t)(e * CHUNK_ROWS < c->R ? e * CHUNK_ROWS : c->R) * c->K + B - 1) / B : 0;
+     for (int ch = b; ch < e; ch++) {
+         int r0 = ch * CHUNK_ROWS, r1 = r0 + CHUNK_ROWS < c->R ? r0 + CHUNK_ROWS : c->R;
+-        if (sn_expand_book(g->pack, &ln->rd, c->t, ln->book, (uint64_t)r0 * c->K, (uint64_t)(r1 - r0) * c->K, ln->wbuf) != 0) { c->fail = 1; return; }
++        uint64_t first = (uint64_t)r0 * c->K, n = (uint64_t)(r1 - r0) * c->K;
++        if (win) {
++            uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B;
++            if (ln->wt != c->t || b_lo < ln->wb0 || b_hi > ln->wb1) {
++                uint64_t nb = lane_end - b_lo < GW_BLOCKS ? lane_end - b_lo : GW_BLOCKS;
++                ln->wt = NULL;
++                if (sn_pq_read_blocks(g->pack, &ln->rd, c->t, c->t->block0 + b_lo, nb, ln->widx, ln->wmn, ln->wsc, NULL) != 0) { c->fail = 1; return; }
++                ln->wt = c->t; ln->wb0 = b_lo; ln->wb1 = b_lo + nb;
++            }
++            if (sn_expand_mem(g->pack, c->t, ln->book, ln->wb0, ln->wb1 - ln->wb0, ln->widx, ln->wmn, ln->wsc, first, n, ln->wbuf) != 0) { c->fail = 1; return; }
++        } else if (sn_expand_book(g->pack, &ln->rd, c->t, ln->book, first, n, ln->wbuf) != 0) { c->fail = 1; return; }
+         sn_gemm_rows(ln->wbuf, r1 - r0, c->K, c->X, c->N, c->bias, r0, c->R, c->Y, c->act);
+     }
+ }
+diff --git a/supernemo/src/sn_gemm.h b/supernemo/src/sn_gemm.h
+index 70d3d75..884c0f7 100644
+--- a/supernemo/src/sn_gemm.h
++++ b/supernemo/src/sn_gemm.h
+@@ -17,6 +17,8 @@ typedef struct sn_gemm sn_gemm;
+ /* max_cols: the largest K of any matrix it will multiply. nthreads = lanes of the borrowed pool. */
+ sn_gemm *sn_gemm_open(const sn_pack *p, nemo_pool *pool, int nthreads, size_t max_cols);
+ void sn_gemm_close(sn_gemm *g);
++/* bytes this GEMM's lane readers took from the pack files and from pinned RAM (call between products) */
++void sn_gemm_io(const sn_gemm *g, unsigned long long *disk, unsigned long long *pin, unsigned long long *ops);
+ 
+ /* act: 0 none, 1 GELU (erf), 2 ReLU squared. bias may be NULL. K must be a multiple of 8.
+  * Returns 0; -1 read failure; -2 bad shape. */
+diff --git a/supernemo/src/sn_model.c b/supernemo/src/sn_model.c
+index b37347d..5ab69fe 100644
+--- a/supernemo/src/sn_model.c
++++ b/supernemo/src/sn_model.c
+@@ -134,6 +134,7 @@ typedef struct {
+     /* moe */
+     const sn_tensor *fc1, *fc2, *sh_up, *sh_dn, *gate_t;
+     uint16_t *gate_w;                   /* resident fp16 [E][hidden] */
++    float *gate_f;                      /* SN_XS_ROUTER32=1: the same gate as fp32 (exact widening), else NULL */
+     float *gate_bias;
+     const sn_tensor **eup, **edn;       /* [E] */
+     /* MTP head: the first layer carries the fusion (eh_proj, enorm, hnorm), the last the closing norm */
+@@ -194,6 +195,13 @@ struct sn_model {
+     sn_rd prd; int prd_ok; int apf_n, apf_pend, *apf_ex, *apf_pb, *apf_ok; sn_pq_res *apf_res; double xs_apf_wait; uint64_t xs_apf_ok, xs_apf_fail;   /* mode 4: guesses read on the prep thread */   /* early fetch for the next MoE layer */
+     uint64_t xs_direct, xs_pf_sent, xs_pf_right, xs_pf_pack, xs_pf_pack_bad, xs_pf_adm, xs_pf_dma, xs_pf_dma_bad;
+     struct sn_prof *prof; int prof_state;   /* optional profile (env SN_PROF=1); measurement only */
++    /* r32 flags, all default off and bit-identical to off:
++     *   SN_XS_PIN=1      every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
++     *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
++     *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
++     *   SN_XS_PFX_WHOLE=1 prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
++     *                    chunk instead of 128-token chunks, so each needed expert is read once per layer per prompt. */
++    int pin_on, rt32, pf_whole, pf_max; int pin_n;
+ };
+ 
+ /* ------------------------------------------------------------------ profile
+@@ -237,6 +245,7 @@ typedef struct {
+     sn_model *m; const sn_tensor *t; const float *book; int rows, cols, nv, ng; int fail;
+     sn_mv mv;
+     float *Y;
++    const sn_pq_res *res;   /* SN_XS_PIN: the pinned bytes, multiplied in place (no copy), else NULL */
+ } lin_ctx;
+ 
+ static void lin_rows_job(void *vc, int b, int e)
+@@ -246,8 +255,13 @@ static void lin_rows_job(void *vc, int b, int e)
+     lane_t *ln = &m->lanes[lane_of(c->rows, m->nthreads, b)];
+     sn_mv mv = c->mv;
+     for (int v = 0; v < c->nv; v++) mv.y[v] = c->Y + (size_t)v * c->rows + b;
+-    int rc = c->t->raw ? sn_rawk_rows(&m->pack, &ln->rd, c->t, c->cols, &mv, b, e)
+-                       : sn_pqk_rows(&m->pack, &ln->rd, c->t, c->book, c->cols, &mv, b, e);
++    int rc;
++    if (c->res) {
++        rc = sn_pqk_rows_res(&m->pack, c->res, c->t, c->cols, &mv, b, e);
++        uint64_t f0 = (uint64_t)b * (uint64_t)c->cols, f1 = (uint64_t)e * (uint64_t)c->cols, B = m->pack.block;
++        ln->rd.n_pin += (((f1 + B - 1) / B) - f0 / B) * (m->pack.nsub + 4ull);
++    } else rc = c->t->raw ? sn_rawk_rows(&m->pack, &ln->rd, c->t, c->cols, &mv, b, e)
++                          : sn_pqk_rows(&m->pack, &ln->rd, c->t, c->book, c->cols, &mv, b, e);
+     if (rc) c->fail = 1;
+ }
+ 
+@@ -282,9 +296,17 @@ static int lin_n(sn_model *m, const sn_tensor *t, const float *X, int nv, float
+     lin_ctx c; memset(&c, 0, sizeof c);
+     c.m = m; c.t = t; c.rows = rows; c.cols = cols; c.nv = nv; c.Y = Y; c.mv.nv = nv;
+     for (int v = 0; v < nv; v++) c.mv.x[v] = X + (size_t)v * cols;
++    sn_pq_res pres_;
++    const sn_pin *pn = m->pin_on ? sn_pin_of(&m->pack, t) : NULL;
++    if (pn && pn->idx) {
++        memset(&pres_, 0, sizeof pres_);
++        pres_.idx = pn->idx; pres_.mn = pn->mn; pres_.sc = pn->sc; pres_.book = pn->book; pres_.nblocks = t->nblocks;
++        c.res = &pres_;
++    }
+     if (!t->raw) {
+-        if (sn_load_book(&m->pack, &m->main_rd, t, m->book_shared) != 0) return -1;
+-        c.book = m->book_shared;
++        if (c.res) c.book = pn->book;
++        else if (sn_load_book(&m->pack, &m->main_rd, t, m->book_shared) != 0) return -1;
++        else c.book = m->book_shared;
+         for (int v = 0; v < nv; v++) {
+             double *Pv = m->P + (size_t)v * ((size_t)m->maxcols + 1);
+             Pv[0] = 0.0;
+@@ -365,7 +387,33 @@ static void fx_job(void *vc, int b, int e)
+     }
+ }
+ 
+-typedef struct { const uint16_t *w; const float *x; float *s; int H; } gate_ctx;
++typedef struct { const uint16_t *w; const float *x; float *s; int H; const float *wf; } gate_ctx;
++
++/* SN_XS_ROUTER32: the fp32 copy holds exactly sn_f16_lut[w] per weight and each expert's sum runs in the same order
++ * with the same double operations, so the scores are bit-identical; 4 experts share a pass for instruction overlap. */
++static void gate32_job(void *vc, int b, int e)
++{
++    gate_ctx *c = (gate_ctx *)vc;
++    const int H = c->H;
++    const float *x = c->x;
++    int ex = b;
++    for (; ex + 4 <= e; ex += 4) {
++        const float *w0 = c->wf + (size_t)ex * (size_t)H, *w1 = w0 + H, *w2 = w1 + H, *w3 = w2 + H;
++        double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
++        for (int j = 0; j < H; j++) {
++            double xj = (double)x[j];
++            a0 += (double)w0[j] * xj; a1 += (double)w1[j] * xj; a2 += (double)w2[j] * xj; a3 += (double)w3[j] * xj;
++        }
++        c->s[ex] = sn_sigmoid((float)a0); c->s[ex + 1] = sn_sigmoid((float)a1);
++        c->s[ex + 2] = sn_sigmoid((float)a2); c->s[ex + 3] = sn_sigmoid((float)a3);
++    }
++    for (; ex < e; ex++) {
++        const float *w = c->wf + (size_t)ex * (size_t)H;
++        double a = 0.0;
++        for (int j = 0; j < H; j++) a += (double)w[j] * (double)x[j];
++        c->s[ex] = sn_sigmoid((float)a);
++    }
++}
+ 
+ static void gate_job(void *vc, int b, int e)
+ {
+@@ -386,8 +434,8 @@ static int route_token(sn_model *m, int layer, const float *x_in, int *top, floa
+     const layer_t *l = &m->L[layer];
+     int H = g->hidden, E = g->moe_experts, K = g->moe_topk;
+     float *s = m->gsc;
+-    gate_ctx gc = { l->gate_w, x_in, s, H };
+-    nemo_pool_for(&m->pool, E, gate_job, &gc);
++    gate_ctx gc = { l->gate_w, x_in, s, H, l->gate_f };
++    nemo_pool_for(&m->pool, E, l->gate_f ? gate32_job : gate_job, &gc);
+     unsigned char *taken = (unsigned char *)calloc((size_t)E, 1);
+     if (!taken) return -1;
+     float sum = 0.0f;
+@@ -438,7 +486,7 @@ void sn_model_close(sn_model *m)
+     if (m->L) for (int i = 0; i < m->n_all; i++) {
+         layer_t *l = &m->L[i];
+         free(l->norm_w); free(l->conv_w); free(l->conv_b); free(l->a_log); free(l->dvec);
+-        free(l->dt_bias); free(l->gnorm_w); free(l->gate_w); free(l->gate_bias);
++        free(l->dt_bias); free(l->gnorm_w); free(l->gate_w); free(l->gate_f); free(l->gate_bias);
+         free(l->eup); free(l->edn); free(l->enorm_w); free(l->hnorm_w); free(l->fin_w);
+     }
+     if (m->mam) for (int i = 0; i < m->n_all; i++) if (m->mam[i].ssm_state) nemo_mamba_state_free(&m->mam[i]);
+@@ -589,10 +637,64 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+         else m->has_mtp = 1;
+     }
+     if (bad) { sn_model_close(m); return NULL; }
++    {   /* r32 flags (default off) */
++        const char *v;
++        if ((v = getenv("SN_XS_PIN")) && (!strcmp(v, "1") || !strcmp(v, "2"))) m->pin_on = atoi(v);
++        if ((v = getenv("SN_XS_ROUTER32")) && !strcmp(v, "1")) m->rt32 = 1;
++        if ((v = getenv("SN_XS_PFX_WHOLE")) && !strcmp(v, "1")) m->pf_whole = 1;
++        m->pf_max = 2048;
++        if ((v = getenv("SN_XS_PFX_MAX")) && atoi(v) >= 1 && atoi(v) <= 65536) m->pf_max = atoi(v);
++    }
++    if (m->pin_on) {
++        const sn_tensor *list[16]; int nl, failed = 0;
++        nl = 0; list[nl++] = m->head; if (m->pin_on == 2) list[nl++] = m->emb;
++        for (int k = 0; k < nl; k++) { if (sn_pack_pin(&m->pack, &m->main_rd, list[k]) == 0) m->pin_n++; else failed++; }
++        for (int i = 0; i < m->n_all; i++) {
++            const layer_t *l = &m->L[i];
++            const sn_tensor *ts[] = { l->in_proj, l->out_proj, l->q, l->k, l->v, l->o, l->fc1, l->fc2, l->sh_up, l->sh_dn, l->eh };
++            for (size_t k = 0; k < sizeof ts / sizeof ts[0]; k++) if (ts[k]) { if (sn_pack_pin(&m->pack, &m->main_rd, ts[k]) == 0) m->pin_n++; else failed++; }
++        }
++        fprintf(stderr, "sn_model: SN_XS_PIN=%d: %d non-expert tensors pinned in RAM, %.1f MB%s\n", m->pin_on, m->pin_n,
++                m->pack.pin_bytes / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
++    }
++    if (m->rt32) {
++        int E = g->moe_experts; size_t eh = (size_t)E * (size_t)H; double mb = 0;
++        for (int i = 0; i < m->n_all; i++) {
++            layer_t *l = &m->L[i];
++            if (!l->gate_w) continue;
++            l->gate_f = (float *)malloc(eh * 4);
++            if (!l->gate_f) continue;   /* that layer keeps the fp16 path: same scores */
++            for (size_t j = 0; j < eh; j++) l->gate_f[j] = sn_f16_lut[l->gate_w[j]];
++            mb += eh * 4 / 1048576.0;
++        }
++        fprintf(stderr, "sn_model: SN_XS_ROUTER32=1: fp32 router gates, %.1f MB\n", mb);
++    }
++    if (m->pf_whole) fprintf(stderr, "sn_model: SN_XS_PFX_WHOLE=1: whole-prompt expert-major prefill, up to %d tokens per pass\n", m->pf_max);
+     m->state_valid = 1;
+     return m;
+ }
+ 
++unsigned long long sn_model_io_ops(const sn_model *m)
++{
++    unsigned long long o = m->main_rd.n_ops, go = 0;
++    for (int i = 0; i < m->nthreads; i++) o += m->lanes[i].rd.n_ops;
++    if (m->prd_ok) o += m->prd.n_ops;
++    if (m->gm) sn_gemm_io(m->gm, NULL, NULL, &go);
++    return o + go;
++}
++
++/* Bytes the model's readers took from the pack files (disk) and from pinned RAM, and the RAM the pins hold. */
++void sn_model_io_stats(const sn_model *m, unsigned long long *disk, unsigned long long *pin, unsigned long long *pinned)
++{
++    uint64_t d = m->main_rd.n_disk, q = m->main_rd.n_pin;
++    for (int i = 0; i < m->nthreads; i++) { d += m->lanes[i].rd.n_disk; q += m->lanes[i].rd.n_pin; }
++    if (m->prd_ok) { d += m->prd.n_disk; q += m->prd.n_pin; }
++    if (m->gm) { unsigned long long gd = 0, gq = 0; sn_gemm_io(m->gm, &gd, &gq, NULL); d += gd; q += gq; }
++    if (disk) *disk = d;
++    if (pin) *pin = q;
++    if (pinned) *pinned = m->pack.pin_bytes;
++}
++
+ const sn_geom *sn_model_geom(const sn_model *m) { return &m->g; }
+ 
+ /* ------------------------------------------------------------- batched prefill */
+@@ -1613,8 +1715,9 @@ int sn_model_prefill(sn_model *m, const int *tokens, const int *embed_row, const
+     if (n <= 0) return 0;
+     if (!m->state_valid) return -2;
+     if (m->n_pos + n > m->max_pos) return -3;
+-    for (int at = 0; at < n; at += PF_CHUNK) {
+-        int c = n - at < PF_CHUNK ? n - at : PF_CHUNK;
++    const int chunk = m->pf_whole ? m->pf_max : PF_CHUNK;   /* SN_XS_PFX_WHOLE: the whole prompt per pass */
++    for (int at = 0; at < n; at += chunk) {
++        int c = n - at < chunk ? n - at : chunk;
+         int last = at + c == n;
+         fwd_args a = { tokens + at, embed_row ? embed_row + at : NULL, embeds, c, 0, last ? logits : NULL, NULL, 0 };
+         if (fwd_chunk(m, &a) != 0) return -1;
+diff --git a/supernemo/src/sn_model.h b/supernemo/src/sn_model.h
+index b575b0d..eb57a77 100644
+--- a/supernemo/src/sn_model.h
++++ b/supernemo/src/sn_model.h
+@@ -109,6 +109,10 @@ typedef struct {
+ } sn_cache_stats;
+ int sn_model_cache(sn_model *m, long long ram_bytes, long long vram_bytes, char *why, int whylen);
+ void sn_model_cache_stats(const sn_model *m, sn_cache_stats *s);
++/* Bytes read from the pack files and copied/used from pinned RAM (SN_XS_PIN) so far, and the RAM the pins hold. */
++void sn_model_io_stats(const sn_model *m, unsigned long long *disk, unsigned long long *pin, unsigned long long *pinned);
++/* Read calls that went to the pack files so far (one per batched read, pinned reads excluded). */
++unsigned long long sn_model_io_ops(const sn_model *m);
+ 
+ /* GPU expert stream (JD's standing CUDA design, 2026-11-27; needs sn_model_cuda first and DTC on). Every routed expert goes
+  * to the card compressed, is expanded and multiplied there, and its VRAM slot is reused for the next token; the RAM expert
+diff --git a/supernemo/src/sn_pack.c b/supernemo/src/sn_pack.c
+index 323f268..2b60e07 100644
+--- a/supernemo/src/sn_pack.c
++++ b/supernemo/src/sn_pack.c
+@@ -60,6 +60,8 @@ void sn_pack_close(sn_pack *p)
+ {
+     if (!p) return;
+     for (int i = 0; i < p->n; i++) free(p->t[i].name);
++    if (p->pin) for (int i = 0; i < p->n; i++) { sn_pin *q = &p->pin[i]; free(q->idx); free(q->mn); free(q->sc); free(q->book); free(q->raw); }
++    free(p->pin);
+     free(p->t); free(p->ht); free(p->prefix);
+     memset(p, 0, sizeof(*p));
+ }
+@@ -349,6 +351,7 @@ int sn_rd_open(const sn_pack *p, sn_rd *r)
+     r->fs = r->fb = NULL;
+     r->fs_buf = r->fb_buf = NULL;
+     r->dr = NULL;
++    r->n_disk = r->n_pin = r->n_ops = 0;
+     snprintf(path, sizeof(path), "%s.nq2", p->prefix);
+     r->fs = sn_rd_fopen(path);
+     snprintf(bpath, sizeof(bpath), "%s.nq2book", p->prefix);
+@@ -383,7 +386,101 @@ int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, u
+     s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * p->nsub + g0 * 2;     s[n].dst = mn;  s[n].len = nb * 2; n++;
+     s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2; s[n].dst = sc; s[n].len = nb * 2; n++;
+     if (book) { s[n].file = 1; s[n].off = t->book_off; s[n].dst = book; s[n].len = p->book_floats * 4; n++; }
+-    return sn_dr_readv(r->dr, s, n);
++    if (sn_dr_readv(r->dr, s, n) != 0) return -1;
++    r->n_disk += nb * (p->nsub + 4ull) + (book ? p->book_floats * 4 : 0);
++    return 0;
++}
++
++/* nb blocks from global block g0 of tensor t (idx, mn, sc; book too if not NULL): pinned RAM, else the unbuffered
++ * reader, else the original seek+fread sequence. Counts the bytes on r. 0 / -1. */
++int sn_pq_read_blocks(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++                      uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
++{
++    if (p->pin && sn_pin_pq(p, r, t, g0, nb, idx, mn, sc, book)) return 0;
++    r->n_ops++;
++    if (r->dr) return sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, book);
++    const uint64_t nsub = p->nsub;
++    if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nb, r->fs) != nb) return -1;
++    if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nb, r->fs) != nb) return -1;
++    if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nb, r->fs) != nb) return -1;
++    if (book && (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats)) return -1;
++    r->n_disk += nb * (nsub + 4ull) + (book ? p->book_floats * 4 : 0);
++    return 0;
++}
++
++/* raw fp16 words [first, first+n) of t: pinned RAM, else unbuffered, else seek+fread. 0 / -1. */
++static int raw_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
++{
++    if (p->pin && sn_pin_raw(p, r, t, first, n, out)) return 0;
++    r->n_ops++;
++    if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, out, n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) return -1; }
++    else if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(out, 2, n, r->fs) != n) return -1;
++    r->n_disk += n * 2;
++    return 0;
++}
++
++/* ---- SN_XS_PIN: tensors held in RAM ---- */
++const sn_pin *sn_pin_of(const sn_pack *p, const sn_tensor *t)
++{
++    if (!p->pin || !t || t < p->t || t >= p->t + p->n) return NULL;
++    const sn_pin *q = &p->pin[t - p->t];
++    return (q->idx || q->raw) ? q : NULL;
++}
++
++int sn_pin_pq(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++              uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
++{
++    const sn_pin *q = sn_pin_of(p, t);
++    if (!q || !q->idx || g0 < t->block0 || g0 + nb > t->block0 + t->nblocks) return 0;
++    uint64_t b = g0 - t->block0;
++    memcpy(idx, q->idx + b * p->nsub, (size_t)(nb * p->nsub));
++    memcpy(mn, q->mn + b, (size_t)nb * 2);
++    memcpy(sc, q->sc + b, (size_t)nb * 2);
++    if (book) memcpy(book, q->book, (size_t)p->book_floats * 4);
++    r->n_pin += nb * (p->nsub + 4ull) + (book ? p->book_floats * 4 : 0);
++    return 1;
++}
++
++int sn_pin_raw(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
++{
++    const sn_pin *q = sn_pin_of(p, t);
++    if (!q || !q->raw || first + n > t->count) return 0;
++    memcpy(out, q->raw + first, (size_t)n * 2);
++    r->n_pin += n * 2;
++    return 1;
++}
++
++int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t)
++{
++    if (!t || t < p->t || t >= p->t + p->n) return -1;
++    if (sn_pin_of(p, t)) return 0;
++    if (!p->pin) { p->pin = (sn_pin *)calloc((size_t)p->n, sizeof(sn_pin)); if (!p->pin) return -1; }
++    sn_pin q; memset(&q, 0, sizeof q);
++    int ok;
++    uint64_t bytes;
++    if (t->raw) {
++        bytes = t->count * 2;
++        q.raw = (uint16_t *)malloc((size_t)bytes ? (size_t)bytes : 1);
++        ok = q.raw && sn_raw_read16(p, r, t, 0, t->count, q.raw) == 0;
++    } else {
++        uint64_t nb = t->nblocks;
++        bytes = nb * (p->nsub + 4ull) + p->book_floats * 4;
++        q.idx = (uint8_t *)malloc((size_t)(nb * p->nsub) + 1);
++        q.mn = (uint16_t *)malloc((size_t)nb * 2 + 2); q.sc = (uint16_t *)malloc((size_t)nb * 2 + 2);
++        q.book = (float *)malloc((size_t)p->book_floats * 4);
++        ok = q.idx && q.mn && q.sc && q.book;
++        /* in slabs, through the normal read path (not yet pinned, so this reads the disk) */
++        for (uint64_t b = 0; ok && b < nb; ) {
++            uint64_t c = nb - b < 65536 ? nb - b : 65536;
++            ok = sn_pq_read_blocks(p, r, t, t->block0 + b, c, q.idx + b * p->nsub, q.mn + b, q.sc + b, NULL) == 0;
++            b += c;
++        }
++        if (ok) ok = sn_load_book(p, r, t, q.book) == 0;
++    }
++    if (!ok) { free(q.idx); free(q.mn); free(q.sc); free(q.book); free(q.raw); return -1; }
++    p->pin[t - p->t] = q;
++    p->pin_bytes += bytes;
++    return 0;
+ }
+ 
+ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+@@ -394,8 +491,7 @@ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+     if (t->raw) {
+         uint16_t *tmp = (uint16_t *)malloc(n * 2);
+         if (!tmp) return -1;
+-        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, tmp, n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { free(tmp); return -1; } }
+-        else if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(tmp, 2, n, r->fs) != n) { free(tmp); return -1; }
++        if (raw_read(p, r, t, first, n, tmp) != 0) { free(tmp); return -1; }
+         for (uint64_t i = 0; i < n; i++) out[i] = sn_f16_to_f32(tmp[i]);
+         free(tmp);
+         return 0;
+@@ -410,14 +506,7 @@ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+     float *book = (float *)malloc(p->book_floats * 4);
+     float *blk = (float *)malloc((size_t)B * 4);
+     if (!idx || !mn || !sc || !book || !blk) { free(idx); free(mn); free(sc); free(book); free(blk); return -1; }
+-    int rc = 0;
+-    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, book);
+-    else {
+-    if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
+-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
+-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
+-    if (!rc && (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats)) rc = -1;
+-    }
++    int rc = sn_pq_read_blocks(p, r, t, g0, nbk, idx, mn, sc, book);
+     if (!rc) {
+         for (uint64_t b = 0; b < nbk; b++) {
+             float m = sn_f16_to_f32(mn[b]), s = sn_f16_to_f32(sc[b]);
+@@ -443,9 +532,11 @@ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+ int sn_load_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, float *book)
+ {
+     if (t->raw) return -1;
+-    if (r->dr) { sn_dr_seg s = { 1, t->book_off, book, p->book_floats * 4 }; return sn_dr_readv(r->dr, &s, 1); }
+-    if (seek64(r->fb, t->book_off) != 0) return -1;
+-    return fread(book, 4, p->book_floats, r->fb) == p->book_floats ? 0 : -1;
++    if (p->pin) { const sn_pin *q = sn_pin_of(p, t); if (q && q->book) { memcpy(book, q->book, (size_t)p->book_floats * 4); r->n_pin += p->book_floats * 4; return 0; } }
++    if (r->dr) { sn_dr_seg s = { 1, t->book_off, book, p->book_floats * 4 }; if (sn_dr_readv(r->dr, &s, 1) != 0) return -1; }
++    else if (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats) return -1;
++    r->n_disk += p->book_floats * 4;
++    return 0;
+ }
+ 
+ #define SN_SLAB 1024u
+@@ -470,12 +561,7 @@ int sn_pq_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+     for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
+         uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
+         uint64_t g0 = t->block0 + bs;
+-        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
+-        else {
+-        if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nb, r->fs) != nb) { rc = -1; break; }
+-        if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nb, r->fs) != nb) { rc = -1; break; }
+-        if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nb, r->fs) != nb) { rc = -1; break; }
+-        }
++        if (sn_pq_read_blocks(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; }
+         for (uint64_t b = 0; b < nb; b++) {
+             const uint64_t bf0 = (bs + b) * B;
+             uint64_t cur = bf0 > flat0 ? bf0 : flat0;
+@@ -517,8 +603,7 @@ int sn_raw_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols,
+     for (int a = r0; a < r1 && !rc; a += rows_per) {
+         int b = a + rows_per < r1 ? a + rows_per : r1;
+         size_t n = (size_t)(b - a) * (size_t)cols;
+-        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
+-        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
++        if (raw_read(p, r, t, (uint64_t)a * (uint64_t)cols, n, buf) != 0) { rc = -1; break; }
+         for (int row = a; row < b; row++) {
+             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
+             double acc = 0.0;
+@@ -532,11 +617,31 @@ int sn_raw_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols,
+ 
+ int sn_raw_read16(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out)
+ {
+-    (void)p;
+     if (!t->raw || first + n > t->count) return -1;
+-    if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, out, n * 2 }; return sn_dr_readv(r->dr, &s, 1); }
+-    if (seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
+-    return fread(out, 2, n, r->fs) == n ? 0 : -1;
++    return raw_read(p, r, t, first, n, out);
++}
++
++/* blocks b_lo .. b_lo+nbk (tensor-local; idx/mn/sc start at b_lo) expanded, weights [first, first+n) written to out */
++static void expand_blocks(const sn_pack *p, const float *book, uint64_t b_lo, uint64_t nbk, const uint8_t *idx,
++                          const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out, float *blk)
++{
++    uint32_t B = p->block, nsub = p->nsub, d = p->pq_d ? p->pq_d : B, E = p->entries;
++    for (uint64_t b = 0; b < nbk; b++) {
++        float m = sn_f16_to_f32(mn[b]), sv = sn_f16_to_f32(sc[b]);
++        if (p->pq_d) {
++            for (uint32_t sub = 0; sub < nsub; sub++) {
++                const float *c = book + ((uint64_t)sub * E + idx[b * nsub + sub]) * d;
++                for (uint32_t i = 0; i < d; i++) blk[sub * d + i] = m + sv * c[i];
++            }
++        } else {
++            const float *c = book + (uint64_t)idx[b * nsub] * B;
++            for (uint32_t i = 0; i < B; i++) blk[i] = m + sv * c[i];
++        }
++        uint64_t w0 = (b_lo + b) * B;
++        uint64_t lo = w0 < first ? first : w0;
++        uint64_t hi = w0 + B > first + n ? first + n : w0 + B;
++        for (uint64_t w = lo; w < hi; w++) out[w - first] = blk[w - w0];
++    }
+ }
+ 
+ /* Like sn_expand, but the tensor's book is already in memory (loaded once with sn_load_book), so expanding
+@@ -549,16 +654,19 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
+     if (t->raw) {
+         enum { CH = 8192 };
+         uint16_t tmp[CH];
+-        if (seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
++        const int pinned = sn_pin_of(p, t) != NULL;
++        if (!pinned && seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
+         for (uint64_t done = 0; done < n; ) {
+             uint64_t c = n - done < CH ? n - done : CH;
+-            if (fread(tmp, 2, c, r->fs) != c) return -1;
++            if (pinned) sn_pin_raw(p, r, t, first + done, c, tmp);
++            else if (fread(tmp, 2, c, r->fs) != c) return -1;
++            else r->n_disk += c * 2;
+             for (uint64_t i = 0; i < c; i++) out[done + i] = sn_f16_to_f32(tmp[i]);
+             done += c;
+         }
+         return 0;
+     }
+-    uint32_t B = p->block, nsub = p->nsub, d = p->pq_d ? p->pq_d : B, E = p->entries;
++    uint32_t B = p->block, nsub = p->nsub;
+     uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B, nbk = b_hi - b_lo;
+     if (b_hi > t->nblocks) return -1;
+     uint64_t g0 = t->block0 + b_lo;
+@@ -566,31 +674,24 @@ int sn_expand_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *
+     uint16_t *mn = (uint16_t *)malloc(nbk * 2), *sc = (uint16_t *)malloc(nbk * 2);
+     float *blk = (float *)malloc((size_t)B * 4);
+     if (!idx || !mn || !sc || !blk) { free(idx); free(mn); free(sc); free(blk); return -1; }
+-    int rc = 0;
+-    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, NULL);
+-    else {
+-    if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
+-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
+-    if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
+-    }
+-    if (!rc) {
+-        for (uint64_t b = 0; b < nbk; b++) {
+-            float m = sn_f16_to_f32(mn[b]), sv = sn_f16_to_f32(sc[b]);
+-            if (p->pq_d) {
+-                for (uint32_t sub = 0; sub < nsub; sub++) {
+-                    const float *c = book + ((uint64_t)sub * E + idx[b * nsub + sub]) * d;
+-                    for (uint32_t i = 0; i < d; i++) blk[sub * d + i] = m + sv * c[i];
+-                }
+-            } else {
+-                const float *c = book + (uint64_t)idx[b * nsub] * B;
+-                for (uint32_t i = 0; i < B; i++) blk[i] = m + sv * c[i];
+-            }
+-            uint64_t w0 = (b_lo + b) * B;
+-            uint64_t lo = w0 < first ? first : w0;
+-            uint64_t hi = w0 + B > first + n ? first + n : w0 + B;
+-            for (uint64_t w = lo; w < hi; w++) out[w - first] = blk[w - w0];
+-        }
+-    }
++    int rc = sn_pq_read_blocks(p, r, t, g0, nbk, idx, mn, sc, NULL);
++    if (!rc) expand_blocks(p, book, b_lo, nbk, idx, mn, sc, first, n, out, blk);
+     free(idx); free(mn); free(sc); free(blk);
+     return rc;
+ }
++
++int sn_expand_mem(const sn_pack *p, const sn_tensor *t, const float *book, uint64_t blk0, uint64_t nbk,
++                  const uint8_t *idx, const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out)
++{
++    if (t->raw || first + n > t->count) return -1;
++    if (n == 0) return 0;
++    uint32_t B = p->block;
++    uint64_t b_lo = first / B, b_hi = (first + n + B - 1) / B;
++    if (b_lo < blk0 || b_hi > blk0 + nbk || b_hi > t->nblocks) return -1;
++    float *blk = (float *)malloc((size_t)B * 4);
++    if (!blk) return -1;
++    uint64_t o = b_lo - blk0;
++    expand_blocks(p, book, b_lo, b_hi - b_lo, idx + o * p->nsub, mn + o, sc + o, first, n, out, blk);
++    free(blk);
++    return 0;
++}
+diff --git a/supernemo/src/sn_pack.h b/supernemo/src/sn_pack.h
+index 47962ca..45072e7 100644
+--- a/supernemo/src/sn_pack.h
++++ b/supernemo/src/sn_pack.h
+@@ -41,9 +41,17 @@ typedef struct {
+     int n;
+     int *ht;                               /* open-addressing name table */
+     int ht_cap;
++    struct sn_pin *pin;                    /* SN_XS_PIN=1: [n] RAM copies of pinned tensors (NULL when off); built
++                                              single-threaded before any reader runs, read-only afterwards */
++    uint64_t pin_bytes;                    /* RAM held by pinned copies */
+ } sn_pack;
+ 
+-typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
++/* A pinned tensor: the exact bytes of the pack held in RAM (packed: idx/mn/sc of all its blocks plus its book;
++ * raw: its fp16 words). Readers copy from here instead of the disk, so every kernel sees identical bytes. */
++typedef struct sn_pin { uint8_t *idx; uint16_t *mn, *sc; float *book; uint16_t *raw; } sn_pin;
++
++typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; uint64_t n_disk, n_pin, n_ops; } sn_rd;  /* n_disk / n_pin: bytes this handle read from
++                                                                            the pack files / copied from pinned RAM (owner thread only, no atomics) */  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
+                                                                             dr: unbuffered overlapped reader when SN_XS_DIRECT=1, else NULL */
+ 
+ /* Returns 0 on success; on failure prints a plain reason to stderr. */
+@@ -54,6 +62,22 @@ const sn_tensor *sn_pack_find(const sn_pack *p, const char *name);
+ int sn_rd_open(const sn_pack *p, sn_rd *r);
+ void sn_rd_close(sn_rd *r);
+ 
++/* SN_XS_PIN (default off): keep tensor t's bytes in RAM; later reads of t through any sn_rd are served from that copy
++ * (bit-identical: same bytes). Call before readers run (not thread-safe while building). 0 / -1. */
++int sn_pack_pin(sn_pack *p, sn_rd *r, const sn_tensor *t);
++const sn_pin *sn_pin_of(const sn_pack *p, const sn_tensor *t);   /* NULL if t is not pinned */
++/* Serve a packed range (nb blocks from global block g0; book may be NULL) or a raw range from the pin; 1 = served. */
++int sn_pin_pq(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++              uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
++int sn_pin_raw(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t first, uint64_t n, uint16_t *out);
++/* nb blocks of t from global block g0 (book too if not NULL): pin, else SN_XS_DIRECT reader, else seek+fread. 0 / -1. */
++int sn_pq_read_blocks(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++                      uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
++/* sn_expand_book's arithmetic on blocks already in memory: idx/mn/sc hold tensor-local blocks [blk0, blk0 + nbk).
++ * Weights [first, first + n) must lie inside them. Bit-identical to sn_expand_book. 0 / -1. */
++int sn_expand_mem(const sn_pack *p, const sn_tensor *t, const float *book, uint64_t blk0, uint64_t nbk,
++                  const uint8_t *idx, const uint16_t *mn, const uint16_t *sc, uint64_t first, uint64_t n, float *out);
++
+ /* Through r->dr (must be non-NULL): read nb blocks from global block g0 of the packed index body
+  * (idx nb*nsub bytes, mn and sc nb*2 bytes each) and, if book is not NULL, tensor t's book,
+  * all issued as one batch. Same bytes as the seek+fread path. Returns 0 or -1. */
+diff --git a/supernemo/src/sn_pqk.c b/supernemo/src/sn_pqk.c
+index 4514b2b..741e26d 100644
+--- a/supernemo/src/sn_pqk.c
++++ b/supernemo/src/sn_pqk.c
+@@ -6,15 +6,6 @@
+ #define SN_SLAB 1024u
+ #define SN_SLAB_DR 16384u   /* SN_XS_DIRECT: 1 MiB idx per slab read (unbuffered reads get no OS read-ahead); same arithmetic order */
+ 
+-static int seek64(FILE *f, uint64_t off)
+-{
+-#ifdef _WIN32
+-    return _fseeki64(f, (long long)off, SEEK_SET);
+-#else
+-    return fseeko(f, (off_t)off, SEEK_SET);
+-#endif
+-}
+-
+ /* ------------------------------------------------------------------ resident tensors */
+ 
+ uint64_t sn_res_bytes(const sn_pack *p, const sn_tensor *t)
+@@ -41,13 +32,7 @@ int sn_res_load(const sn_pack *p, sn_rd *rd, const sn_tensor *t, sn_pq_res *out)
+     out->sc = (uint16_t *)malloc((size_t)nb * 2);
+     out->book = (float *)malloc((size_t)p->book_floats * 4);
+     int ok = out->idx && out->mn && out->sc && out->book;
+-    if (ok && rd->dr) ok = sn_rd_pq_read(p, rd, t, g0, nb, out->idx, out->mn, out->sc, out->book) == 0;
+-    else {
+-    if (ok) ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(out->idx, p->nsub, (size_t)nb, rd->fs) == nb;
+-    if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(out->mn, 2, (size_t)nb, rd->fs) == nb;
+-    if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(out->sc, 2, (size_t)nb, rd->fs) == nb;
+-    if (ok) ok = sn_load_book(p, rd, t, out->book) == 0;
+-    }
++    if (ok) ok = sn_pq_read_blocks(p, rd, t, g0, nb, out->idx, out->mn, out->sc, out->book) == 0;
+     if (!ok) { sn_res_free(out); return -1; }
+     out->bytes = sn_res_bytes(p, t);
+     return 0;
+@@ -58,12 +43,7 @@ int sn_res_read_into(const sn_pack *p, sn_rd *rd, const sn_tensor *t, uint8_t *i
+ {
+     if (t->raw || p->pq_d != 4) return -1;
+     uint64_t nb = t->nblocks, g0 = t->block0;
+-    if (rd->dr) return sn_rd_pq_read(p, rd, t, g0, nb, idx, mn, sc, book) == 0 ? 0 : -1;
+-    int ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(idx, p->nsub, (size_t)nb, rd->fs) == nb;
+-    if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(mn, 2, (size_t)nb, rd->fs) == nb;
+-    if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(sc, 2, (size_t)nb, rd->fs) == nb;
+-    if (ok) ok = sn_load_book(p, rd, t, book) == 0;
+-    return ok ? 0 : -1;
++    return sn_pq_read_blocks(p, rd, t, g0, nb, idx, mn, sc, book) == 0 ? 0 : -1;
+ }
+ 
+ /* ------------------------------------------------------------------ DTC tables */
+@@ -223,12 +203,7 @@ int sn_pqk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, const float *boo
+     for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
+         uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
+         uint64_t g0 = t->block0 + bs;
+-        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
+-        else {
+-        if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+-        if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+-        if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+-        }
++        if (sn_pq_read_blocks(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; }
+         pqk_blocks(&S, bs, nb, idx, mn, sc);
+     }
+     free(idx); free(mn); free(sc);
+@@ -246,8 +221,7 @@ int sn_rawk_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t, int cols, const
+     for (int a = r0; a < r1 && !rc; a += rows_per) {
+         int b = a + rows_per < r1 ? a + rows_per : r1;
+         size_t n = (size_t)(b - a) * (size_t)cols;
+-        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
+-        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
++        if (sn_raw_read16(p, r, t, (uint64_t)a * (uint64_t)cols, n, buf) != 0) { rc = -1; break; }
+         for (int row = a; row < b; row++) {
+             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
+             for (int v = 0; v < mv->nv; v++) {
+diff --git a/cmp/supernemo/tests/test_sn_r32.c b/supernemo/tests/test_sn_r32.c
+new file mode 100644
+index 0000000..5d99290
+--- /dev/null
++++ b/supernemo/tests/test_sn_r32.c
+@@ -0,0 +1,165 @@
++/* test_sn_r32.c - the r32 read-path flags must not change a single bit of output.
++ *
++ *   test_sn_r32 PREFIX SHAPES CONFIG
++ *
++ * SN_XS_PIN (1: non-expert matrices in RAM, 2: plus the embedding table), SN_XS_ROUTER32 (fp32 router gate) and
++ * SN_XS_PFX_WHOLE (whole-prompt expert-major prefill) are each run alone, together, with SN_XS_DIRECT and with the
++ * hot-expert cache, at 1, 4 and 8 lanes, against flags-off. The stream: a 300-token prompt (more than one 128-token
++ * prefill chunk), 24 decode steps, 6 fused verify steps with rollback; every logit is hashed. The engine byte counters
++ * (sn_model_io_stats) must show the flags doing their job: PIN moves the dense bytes from disk to RAM, PFX_WHOLE reads
++ * fewer prefill bytes than 128-token chunks. Ends with a router micro-benchmark (fp16 table lookups vs fp32). Pure C99. */
++#include "../src/sn_model.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <math.h>
++
++static int fails = 0, checks = 0;
++#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++static void env_set(const char *k, const char *v)
++{
++#ifdef _WIN32
++    char b[200]; snprintf(b, sizeof b, "%s=%s", k, v ? v : ""); _putenv(b);
++#else
++    if (v) setenv(k, v, 1); else unsetenv(k);
++#endif
++}
++
++static uint64_t fnv(uint64_t h, const void *p, size_t n)
++{
++    const unsigned char *b = (const unsigned char *)p;
++    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
++    return h;
++}
++
++static int V;
++static int argmax(const float *l) { int b = 0; for (int i = 1; i < V; i++) if (l[i] > l[b]) b = i; return b; }
++
++typedef struct { unsigned long long disk_pf, pin_pf, disk_all, pin_all, pinned, ops_pf; } iost;
++
++static uint64_t run(const char *pfx, const char *shp, const char *cfg, int threads, long long ram, iost *io)
++{
++    sn_model *m = sn_model_open(pfx, shp, cfg, 512, threads);
++    if (!m) { fails++; printf("FAIL: open\n"); return 0; }
++    char why[300] = "";
++    if (ram) sn_model_cache(m, ram, 0, why, sizeof why);
++    V = sn_model_geom(m)->vocab;
++    float *lg = (float *)malloc((size_t)8 * V * 4);
++    uint64_t h = 1469598103934665603ull;
++    enum { NP = 300 };
++    int prompt[NP]; for (int i = 0; i < NP; i++) prompt[i] = (i * 37 + 11) % V;
++    sn_model_reset(m);
++    if (sn_model_prefill(m, prompt, NULL, NULL, NP, lg) != 0) { fails++; printf("FAIL: prefill\n"); }
++    h = fnv(h, lg, (size_t)V * 4);
++    sn_model_io_stats(m, &io->disk_pf, &io->pin_pf, &io->pinned); io->ops_pf = sn_model_io_ops(m);
++    for (int i = 0; i < 24; i++) { int t = argmax(lg); sn_model_step(m, t, lg); h = fnv(h, lg, (size_t)V * 4); }
++    for (int i = 0; i < 6; i++) {
++        int base = sn_model_pos(m), t = argmax(lg), toks[4] = { t, (t + 5) % V, (t + 9) % V, (t + 13) % V };
++        sn_model_step_n(m, toks, 4, lg + V, 1); h = fnv(h, lg + V, (size_t)4 * V * 4);
++        sn_model_rollback(m, base, 1 + i % 3, 4);
++        sn_model_step(m, toks[0] ^ 1, lg); h = fnv(h, lg, (size_t)V * 4);
++    }
++    sn_model_io_stats(m, &io->disk_all, &io->pin_all, &io->pinned);
++    free(lg); sn_model_close(m);
++    return h;
++}
++
++typedef struct { const char *name; const char *pin, *r32, *whole, *direct; long long ram; const char *dpf; } cfgv;
++
++/* ---- router micro-benchmark: the two inner loops of sn_model.c gate_job / gate32_job (sums only) ---- */
++static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
++static float f16f(uint16_t h)
++{
++    uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, f = h & 1023; float v;
++    if (e == 0) v = ldexpf((float)f, -24); else if (e == 31) v = f ? NAN : INFINITY; else v = ldexpf((float)(f | 1024), (int)e - 25);
++    return s ? -v : v;
++}
++static void router_bench(int E, int H)
++{
++    float *lut = (float *)malloc(65536 * 4); for (int i = 0; i < 65536; i++) lut[i] = f16f((uint16_t)i);
++    uint16_t *w = (uint16_t *)malloc((size_t)E * H * 2); float *wf = (float *)malloc((size_t)E * H * 4), *x = (float *)malloc((size_t)H * 4);
++    double *s0 = (double *)malloc((size_t)E * 8), *s1 = (double *)malloc((size_t)E * 8);
++    uint32_t r = 12345;
++    for (size_t i = 0; i < (size_t)E * H; i++) { r = r * 1103515245u + 12345u; w[i] = (uint16_t)(0x2000 + (r >> 16) % 0x1800) | (uint16_t)((r & 1) << 15); wf[i] = lut[w[i]]; }
++    for (int j = 0; j < H; j++) x[j] = (float)((j * 7919) % 1000) / 1000.0f - 0.5f;
++    int reps = 5; double t0 = now_s();
++    for (int k = 0; k < reps; k++) for (int ex = 0; ex < E; ex++) { const uint16_t *wr = w + (size_t)ex * H; double a = 0.0; for (int j = 0; j < H; j++) a += (double)lut[wr[j]] * x[j]; s0[ex] = a; }
++    double t1 = now_s();
++    for (int k = 0; k < reps; k++) {
++        int ex = 0;
++        for (; ex + 4 <= E; ex += 4) {
++            const float *w0 = wf + (size_t)ex * H, *w1 = w0 + H, *w2 = w1 + H, *w3 = w2 + H; double a0 = 0, a1 = 0, a2 = 0, a3 = 0;
++            for (int j = 0; j < H; j++) { double xj = (double)x[j]; a0 += (double)w0[j] * xj; a1 += (double)w1[j] * xj; a2 += (double)w2[j] * xj; a3 += (double)w3[j] * xj; }
++            s1[ex] = a0; s1[ex + 1] = a1; s1[ex + 2] = a2; s1[ex + 3] = a3;
++        }
++        for (; ex < E; ex++) { const float *wr = wf + (size_t)ex * H; double a = 0; for (int j = 0; j < H; j++) a += (double)wr[j] * (double)x[j]; s1[ex] = a; }
++    }
++    double t2 = now_s();
++    CHECK(memcmp(s0, s1, (size_t)E * 8) == 0, "router fp32 sums differ from fp16-table sums (E %d H %d)", E, H);
++    printf("  router E=%d H=%d, one lane, per layer per token: fp16 table %.2f ms, fp32 x4 %.2f ms (%.2fx), sums bit-identical\n",
++           E, H, (t1 - t0) * 1e3 / reps, (t2 - t1) * 1e3 / reps, (t1 - t0) / (t2 - t1));
++    free(lut); free(w); free(wf); free(x); free(s0); free(s1);
++}
++
++int main(int argc, char **argv)
++{
++    if (argc != 4) { fprintf(stderr, "usage: test_sn_r32 PREFIX SHAPES CONFIG\n"); return 2; }
++    const cfgv C[] = {
++        { "off",                   NULL, NULL, NULL, NULL, 0, NULL },
++        { "PIN=1",                 "1",  NULL, NULL, NULL, 0, NULL },
++        { "PIN=2",                 "2",  NULL, NULL, NULL, 0, NULL },
++        { "ROUTER32",              NULL, "1",  NULL, NULL, 0, NULL },
++        { "PFX_WHOLE",             NULL, NULL, "1",  NULL, 0, NULL },
++        { "PIN+ROUTER32+WHOLE",    "1",  "1",  "1",  NULL, 0, NULL },
++        { "DIRECT",                NULL, NULL, NULL, "1",  0, NULL },
++        { "DIRECT+PIN+R32+WHOLE",  "1",  "1",  "1",  "1",  0, NULL },
++        { "cache3MB",              NULL, NULL, NULL, NULL, 3ll << 20, NULL },
++        { "cache3MB+PIN+R32+WHOLE","1",  "1",  "1",  NULL, 3ll << 20, NULL },
++        { "DIRECT_PF (buffered)",  NULL, NULL, NULL, NULL, 0, "1" },
++        { "DIRECT+DIRECT_PF",      NULL, NULL, NULL, "1",  0, "1" },
++        { "DIRECT+DIRECT_PF+WHOLE",NULL, NULL, "1",  "1",  0, "1" },
++        { "all flags + cache3MB",  "1",  "1",  "1",  "1",  3ll << 20, "1" },
++    };
++    const int NC = (int)(sizeof C / sizeof C[0]), TH[3] = { 1, 4, 8 };
++    uint64_t ref = 0; iost io_off[3], io[3];
++    iost io_pin = { 0 }, io_whole = { 0 }, io_dir = { 0 }, io_dpf = { 0 };
++    for (int c = 0; c < NC; c++) {
++        env_set("SN_XS_PIN", C[c].pin); env_set("SN_XS_ROUTER32", C[c].r32); env_set("SN_XS_PFX_WHOLE", C[c].whole); env_set("SN_XS_DIRECT", C[c].direct); env_set("SN_XS_DIRECT_PF", C[c].dpf);
++        uint64_t h[3];
++        for (int k = 0; k < 3; k++) {
++            memset(&io[k], 0, sizeof io[k]);
++            h[k] = run(argv[1], argv[2], argv[3], TH[k], C[c].ram, &io[k]);
++            if (c == 0 && k == 0) ref = h[0];
++            CHECK(h[k] == ref, "%s at %d lanes: hash %016llx differs from flags-off %016llx", C[c].name, TH[k], (unsigned long long)h[k], (unsigned long long)ref);
++        }
++        printf("  %-24s hash %016llx %016llx %016llx | 4 lanes: prefill disk %8.2f MB pin %8.2f MB, decode disk %8.2f MB pin %8.2f MB, pinned %.2f MB\n",
++               C[c].name, (unsigned long long)h[0], (unsigned long long)h[1], (unsigned long long)h[2],
++               io[1].disk_pf / 1048576.0, io[1].pin_pf / 1048576.0, (io[1].disk_all - io[1].disk_pf) / 1048576.0, (io[1].pin_all - io[1].pin_pf) / 1048576.0, io[1].pinned / 1048576.0);
++        printf("  %-24s prefill read calls (4 lanes) %llu\n", "", io[1].ops_pf);
++        if (c == 0) memcpy(io_off, io, sizeof io);
++        if (c == 1) io_pin = io[1];
++        if (c == 4) io_whole = io[1];
++        if (c == 6) io_dir = io[1];
++        if (c == 11) io_dpf = io[1];
++        CHECK(io[1].disk_all > 0 || C[c].pin, "%s: the byte counter saw no disk reads", C[c].name);
++    }
++    env_set("SN_XS_PIN", NULL); env_set("SN_XS_ROUTER32", NULL); env_set("SN_XS_PFX_WHOLE", NULL); env_set("SN_XS_DIRECT", NULL); env_set("SN_XS_DIRECT_PF", NULL);
++    CHECK(io_dpf.ops_pf < io_dir.ops_pf, "DIRECT_PF: fewer prefill read calls than DIRECT (%llu vs %llu)", io_dpf.ops_pf, io_dir.ops_pf);
++    printf("  prefill read calls, 4 lanes: DIRECT %llu, DIRECT+DIRECT_PF %llu; prefill disk bytes %.2f vs %.2f MB\n", io_dir.ops_pf, io_dpf.ops_pf, io_dir.disk_pf / 1048576.0, io_dpf.disk_pf / 1048576.0);
++    CHECK(io_off[1].pin_all == 0 && io_off[1].pinned == 0, "flags off: nothing pinned");
++    CHECK(io_pin.pinned > 0 && io_pin.pin_all > 0, "PIN: pinned bytes were used");
++    CHECK(io_pin.disk_all - io_pin.disk_pf < io_off[1].disk_all - io_off[1].disk_pf, "PIN: decode reads fewer disk bytes (%llu vs %llu)",
++          io_pin.disk_all - io_pin.disk_pf, io_off[1].disk_all - io_off[1].disk_pf);
++    CHECK(io_whole.disk_pf <= io_off[1].disk_pf, "PFX_WHOLE: prefill reads no more disk bytes (%llu vs %llu)", io_whole.disk_pf, io_off[1].disk_pf);
++    printf("  decode disk bytes, 4 lanes: off %.2f MB, PIN=1 %.2f MB (%.1f%%)\n", (io_off[1].disk_all - io_off[1].disk_pf) / 1048576.0,
++           (io_pin.disk_all - io_pin.disk_pf) / 1048576.0, 100.0 * (io_pin.disk_all - io_pin.disk_pf) / (double)(io_off[1].disk_all - io_off[1].disk_pf));
++    printf("  prefill disk bytes (300 tokens), 4 lanes: 128-token chunks %.2f MB, whole prompt %.2f MB (%.1f%%)\n", io_off[1].disk_pf / 1048576.0,
++           io_whole.disk_pf / 1048576.0, 100.0 * io_whole.disk_pf / (double)io_off[1].disk_pf);
++    router_bench(512, 4096);
++    router_bench(512, 2688);
++    printf("%d checks, %d failed\n", checks, fails);
++    return fails ? 1 : 0;
++}

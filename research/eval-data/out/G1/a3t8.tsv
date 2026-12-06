@@ -1,0 +1,5 @@
+base	start=0	tune_nll=456.691305	tune_tok=324	tune_first=49/139	tune_all=44/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1178.1	hash=8db9f55f7ff5f1ed	wl2=0.00000
+ref	start=0	tune_nll=211.877925	tune_tok=324	tune_first=117/139	tune_all=110/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1225.4	hash=c5745d4ad8cb7f91	wl2=0.00000
+p_u4m	start=0	tune_nll=215.969246	tune_tok=324	tune_first=118/139	tune_all=113/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1517.2	hash=ddb0ba096ee14c30	wl2=0.11344
+p_u6m	start=0	tune_nll=207.581194	tune_tok=324	tune_first=117/139	tune_all=112/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1570.7	hash=ae396d6deb2c91d5	wl2=0.02686
+m4_s5in	start=0	tune_nll=188.383462	tune_tok=324	tune_first=120/139	tune_all=115/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1436.9	hash=082e5888a5d2487e	wl2=0.10281

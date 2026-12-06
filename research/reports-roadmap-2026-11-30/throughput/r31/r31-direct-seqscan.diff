@@ -1,0 +1,1038 @@
+diff -ruN --strip-trailing-cr a/supernemo/src/sn_dread.c b/supernemo/src/sn_dread.c
+--- a/supernemo/src/sn_dread.c	1969-12-31 19:00:00.000000000 -0500
++++ b/supernemo/src/sn_dread.c	2026-11-30 21:29:36.898757029 -0500
+@@ -0,0 +1,320 @@
++/* sn_dread.c - see sn_dread.h. Pure C99 plus the OS read calls; no locks, no helper threads. */
++#ifndef _WIN32
++#define _GNU_SOURCE 1            /* O_DIRECT */
++#endif
++#include "sn_dread.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++#ifdef _WIN32
++#ifndef _WIN32_WINNT
++#define _WIN32_WINNT 0x0602      /* GetFileInformationByHandleEx(FileStorageInfo) */
++#endif
++#include <windows.h>
++#else
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/types.h>
++#endif
++
++/* ------------------------------------------------------------------ planning */
++
++int sn_dr_span_of(uint64_t off, uint64_t len, uint32_t align, sn_dr_span *s)
++{
++    if (!s || align == 0 || (align & (align - 1))) return -1;
++    if (len > UINT64_MAX - off) return -1;
++    uint64_t a = align, end = off + len;
++    if (end > UINT64_MAX - (a - 1)) return -1;
++    uint64_t aoff = off & ~(a - 1);
++    uint64_t aend = (end + (a - 1)) & ~(a - 1);
++    s->aoff = aoff; s->alen = aend - aoff; s->head = off - aoff;
++    return 0;
++}
++
++uint64_t sn_dr_nchunks(uint64_t alen, uint64_t chunk)
++{
++    if (chunk == 0) return 0;
++    return alen / chunk + (alen % chunk != 0);
++}
++
++void sn_dr_chunk(uint64_t alen, uint64_t chunk, uint64_t k, uint64_t *start, uint64_t *clen)
++{
++    uint64_t st = k * chunk;
++    uint64_t ln = st >= alen ? 0 : (alen - st < chunk ? alen - st : chunk);
++    if (start) *start = st;
++    if (clen) *clen = ln;
++}
++
++uint64_t sn_dr_need(uint64_t head, uint64_t len, uint64_t start, uint64_t clen)
++{
++    uint64_t end = head + len;                 /* end of the wanted bytes, relative to aoff */
++    if (end <= start) return 0;
++    return end - start < clen ? end - start : clen;
++}
++
++int sn_dr_flag(const char *name)
++{
++    const char *e = getenv(name);
++    return (e && e[0] == '1' && e[1] == '\0');
++}
++
++int sn_dr_env_qd(void)
++{
++    const char *e = getenv("SN_XS_DIRECT_QD");
++    int q = e ? atoi(e) : 8;
++    if (q < 1) q = 1;
++    if (q > SN_DR_QD_MAX) q = SN_DR_QD_MAX;
++    return q;
++}
++
++/* ------------------------------------------------------------------ reader */
++
++struct sn_dr {
++    int direct, par, qd;
++    uint32_t align;
++#ifdef _WIN32
++    HANDLE h[2];
++    HANDLE ev[SN_DR_QD_MAX];
++#else
++    int fd[2];
++#endif
++    unsigned char *buf;      /* align-aligned bounce buffer (direct only) */
++    uint64_t cap;
++};
++
++static void *al_alloc(uint64_t n, uint32_t align)
++{
++    if (n == 0 || n > (uint64_t)SIZE_MAX) return NULL;
++#ifdef _WIN32
++    (void)align;                         /* VirtualAlloc: page-aligned (64 KiB base), covers any sector <= 64 KiB */
++    return VirtualAlloc(NULL, (SIZE_T)n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++#else
++    void *p = NULL;
++    size_t a = align < sizeof(void *) ? sizeof(void *) : align;
++    return posix_memalign(&p, a, (size_t)n) == 0 ? p : NULL;
++#endif
++}
++
++static void al_free(void *p)
++{
++#ifdef _WIN32
++    if (p) VirtualFree(p, 0, MEM_RELEASE);
++#else
++    free(p);
++#endif
++}
++
++uint32_t sn_dr_align(const sn_dr *d) { return d ? d->align : 0; }
++
++#ifdef _WIN32
++static uint32_t win_sector(HANDLE h)
++{
++    uint32_t a = SN_DR_ALIGN_DEFAULT;
++    FILE_STORAGE_INFO si;
++    memset(&si, 0, sizeof(si));
++    if (GetFileInformationByHandleEx(h, FileStorageInfo, &si, sizeof(si))) {
++        uint32_t c[2] = { (uint32_t)si.LogicalBytesPerSector, (uint32_t)si.PhysicalBytesPerSectorForPerformance };
++        for (int i = 0; i < 2; i++)
++            if (c[i] > a && c[i] <= 65536u && !(c[i] & (c[i] - 1))) a = c[i];
++    }
++    return a;
++}
++
++static HANDLE win_open(const char *path, int direct, int par)
++{
++    DWORD fl = FILE_ATTRIBUTE_NORMAL;
++    if (direct) fl |= FILE_FLAG_NO_BUFFERING;
++    if (par) fl |= FILE_FLAG_OVERLAPPED;
++    return CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, fl, NULL);
++}
++#endif
++
++sn_dr *sn_dr_open(const char *nq2, const char *book, int direct, int par, int qd)
++{
++    if (!direct && !par) return NULL;
++    sn_dr *d = (sn_dr *)calloc(1, sizeof(*d));
++    if (!d) return NULL;
++    d->direct = direct ? 1 : 0;
++    d->par = par ? 1 : 0;
++    d->qd = qd < 1 ? 1 : (qd > SN_DR_QD_MAX ? SN_DR_QD_MAX : qd);
++    if (!d->par) d->qd = 1;
++    const char *path[2] = { nq2, book };
++#ifdef _WIN32
++    d->h[0] = d->h[1] = INVALID_HANDLE_VALUE;
++    for (int i = 0; i < 2; i++) {
++        d->h[i] = win_open(path[i], d->direct, d->par);
++        if (d->h[i] == INVALID_HANDLE_VALUE) { sn_dr_close(d); return NULL; }
++    }
++    d->align = 1;
++    if (d->direct) {
++        uint32_t a0 = win_sector(d->h[0]), a1 = win_sector(d->h[1]);
++        d->align = a0 > a1 ? a0 : a1;
++    }
++    if (d->par)
++        for (int i = 0; i < d->qd; i++) {
++            d->ev[i] = CreateEventA(NULL, TRUE, FALSE, NULL);
++            if (!d->ev[i]) { sn_dr_close(d); return NULL; }
++        }
++#else
++    d->fd[0] = d->fd[1] = -1;
++    for (int i = 0; i < 2; i++) {
++        int fl = O_RDONLY;
++#ifdef O_DIRECT
++        if (d->direct) fl |= O_DIRECT;
++#endif
++        d->fd[i] = open(path[i], fl);
++        if (d->fd[i] < 0 && d->direct && errno == EINVAL) {
++            /* filesystem without O_DIRECT (e.g. tmpfs): reopen both buffered */
++            d->direct = 0;
++            for (int j = 0; j < i; j++) { close(d->fd[j]); d->fd[j] = open(path[j], O_RDONLY); if (d->fd[j] < 0) { sn_dr_close(d); return NULL; } }
++            d->fd[i] = open(path[i], O_RDONLY);
++        }
++        if (d->fd[i] < 0) { sn_dr_close(d); return NULL; }
++    }
++    if (!d->direct && !d->par) { sn_dr_close(d); return NULL; }   /* nothing left to do differently: keep stdio */
++    d->align = d->direct ? SN_DR_ALIGN_DEFAULT : 1;
++#endif
++    return d;
++}
++
++void sn_dr_close(sn_dr *d)
++{
++    if (!d) return;
++#ifdef _WIN32
++    for (int i = 0; i < 2; i++) if (d->h[i] && d->h[i] != INVALID_HANDLE_VALUE) CloseHandle(d->h[i]);
++    for (int i = 0; i < SN_DR_QD_MAX; i++) if (d->ev[i]) CloseHandle(d->ev[i]);
++#else
++    for (int i = 0; i < 2; i++) if (d->fd[i] >= 0) close(d->fd[i]);
++#endif
++    al_free(d->buf);
++    free(d);
++}
++
++/* One planned chunk. */
++typedef struct { int file; uint64_t foff; unsigned char *dst; uint64_t clen, need; } dr_job;
++
++#define DR_SEG_MAX 16
++#define DR_BIG_CHUNK (1u << 30)          /* non-parallel: one read per span (ReadFile takes a DWORD) */
++
++#ifdef _WIN32
++typedef struct { OVERLAPPED ov; const dr_job *j; int busy; } dr_slot;
++
++static int win_finish(sn_dr *d, dr_slot *s)
++{
++    DWORD got = 0;
++    int ok = 1;
++    if (!GetOverlappedResult(d->h[s->j->file], &s->ov, &got, TRUE)) {
++        if (GetLastError() != ERROR_HANDLE_EOF) ok = 0;
++        got = 0;
++    }
++    if ((uint64_t)got < s->j->need) ok = 0;
++    s->busy = 0;
++    return ok;
++}
++
++static int run_jobs(sn_dr *d, const dr_job *jb, int nj)
++{
++    int ok = 1;
++    if (!d->par) {
++        for (int k = 0; k < nj && ok; k++) {
++            OVERLAPPED ov; memset(&ov, 0, sizeof(ov));
++            ov.Offset = (DWORD)(jb[k].foff & 0xffffffffu); ov.OffsetHigh = (DWORD)(jb[k].foff >> 32);
++            DWORD got = 0;
++            if (!ReadFile(d->h[jb[k].file], jb[k].dst, (DWORD)jb[k].clen, &got, &ov)) {
++                if (GetLastError() != ERROR_HANDLE_EOF) { ok = 0; break; }
++                got = 0;
++            }
++            if ((uint64_t)got < jb[k].need) ok = 0;
++        }
++        return ok;
++    }
++    dr_slot sl[SN_DR_QD_MAX];
++    memset(sl, 0, sizeof(sl));
++    int next = 0;
++    for (int k = 0; k < nj; k++) {
++        dr_slot *s = &sl[next];
++        if (s->busy && !win_finish(d, s)) ok = 0;
++        if (!ok) break;
++        memset(&s->ov, 0, sizeof(s->ov));
++        s->ov.Offset = (DWORD)(jb[k].foff & 0xffffffffu); s->ov.OffsetHigh = (DWORD)(jb[k].foff >> 32);
++        s->ov.hEvent = d->ev[next];
++        s->j = &jb[k];
++        if (!ReadFile(d->h[jb[k].file], jb[k].dst, (DWORD)jb[k].clen, NULL, &s->ov)) {
++            DWORD e = GetLastError();
++            if (e != ERROR_IO_PENDING) { if (!(e == ERROR_HANDLE_EOF && jb[k].need == 0)) ok = 0; break; }
++        }
++        s->busy = 1;
++        next = (next + 1) % d->qd;
++    }
++    /* drain every read still in flight before the buffers can be touched */
++    for (int i = 0; i < d->qd; i++) if (sl[i].busy && !win_finish(d, &sl[i])) ok = 0;
++    return ok;
++}
++#else
++static int run_jobs(sn_dr *d, const dr_job *jb, int nj)
++{
++    for (int k = 0; k < nj; k++) {
++        uint64_t got = 0;
++        while (got < jb[k].clen) {
++            ssize_t r = pread(d->fd[jb[k].file], jb[k].dst + got, (size_t)(jb[k].clen - got), (off_t)(jb[k].foff + got));
++            if (r < 0) { if (errno == EINTR) continue; return 0; }
++            if (r == 0) break;                    /* EOF */
++            got += (uint64_t)r;
++            if (d->direct && (got % d->align)) break;   /* short O_DIRECT read: only at EOF */
++        }
++        if (got < jb[k].need) return 0;
++    }
++    return 1;
++}
++#endif
++
++int sn_dr_readv(sn_dr *d, const sn_dr_seg *segs, int n)
++{
++    if (!d || n < 0) return -1;
++    if (n == 0) return 0;
++    if (n > DR_SEG_MAX) return sn_dr_readv(d, segs, DR_SEG_MAX) == 0 && sn_dr_readv(d, segs + DR_SEG_MAX, n - DR_SEG_MAX) == 0 ? 0 : -1;
++    sn_dr_span sp[DR_SEG_MAX];
++    uint64_t chunk = d->par ? SN_DR_CHUNK : DR_BIG_CHUNK, total = 0, nj = 0;
++    for (int i = 0; i < n; i++) {
++        if (segs[i].len == 0) { memset(&sp[i], 0, sizeof(sp[i])); continue; }
++        if ((segs[i].file != 0 && segs[i].file != 1) || !segs[i].dst) return -1;
++        if (sn_dr_span_of(segs[i].off, segs[i].len, d->align, &sp[i]) != 0) return -1;
++        if (sp[i].alen > UINT64_MAX - total) return -1;
++        total += sp[i].alen;
++        nj += sn_dr_nchunks(sp[i].alen, chunk);
++    }
++    if (nj == 0) return 0;
++    if (d->direct && total > d->cap) {
++        unsigned char *b = (unsigned char *)al_alloc(total, d->align);
++        if (!b) return -1;
++        al_free(d->buf); d->buf = b; d->cap = total;
++    }
++    dr_job stackjobs[64], *jb = stackjobs;
++    if (nj > 64) { jb = (dr_job *)malloc((size_t)nj * sizeof(dr_job)); if (!jb) return -1; }
++    uint64_t pos = 0; int k = 0;
++    for (int i = 0; i < n; i++) {
++        if (segs[i].len == 0) continue;
++        unsigned char *base = d->direct ? d->buf + pos : (unsigned char *)segs[i].dst;   /* align 1: head 0, alen len */
++        uint64_t nc = sn_dr_nchunks(sp[i].alen, chunk);
++        for (uint64_t c = 0; c < nc; c++, k++) {
++            uint64_t st, cl;
++            sn_dr_chunk(sp[i].alen, chunk, c, &st, &cl);
++            jb[k].file = segs[i].file; jb[k].foff = sp[i].aoff + st; jb[k].dst = base + st;
++            jb[k].clen = cl; jb[k].need = sn_dr_need(sp[i].head, segs[i].len, st, cl);
++        }
++        pos += sp[i].alen;
++    }
++    int ok = run_jobs(d, jb, k);
++    if (ok && d->direct) {
++        pos = 0;
++        for (int i = 0; i < n; i++) {
++            if (segs[i].len == 0) continue;
++            memcpy(segs[i].dst, d->buf + pos + sp[i].head, (size_t)segs[i].len);
++            pos += sp[i].alen;
++        }
++    }
++    if (jb != stackjobs) free(jb);
++    return ok ? 0 : -1;
++}
+diff -ruN --strip-trailing-cr a/supernemo/src/sn_dread.h b/supernemo/src/sn_dread.h
+--- a/supernemo/src/sn_dread.h	1969-12-31 19:00:00.000000000 -0500
++++ b/supernemo/src/sn_dread.h	2026-11-30 21:29:36.898757029 -0500
+@@ -0,0 +1,69 @@
++/* sn_dread.h - unbuffered, sector-aligned, optionally parallel pack reads (pure C99, no locks).
++ *
++ * One flag, default off, read in sn_rd_open (sn_pack.c):
++ *   SN_XS_DIRECT=1  open .nq2/.nq2book unbuffered (FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED on
++ *                   Windows, O_DIRECT on Linux). Each read is widened to a sector-aligned span (offset
++ *                   rounded down, end rounded up; sector = max(4096, FileStorageInfo logical/physical))
++ *                   read into a sector-aligned VirtualAlloc buffer, and the wanted bytes are copied out.
++ *                   Spans are split into 2 MiB aligned chunks with up to SN_XS_DIRECT_QD (default 8,
++ *                   1..16) in flight as overlapped reads issued by the calling thread; every segment of
++ *                   one call (idx, mn, sc and book of a tensor) goes out together. No helper threads;
++ *                   each in-flight slot is owned by the one calling thread, so no atomics or mutexes are
++ *                   needed. On Linux the chunks run in order (pread). No file cache growth.
++ * Off: sn_rd.dr is NULL and every caller takes its original seek+fread path unchanged.
++ * The reader also supports buffered overlapped reads (direct=0, par=1) for tests; no flag maps to it.
++ * Bytes delivered are identical in all modes.
++ *
++ * Each sn_dr belongs to one sn_rd, which belongs to one thread: no mutexes anywhere.
++ */
++#ifndef SN_DREAD_H
++#define SN_DREAD_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#define SN_DR_CHUNK   (2u * 1024u * 1024u)   /* parallel read size (multiple of any sector size used) */
++#define SN_DR_QD_MAX  16
++#define SN_DR_ALIGN_DEFAULT 4096u
++
++/* ---- pure planning logic (unit-tested on every platform) ---- */
++
++/* The aligned span covering [off, off+len): aoff = off rounded down to `align`,
++ * alen = (off+len rounded up) - aoff, head = off - aoff. align must be a power of two
++ * (1 means no alignment). Returns 0, or -1 on a bad align or overflow. */
++typedef struct { uint64_t aoff; uint64_t alen; uint64_t head; } sn_dr_span;
++int sn_dr_span_of(uint64_t off, uint64_t len, uint32_t align, sn_dr_span *s);
++
++/* Number of chunks an aligned length splits into (ceil(alen / chunk)), chunk > 0. */
++uint64_t sn_dr_nchunks(uint64_t alen, uint64_t chunk);
++
++/* Chunk k of a span: byte start (relative to aoff) and length; the last chunk is shorter.
++ * Every chunk start is a multiple of chunk, so it stays aligned when chunk % align == 0. */
++void sn_dr_chunk(uint64_t alen, uint64_t chunk, uint64_t k, uint64_t *start, uint64_t *clen);
++
++/* Bytes chunk (start, clen) must deliver for the caller's range to be complete: chunks
++ * that end at or before head+len must be full; the chunk holding the range end needs to
++ * reach head+len; chunks entirely past it (none, by construction) need 0. The final
++ * sector may be short only when the file ends inside it (EOF). */
++uint64_t sn_dr_need(uint64_t head, uint64_t len, uint64_t start, uint64_t clen);
++
++/* ---- reader ---- */
++
++typedef struct { int file; uint64_t off; void *dst; uint64_t len; } sn_dr_seg;  /* file: 0 .nq2, 1 .nq2book */
++typedef struct sn_dr sn_dr;
++
++/* direct: unbuffered + aligned, par: overlapped 2 MiB chunks, qd: in-flight chunks when par (clamped 1..16).
++ * Returns NULL if both flags are off or the files cannot be opened that way (the caller
++ * then keeps its stdio path). */
++sn_dr *sn_dr_open(const char *nq2, const char *book, int direct, int par, int qd);
++void sn_dr_close(sn_dr *d);
++uint32_t sn_dr_align(const sn_dr *d);   /* alignment in use (1 when not direct) */
++
++/* Read every segment completely into its dst. Returns 0, or -1 on any short read/error. */
++int sn_dr_readv(sn_dr *d, const sn_dr_seg *segs, int n);
++
++/* Flag helpers (env var equals "1"; qd parses SN_XS_DIRECT_QD, default 8). */
++int sn_dr_flag(const char *name);
++int sn_dr_env_qd(void);
++
++#endif
+diff -ruN --strip-trailing-cr a/supernemo/src/sn_pack.c b/supernemo/src/sn_pack.c
+--- a/supernemo/src/sn_pack.c	2026-11-30 21:29:36.894757100 -0500
++++ b/supernemo/src/sn_pack.c	2026-11-30 21:29:36.898757029 -0500
+@@ -320,7 +320,7 @@
+ static FILE *sn_rd_fopen(const char *path)
+ {
+ #ifdef _WIN32
+-    if (sn_rd_flag_on("SN_XS_BIGREAD")) {
++    if (sn_rd_flag_on("SN_XS_BIGREAD") || sn_rd_flag_on("SN_XS_SEQSCAN")) {   /* SN_XS_SEQSCAN=1: this open only, no big buffer */
+         HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+         if (h == INVALID_HANDLE_VALUE) return NULL;
+@@ -345,16 +345,20 @@
+ 
+ int sn_rd_open(const sn_pack *p, sn_rd *r)
+ {
+-    char path[1100];
++    char path[1100], bpath[1100];
+     r->fs = r->fb = NULL;
+     r->fs_buf = r->fb_buf = NULL;
++    r->dr = NULL;
+     snprintf(path, sizeof(path), "%s.nq2", p->prefix);
+     r->fs = sn_rd_fopen(path);
+-    snprintf(path, sizeof(path), "%s.nq2book", p->prefix);
+-    r->fb = sn_rd_fopen(path);
++    snprintf(bpath, sizeof(bpath), "%s.nq2book", p->prefix);
++    r->fb = sn_rd_fopen(bpath);
+     if (!r->fs || !r->fb) { sn_rd_close(r); return -1; }
+     sn_rd_set_bigbuf(r->fs, &r->fs_buf);
+     sn_rd_set_bigbuf(r->fb, &r->fb_buf);
++    /* SN_XS_DIRECT=1 (default off): unbuffered, sector-aligned, overlapped 2 MiB reads at queue depth
++     * SN_XS_DIRECT_QD (default 8) for the pack reads below (see sn_dread.h). NULL when off: stdio path unchanged. */
++    if (sn_dr_flag("SN_XS_DIRECT")) r->dr = sn_dr_open(path, bpath, 1, 1, sn_dr_env_qd());
+     return 0;
+ }
+ 
+@@ -365,6 +369,21 @@
+     r->fs = r->fb = NULL;
+     free(r->fs_buf); free(r->fb_buf);
+     r->fs_buf = r->fb_buf = NULL;
++    sn_dr_close(r->dr);
++    r->dr = NULL;
++}
++
++int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++                  uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
++{
++    if (!r->dr) return -1;
++    sn_dr_seg s[4];
++    int n = 0;
++    s[n].file = 0; s[n].off = p->body_off + g0 * p->nsub;                         s[n].dst = idx; s[n].len = nb * p->nsub; n++;
++    s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * p->nsub + g0 * 2;     s[n].dst = mn;  s[n].len = nb * 2; n++;
++    s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2; s[n].dst = sc; s[n].len = nb * 2; n++;
++    if (book) { s[n].file = 1; s[n].off = t->book_off; s[n].dst = book; s[n].len = p->book_floats * 4; n++; }
++    return sn_dr_readv(r->dr, s, n);
+ }
+ 
+ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+@@ -375,7 +394,8 @@
+     if (t->raw) {
+         uint16_t *tmp = (uint16_t *)malloc(n * 2);
+         if (!tmp) return -1;
+-        if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(tmp, 2, n, r->fs) != n) { free(tmp); return -1; }
++        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, tmp, n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { free(tmp); return -1; } }
++        else if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(tmp, 2, n, r->fs) != n) { free(tmp); return -1; }
+         for (uint64_t i = 0; i < n; i++) out[i] = sn_f16_to_f32(tmp[i]);
+         free(tmp);
+         return 0;
+@@ -391,10 +411,13 @@
+     float *blk = (float *)malloc((size_t)B * 4);
+     if (!idx || !mn || !sc || !book || !blk) { free(idx); free(mn); free(sc); free(book); free(blk); return -1; }
+     int rc = 0;
++    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, book);
++    else {
+     if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
+     if (!rc && (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats)) rc = -1;
++    }
+     if (!rc) {
+         for (uint64_t b = 0; b < nbk; b++) {
+             float m = sn_f16_to_f32(mn[b]), s = sn_f16_to_f32(sc[b]);
+@@ -420,11 +443,13 @@
+ int sn_load_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, float *book)
+ {
+     if (t->raw) return -1;
++    if (r->dr) { sn_dr_seg s = { 1, t->book_off, book, p->book_floats * 4 }; return sn_dr_readv(r->dr, &s, 1); }
+     if (seek64(r->fb, t->book_off) != 0) return -1;
+     return fread(book, 4, p->book_floats, r->fb) == p->book_floats ? 0 : -1;
+ }
+ 
+ #define SN_SLAB 1024u
++#define SN_SLAB_DR 16384u   /* SN_XS_DIRECT: 1 MiB idx per slab read (unbuffered reads get no OS read-ahead); same arithmetic order */
+ 
+ int sn_pq_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+                const float *book, int cols, const float *x, const double *P,
+@@ -436,17 +461,21 @@
+     const uint64_t flat0 = (uint64_t)r0 * (uint64_t)cols;
+     const uint64_t flat1 = (uint64_t)r1 * (uint64_t)cols;
+     const uint64_t b_lo = flat0 / B, b_hi = (flat1 + B - 1) / B;
+-    uint8_t *idx = (uint8_t *)malloc((size_t)SN_SLAB * nsub);
+-    uint16_t *mn = (uint16_t *)malloc(SN_SLAB * 2), *sc = (uint16_t *)malloc(SN_SLAB * 2);
++    const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
++    uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
++    uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);
+     if (!idx || !mn || !sc) { free(idx); free(mn); free(sc); return -1; }
+     int rc = 0;
+     double acc = 0.0;
+-    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += SN_SLAB) {
+-        uint64_t be = bs + SN_SLAB < b_hi ? bs + SN_SLAB : b_hi, nb = be - bs;
++    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
++        uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
+         uint64_t g0 = t->block0 + bs;
++        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
++        else {
+         if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nb, r->fs) != nb) { rc = -1; break; }
++        }
+         for (uint64_t b = 0; b < nb; b++) {
+             const uint64_t bf0 = (bs + b) * B;
+             uint64_t cur = bf0 > flat0 ? bf0 : flat0;
+@@ -488,7 +517,8 @@
+     for (int a = r0; a < r1 && !rc; a += rows_per) {
+         int b = a + rows_per < r1 ? a + rows_per : r1;
+         size_t n = (size_t)(b - a) * (size_t)cols;
+-        if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
++        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
++        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
+         for (int row = a; row < b; row++) {
+             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
+             double acc = 0.0;
+@@ -504,6 +534,7 @@
+ {
+     (void)p;
+     if (!t->raw || first + n > t->count) return -1;
++    if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, out, n * 2 }; return sn_dr_readv(r->dr, &s, 1); }
+     if (seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
+     return fread(out, 2, n, r->fs) == n ? 0 : -1;
+ }
+@@ -536,9 +567,12 @@
+     float *blk = (float *)malloc((size_t)B * 4);
+     if (!idx || !mn || !sc || !blk) { free(idx); free(mn); free(sc); free(blk); return -1; }
+     int rc = 0;
++    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, NULL);
++    else {
+     if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
++    }
+     if (!rc) {
+         for (uint64_t b = 0; b < nbk; b++) {
+             float m = sn_f16_to_f32(mn[b]), sv = sn_f16_to_f32(sc[b]);
+diff -ruN --strip-trailing-cr a/supernemo/src/sn_pack.h b/supernemo/src/sn_pack.h
+--- a/supernemo/src/sn_pack.h	2026-11-30 21:29:36.894757100 -0500
++++ b/supernemo/src/sn_pack.h	2026-11-30 21:29:36.898757029 -0500
+@@ -19,6 +19,8 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ 
++#include "sn_dread.h"
++
+ typedef struct {
+     char *name;
+     int raw;                 /* 1: raw float16 section, 0: packed */
+@@ -41,7 +43,8 @@
+     int ht_cap;
+ } sn_pack;
+ 
+-typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL */
++typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
++                                                                            dr: unbuffered overlapped reader when SN_XS_DIRECT=1, else NULL */
+ 
+ /* Returns 0 on success; on failure prints a plain reason to stderr. */
+ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv);
+@@ -51,6 +54,12 @@
+ int sn_rd_open(const sn_pack *p, sn_rd *r);
+ void sn_rd_close(sn_rd *r);
+ 
++/* Through r->dr (must be non-NULL): read nb blocks from global block g0 of the packed index body
++ * (idx nb*nsub bytes, mn and sc nb*2 bytes each) and, if book is not NULL, tensor t's book,
++ * all issued as one batch. Same bytes as the seek+fread path. Returns 0 or -1. */
++int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++                  uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
++
+ /* Expand weights [first, first+n) of tensor t to float32 in out.
+  * Packed tensors reconstruct w = mn + sc * book[sub][idx][i]; raw tensors
+  * widen float16. Returns 0 or -1 (range error, short read). */
+diff -ruN --strip-trailing-cr a/supernemo/src/sn_pqk.c b/supernemo/src/sn_pqk.c
+--- a/supernemo/src/sn_pqk.c	2026-11-30 21:29:36.894757100 -0500
++++ b/supernemo/src/sn_pqk.c	2026-11-30 21:29:36.898757029 -0500
+@@ -4,6 +4,7 @@
+ #include <string.h>
+ 
+ #define SN_SLAB 1024u
++#define SN_SLAB_DR 16384u   /* SN_XS_DIRECT: 1 MiB idx per slab read (unbuffered reads get no OS read-ahead); same arithmetic order */
+ 
+ static int seek64(FILE *f, uint64_t off)
+ {
+@@ -40,10 +41,13 @@
+     out->sc = (uint16_t *)malloc((size_t)nb * 2);
+     out->book = (float *)malloc((size_t)p->book_floats * 4);
+     int ok = out->idx && out->mn && out->sc && out->book;
++    if (ok && rd->dr) ok = sn_rd_pq_read(p, rd, t, g0, nb, out->idx, out->mn, out->sc, out->book) == 0;
++    else {
+     if (ok) ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(out->idx, p->nsub, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(out->mn, 2, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(out->sc, 2, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = sn_load_book(p, rd, t, out->book) == 0;
++    }
+     if (!ok) { sn_res_free(out); return -1; }
+     out->bytes = sn_res_bytes(p, t);
+     return 0;
+@@ -54,6 +58,7 @@
+ {
+     if (t->raw || p->pq_d != 4) return -1;
+     uint64_t nb = t->nblocks, g0 = t->block0;
++    if (rd->dr) return sn_rd_pq_read(p, rd, t, g0, nb, idx, mn, sc, book) == 0 ? 0 : -1;
+     int ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(idx, p->nsub, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(mn, 2, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(sc, 2, (size_t)nb, rd->fs) == nb;
+@@ -210,16 +215,20 @@
+     if (pqk_init(&S, p, t, book, cols, mv, r0, r1) != 0) return -1;
+     const uint32_t B = p->block, nsub = p->nsub;
+     const uint64_t b_lo = S.flat0 / B, b_hi = (S.flat1 + B - 1) / B;
+-    uint8_t *idx = (uint8_t *)malloc((size_t)SN_SLAB * nsub);
+-    uint16_t *mn = (uint16_t *)malloc(SN_SLAB * 2), *sc = (uint16_t *)malloc(SN_SLAB * 2);
++    const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
++    uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
++    uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);
+     if (!idx || !mn || !sc) { free(idx); free(mn); free(sc); return -1; }
+     int rc = 0;
+-    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += SN_SLAB) {
+-        uint64_t be = bs + SN_SLAB < b_hi ? bs + SN_SLAB : b_hi, nb = be - bs;
++    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
++        uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
+         uint64_t g0 = t->block0 + bs;
++        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
++        else {
+         if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
++        }
+         pqk_blocks(&S, bs, nb, idx, mn, sc);
+     }
+     free(idx); free(mn); free(sc);
+@@ -237,7 +246,8 @@
+     for (int a = r0; a < r1 && !rc; a += rows_per) {
+         int b = a + rows_per < r1 ? a + rows_per : r1;
+         size_t n = (size_t)(b - a) * (size_t)cols;
+-        if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
++        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
++        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
+         for (int row = a; row < b; row++) {
+             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
+             for (int v = 0; v < mv->nv; v++) {
+diff -ruN --strip-trailing-cr a/supernemo/tests/test_sn_dread.c b/supernemo/tests/test_sn_dread.c
+--- a/supernemo/tests/test_sn_dread.c	1969-12-31 19:00:00.000000000 -0500
++++ b/supernemo/tests/test_sn_dread.c	2026-11-30 21:29:36.902756958 -0500
+@@ -0,0 +1,381 @@
++/* test_sn_dread.c - SN_XS_DIRECT / SN_XS_SEQSCAN read paths: alignment/splitting logic, raw reader vs fread,
++ * and every converted pack read site bit-identical to the flags-off path.
++ *
++ *   test_sn_dread                       logic only
++ *   test_sn_dread DIR                   logic + reader + fake-pack tests, fixtures written in DIR
++ *   test_sn_dread --file PATH [N]       read-only: N random batched reads of PATH vs fread (all modes)
++ *   test_sn_dread --pack PREFIX SHAPES [N]  read-only: N packed + raw tensors of a real pack, every mode vs off
++ * Exit 0 = all passed. Pure C99. */
++#include "../src/sn_pack.h"
++#include "../src/sn_pqk.h"
++#include "../src/sn_dread.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int fails = 0, checks = 0;
++#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; if (fails < 30) { fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } } while (0)
++
++static uint64_t rs = 0x9E3779B97F4A7C15ull;
++static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
++static uint64_t rndn(uint64_t n) { return n ? rnd() % n : 0; }
++
++static void set_env(const char *k, const char *v)
++{
++#ifdef _WIN32
++    _putenv_s(k, v ? v : "");
++#else
++    if (v) setenv(k, v, 1); else unsetenv(k);
++#endif
++}
++
++/* Reader modes (direct, par, qd). The env flags: SN_XS_DIRECT=1 maps to direct+par at SN_XS_DIRECT_QD;
++ * seq=1 sets SN_XS_SEQSCAN=1 (buffered stdio path, Windows open flag only). */
++typedef struct { const char *name; int direct, par; const char *qd; int seq; } mode_t_;
++static const mode_t_ MODES[] = {
++    { "off", 0, 0, NULL, 0 }, { "SEQSCAN", 0, 0, NULL, 1 }, { "DIRECT", 1, 1, NULL, 0 }, { "DIRECT qd1", 1, 1, "1", 0 },
++    { "DIRECT qd4", 1, 1, "4", 0 }, { "DIRECT qd16", 1, 1, "16", 0 }, { "unbuf sync (api)", 1, 0, NULL, 0 }, { "buffered ovl (api)", 0, 1, NULL, 0 },
++};
++#define NMODES ((int)(sizeof(MODES) / sizeof(MODES[0])))
++#define NFLAGMODES 6          /* MODES[0..5] are reachable through env flags (pack-site tests) */
++
++static void apply_mode(const mode_t_ *m)
++{
++    set_env("SN_XS_DIRECT", (m->direct && m->par) ? "1" : NULL);
++    set_env("SN_XS_SEQSCAN", m->seq ? "1" : NULL);
++    set_env("SN_XS_DIRECT_QD", m->qd);
++}
++
++/* ------------------------------------------------------------------ logic */
++
++static void check_span(uint64_t off, uint64_t len, uint32_t a)
++{
++    sn_dr_span s;
++    int rc = sn_dr_span_of(off, len, a, &s);
++    CHECK(rc == 0, "span rc off=%llu len=%llu a=%u", (unsigned long long)off, (unsigned long long)len, a);
++    if (rc) return;
++    CHECK(s.aoff % a == 0 && s.alen % a == 0, "span unaligned");
++    CHECK(s.aoff <= off && s.aoff + s.alen >= off + len, "span does not cover");
++    CHECK(s.head == off - s.aoff && s.head < a, "head");
++    CHECK(s.alen < len + 2ull * a, "span too wide");
++    CHECK(len != 0 || s.alen <= a, "empty span");
++    if (a == 1) CHECK(s.aoff == off && s.alen == len && s.head == 0, "align 1 must be identity");
++}
++
++static void test_logic(void)
++{
++    const uint32_t al[] = { 1, 2, 512, 4096, 8192, 65536 };
++    for (int ai = 0; ai < 6; ai++) {
++        uint32_t a = al[ai];
++        for (uint64_t off = 0; off < 3ull * a + 3; off += (a > 64 ? a / 8 + 1 : 1))
++            for (uint64_t len = 0; len < 3ull * a + 3; len += (a > 64 ? a / 4 + 3 : 1)) check_span(off, len, a);
++        for (int i = 0; i < 20000; i++) {
++            uint64_t off = rnd() >> (20 + rndn(40)), len = rnd() >> (30 + rndn(34));
++            check_span(off, len, a);
++        }
++        check_span((1ull << 40) + 1, a, a);
++        check_span(UINT64_MAX - 3ull * a, a, a);
++    }
++    sn_dr_span s;
++    CHECK(sn_dr_span_of(0, 10, 0, &s) == -1, "align 0");
++    CHECK(sn_dr_span_of(0, 10, 3, &s) == -1, "align 3");
++    CHECK(sn_dr_span_of(0, 10, 4096 + 512, &s) == -1, "align not pow2");
++    CHECK(sn_dr_span_of(UINT64_MAX - 5, 10, 1, &s) == -1, "len overflow");
++    CHECK(sn_dr_span_of(UINT64_MAX - 5, 3, 4096, &s) == -1, "roundup overflow");
++    CHECK(sn_dr_span_of(0, 1, 4096, NULL) == -1, "null out");
++    sn_dr_span_of(4095, 2, 4096, &s); CHECK(s.aoff == 0 && s.alen == 8192 && s.head == 4095, "straddle");
++    sn_dr_span_of(8192, 4096, 4096, &s); CHECK(s.aoff == 8192 && s.alen == 4096 && s.head == 0, "exact");
++    sn_dr_span_of(100, 0, 4096, &s); CHECK(s.aoff == 0 && s.alen == 4096 && s.head == 100, "zero len mid-sector");
++
++    const uint64_t ch[] = { 4096, 65536, SN_DR_CHUNK, 1ull << 30 };
++    for (int ci = 0; ci < 4; ci++) for (int i = 0; i < 3000; i++) {
++        uint64_t c = ch[ci], alen = (i < 50) ? (uint64_t)i * 4096 : (rnd() >> (34 + rndn(20))) & ~4095ull;
++        if (i == 50) alen = c;
++        else if (i == 51) alen = c + 4096;
++        else if (i == 52) alen = 3 * c;
++        else if (i == 53) alen = c - 4096;
++        uint64_t n = sn_dr_nchunks(alen, c), sum = 0, prev_end = 0;
++        CHECK(n == (alen + c - 1) / c, "nchunks");
++        for (uint64_t k = 0; k < n; k++) {
++            uint64_t st, cl; sn_dr_chunk(alen, c, k, &st, &cl);
++            CHECK(st == prev_end && st % c == 0 && cl > 0 && cl <= c, "chunk k=%llu", (unsigned long long)k);
++            CHECK(k + 1 == n || cl == c, "only the last chunk is short");
++            CHECK(st % 4096 == 0 && cl % 4096 == 0, "chunk keeps sector alignment");
++            sum += cl; prev_end = st + cl;
++        }
++        CHECK(sum == alen, "chunks partition the span");
++        uint64_t st, cl; sn_dr_chunk(alen, c, n, &st, &cl); CHECK(cl == 0, "chunk past end empty");
++    }
++    CHECK(sn_dr_nchunks(10, 0) == 0, "chunk 0");
++    /* need: whole span read must deliver exactly head+len bytes, never more than each chunk */
++    for (int i = 0; i < 20000; i++) {
++        uint32_t a = 4096; uint64_t off = rnd() >> 24, len = rnd() >> (40 + rndn(24));
++        sn_dr_span sp; sn_dr_span_of(off, len, a, &sp);
++        uint64_t c = (i & 1) ? SN_DR_CHUNK : 65536, n = sn_dr_nchunks(sp.alen, c), tot = 0;
++        for (uint64_t k = 0; k < n; k++) {
++            uint64_t s0, cl; sn_dr_chunk(sp.alen, c, k, &s0, &cl);
++            uint64_t nd = sn_dr_need(sp.head, len, s0, cl);
++            CHECK(nd <= cl, "need <= clen");
++            if (s0 + cl <= sp.head + len) CHECK(nd == cl, "inner chunk must be full");
++            tot += nd;
++        }
++        if (len) CHECK(tot == sp.head + len, "need total = head + len");
++    }
++    CHECK(sn_dr_need(100, 50, 4096, 4096) == 0, "chunk after range");
++    CHECK(sn_dr_need(100, 5000, 4096, 4096) == 1004, "range ends inside chunk");
++    set_env("SN_XS_DIRECT_QD", "0");  CHECK(sn_dr_env_qd() == 1, "qd clamp low");
++    set_env("SN_XS_DIRECT_QD", "99"); CHECK(sn_dr_env_qd() == SN_DR_QD_MAX, "qd clamp high");
++    set_env("SN_XS_DIRECT_QD", NULL); CHECK(sn_dr_env_qd() == 8, "qd default");
++    set_env("SN_XS_DIRECT", "1");  CHECK(sn_dr_flag("SN_XS_DIRECT") == 1, "flag 1");
++    set_env("SN_XS_DIRECT", "11"); CHECK(sn_dr_flag("SN_XS_DIRECT") == 0, "flag 11 is off");
++    set_env("SN_XS_DIRECT", "0");  CHECK(sn_dr_flag("SN_XS_DIRECT") == 0, "flag 0");
++    set_env("SN_XS_DIRECT", NULL); CHECK(sn_dr_flag("SN_XS_DIRECT") == 0, "flag unset");
++    CHECK(sn_dr_open("x", "y", 0, 0, 8) == NULL, "both off -> NULL");
++    printf("logic: %d checks, %d failures\n", checks, fails);
++}
++
++/* ------------------------------------------------------------------ raw reader vs fread */
++
++static int64_t fsize(const char *p)
++{
++    FILE *f = fopen(p, "rb"); if (!f) return -1;
++#ifdef _WIN32
++    _fseeki64(f, 0, SEEK_END); int64_t n = _ftelli64(f);
++#else
++    fseeko(f, 0, SEEK_END); int64_t n = (int64_t)ftello(f);
++#endif
++    fclose(f); return n;
++}
++
++static int ref_read(FILE *f, uint64_t off, void *dst, uint64_t len)
++{
++#ifdef _WIN32
++    if (_fseeki64(f, (long long)off, SEEK_SET) != 0) return -1;
++#else
++    if (fseeko(f, (off_t)off, SEEK_SET) != 0) return -1;
++#endif
++    return fread(dst, 1, (size_t)len, f) == len ? 0 : -1;
++}
++
++static void reader_vs_fread(const char *p0, const char *p1, int iters, const char *tag)
++{
++    int64_t sz[2] = { fsize(p0), fsize(p1) };
++    FILE *rf[2] = { fopen(p0, "rb"), fopen(p1, "rb") };
++    if (sz[0] <= 0 || sz[1] <= 0 || !rf[0] || !rf[1]) { CHECK(0, "cannot open %s / %s", p0, p1); return; }
++    const uint64_t MAXL = 3ull * 1024 * 1024 + 4321;
++    unsigned char *got = (unsigned char *)malloc(6 * MAXL), *ref = (unsigned char *)malloc(MAXL);
++    for (int mi = 1; mi < NMODES; mi++) {
++        if (!MODES[mi].direct && !MODES[mi].par) continue;      /* SEQSCAN is not a reader mode */
++        apply_mode(&MODES[mi]);
++        sn_dr *d = sn_dr_open(p0, p1, MODES[mi].direct, MODES[mi].par, sn_dr_env_qd());
++        if (!d) { printf("  %-18s %s: reader not available here (stdio path)\n", MODES[mi].name, tag); continue; }
++        int f0 = fails;
++        for (int it = 0; it < iters; it++) {
++            int n = 1 + (int)rndn(6);
++            sn_dr_seg s[6];
++            for (int i = 0; i < n; i++) {
++                int fi = (int)rndn(2); uint64_t S = (uint64_t)sz[fi], len, off;
++                switch (rndn(5)) {
++                case 0: len = rndn(64) + 1; break;
++                case 1: len = rndn(MAXL) + 1; break;
++                case 2: len = SN_DR_CHUNK + rndn(8192); break;
++                default: len = rndn(300000) + 1; break;
++                }
++                if (len > S) len = S;
++                off = (rndn(4) == 0) ? S - len : rndn(S - len + 1);       /* some end exactly at EOF */
++                if (rndn(8) == 0) off &= ~4095ull;
++                if (off + len > S) off = S - len;
++                s[i].file = fi; s[i].off = off; s[i].len = len; s[i].dst = got + (size_t)i * MAXL;
++                if (rndn(10) == 0) s[i].len = 0;
++            }
++            int rc = sn_dr_readv(d, s, n);
++            CHECK(rc == 0, "%s readv rc it=%d", MODES[mi].name, it);
++            for (int i = 0; i < n && rc == 0; i++) {
++                if (!s[i].len) continue;
++                ref_read(rf[s[i].file], s[i].off, ref, s[i].len);
++                CHECK(memcmp(ref, s[i].dst, (size_t)s[i].len) == 0, "%s bytes differ it=%d seg=%d off=%llu len=%llu", MODES[mi].name, it, i,
++                      (unsigned long long)s[i].off, (unsigned long long)s[i].len);
++            }
++        }
++        sn_dr_seg bad = { 0, (uint64_t)sz[0] - 10, got, 20 };       /* past EOF must fail */
++        CHECK(sn_dr_readv(d, &bad, 1) == -1, "%s past-EOF read must fail", MODES[mi].name);
++        sn_dr_seg bad2 = { 1, (uint64_t)sz[1] + 8192, got, 4096 };
++        CHECK(sn_dr_readv(d, &bad2, 1) == -1, "%s beyond-EOF read must fail", MODES[mi].name);
++        printf("  %-18s %s: align %u, %d batches, %s\n", MODES[mi].name, tag, sn_dr_align(d), iters, fails == f0 ? "identical" : "MISMATCH");
++        sn_dr_close(d);
++    }
++    apply_mode(&MODES[0]);
++    free(got); free(ref); fclose(rf[0]); fclose(rf[1]);
++}
++
++/* ------------------------------------------------------------------ pack sites */
++
++static uint64_t fnv(uint64_t h, const void *p, size_t n)
++{
++    const unsigned char *b = (const unsigned char *)p;
++    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
++    return h;
++}
++
++#define NOPS 12
++static const char *OPN[NOPS] = { "res_read_into A", "res_read_into B", "res_load A", "load_book B", "expand A", "expand raw C",
++                                 "expand_book B", "pq_rows A", "pqk_rows A", "raw_read16 C", "raw_rows C", "rawk_rows C" };
++
++/* Run every converted read site once; h[k] = hash of op k's output (0 = op failed). */
++static void run_sites(const sn_pack *p, sn_rd *r, const sn_tensor *A, const sn_tensor *B, const sn_tensor *C, uint64_t *h)
++{
++    uint64_t H0 = 0xcbf29ce484222325ull;
++    for (int k = 0; k < NOPS; k++) h[k] = 0;
++    float *book = (float *)malloc((size_t)p->book_floats * 4);
++    const sn_tensor *T2[2] = { A, B };
++    for (int k = 0; k < 2; k++) {
++        const sn_tensor *t = T2[k]; if (!t) continue;
++        uint8_t *idx = (uint8_t *)malloc((size_t)(t->nblocks * p->nsub)); uint16_t *mn = (uint16_t *)malloc((size_t)t->nblocks * 2), *sc = (uint16_t *)malloc((size_t)t->nblocks * 2);
++        if (sn_res_read_into(p, r, t, idx, mn, sc, book) == 0)
++            h[k] = fnv(fnv(fnv(fnv(H0, idx, (size_t)(t->nblocks * p->nsub)), mn, (size_t)t->nblocks * 2), sc, (size_t)t->nblocks * 2), book, (size_t)p->book_floats * 4);
++        free(idx); free(mn); free(sc);
++    }
++    if (A) { sn_pq_res res; if (sn_res_load(p, r, A, &res) == 0) { h[2] = fnv(fnv(fnv(fnv(H0, res.idx, (size_t)(res.nblocks * p->nsub)), res.mn, (size_t)res.nblocks * 2), res.sc, (size_t)res.nblocks * 2), res.book, (size_t)p->book_floats * 4); sn_res_free(&res); } }
++    if (B && sn_load_book(p, r, B, book) == 0) h[3] = fnv(H0, book, (size_t)p->book_floats * 4);
++    if (A) {
++        uint64_t first = A->count / 7 + 3, n = A->count / 3; float *o = (float *)malloc((size_t)n * 4);
++        if (sn_expand(p, r, A, first, n, o) == 0) h[4] = fnv(H0, o, (size_t)n * 4);
++        free(o);
++    }
++    if (C) {
++        uint64_t first = C->count / 5 + 1, n = C->count / 2; float *o = (float *)malloc((size_t)n * 4);
++        if (sn_expand(p, r, C, first, n, o) == 0) h[5] = fnv(H0, o, (size_t)n * 4);
++        free(o);
++    }
++    if (B && sn_load_book(p, r, B, book) == 0) {
++        uint64_t first = B->count / 9, n = B->count - B->count / 9 - B->count / 13; float *o = (float *)malloc((size_t)n * 4);
++        if (sn_expand_book(p, r, B, book, first, n, o) == 0) h[6] = fnv(H0, o, (size_t)n * 4);
++        free(o);
++    }
++    if (A && A->cols && !(A->cols & 3) && sn_load_book(p, r, A, book) == 0) {
++        int cols = (int)A->cols, rows = (int)(A->count / cols), r0 = rows > 10 ? 3 : 0, r1 = rows > 10 ? rows - 2 : rows;
++        float *x = (float *)malloc((size_t)cols * 4 * 2); double *P = (double *)malloc((size_t)(cols + 1) * 8 * 2);
++        float *y = (float *)malloc((size_t)rows * 4 * 2);
++        for (int v = 0; v < 2; v++) { P[(size_t)v * (cols + 1)] = 0; for (int j = 0; j < cols; j++) { x[(size_t)v * cols + j] = (float)((int)rndn(2001) - 1000) / 1000.0f; P[(size_t)v * (cols + 1) + j + 1] = P[(size_t)v * (cols + 1) + j] + x[(size_t)v * cols + j]; } }
++        if (sn_pq_rows(p, r, A, book, cols, x, P, r0, r1, y) == 0) h[7] = fnv(H0, y, (size_t)(r1 - r0) * 4);
++        sn_mv mv = SN_MV_INIT(2);
++        for (int v = 0; v < 2; v++) { mv.x[v] = x + (size_t)v * cols; mv.P[v] = P + (size_t)v * (cols + 1); mv.y[v] = y + (size_t)v * rows; }
++        if (sn_pqk_rows(p, r, A, book, cols, &mv, r0, r1) == 0) h[8] = fnv(fnv(H0, y, (size_t)(r1 - r0) * 4), y + rows, (size_t)(r1 - r0) * 4);
++        free(x); free(P); free(y);
++    }
++    if (C) {
++        uint64_t first = C->count / 8, n = C->count / 2; uint16_t *o = (uint16_t *)malloc((size_t)n * 2);
++        if (sn_raw_read16(p, r, C, first, n, o) == 0) h[9] = fnv(H0, o, (size_t)n * 2);
++        free(o);
++        int cols = (int)C->cols, rows = cols ? (int)(C->count / cols) : 0;
++        if (cols > 0 && rows > 4) {
++            float *x = (float *)malloc((size_t)cols * 4), *y = (float *)malloc((size_t)rows * 4);
++            for (int j = 0; j < cols; j++) x[j] = (float)((int)rndn(2001) - 1000) / 1000.0f;
++            if (sn_raw_rows(p, r, C, cols, x, 1, rows - 1, y) == 0) h[10] = fnv(H0, y, (size_t)(rows - 2) * 4);
++            sn_mv mv = SN_MV_INIT(1); mv.x[0] = x; mv.y[0] = y;
++            if (sn_rawk_rows(p, r, C, cols, &mv, 1, rows - 1) == 0) h[11] = fnv(H0, y, (size_t)(rows - 2) * 4);
++            free(x); free(y);
++        }
++    }
++    free(book);
++}
++
++static void compare_modes(const sn_pack *p, const sn_tensor *A, const sn_tensor *B, const sn_tensor *C, const char *tag)
++{
++    uint64_t h0[NOPS], h[NOPS];
++    uint64_t seed = rs;
++    for (int mi = 0; mi < NFLAGMODES; mi++) {
++        apply_mode(&MODES[mi]);
++        sn_rd r;
++        if (sn_rd_open(p, &r) != 0) { CHECK(0, "sn_rd_open %s", MODES[mi].name); continue; }
++        int active = r.dr != NULL;
++        rs = seed;                                         /* same x vectors in every mode */
++        run_sites(p, &r, A, B, C, mi == 0 ? h0 : h);
++        sn_rd_close(&r);
++        if (mi == 0) {
++            for (int k = 0; k < NOPS; k++) {
++                int need = (k <= 1 && (k ? B : A)) || (k == 2 && A) || ((k == 3 || k == 6) && B) || (k == 4 && A) || (k == 5 && C) || ((k == 7 || k == 8) && A && A->cols && !(A->cols & 3)) || (k >= 9 && C);
++                if (k >= 10 && C && (!C->cols || C->count / C->cols <= 4)) need = 0;
++                CHECK(!need || h0[k] != 0, "%s: %s failed with flags off", tag, OPN[k]);
++            }
++            continue;
++        }
++        int bad = 0;
++        for (int k = 0; k < NOPS; k++) if (h[k] != h0[k]) { bad++; CHECK(0, "%s %s: %s hash %016llx vs off %016llx", tag, MODES[mi].name, OPN[k], (unsigned long long)h[k], (unsigned long long)h0[k]); }
++        printf("  %-18s %s: reader %s, %d ops %s\n", MODES[mi].name, tag, active ? "on" : "off(stdio)", NOPS, bad ? "MISMATCH" : "identical to flags-off");
++    }
++    apply_mode(&MODES[0]);
++}
++
++static int wfile(const char *path, const unsigned char *b, size_t n)
++{
++    FILE *f = fopen(path, "wb"); if (!f) return -1;
++    int ok = fwrite(b, 1, n, f) == n; return (fclose(f) == 0 && ok) ? 0 : -1;
++}
++
++static uint16_t sane_half(void) { return (uint16_t)(0x2c00u + rndn(0x0fffu)) | (uint16_t)(rndn(2) << 15); }
++
++static void test_fake_pack(const char *dir)
++{
++    sn_pack p; memset(&p, 0, sizeof(p));
++    char prefix[1024]; snprintf(prefix, sizeof(prefix), "%s/fakepack", dir);
++    p.prefix = prefix; p.block = 256; p.pq_d = 4; p.nsub = 64; p.entries = 256; p.book_floats = 65536;
++    p.body_off = 777; p.tot_blocks = 24000;
++    sn_tensor t[3]; memset(t, 0, sizeof(t));
++    t[0].name = (char *)"A"; t[0].block0 = 1111; t[0].nblocks = 12000; t[0].count = 12000ull * 256; t[0].cols = 1024; t[0].book_off = 501;
++    t[1].name = (char *)"B"; t[1].block0 = 13111; t[1].nblocks = 10000; t[1].count = 10000ull * 256 - 100; t[1].cols = 2556; t[1].book_off = 501 + 2 * 262144;
++    t[2].name = (char *)"C"; t[2].raw = 1; t[2].raw_off = p.body_off + p.tot_blocks * 68 + 13; t[2].count = 600000; t[2].cols = 1000;
++    size_t nq2 = (size_t)(t[2].raw_off + t[2].count * 2 + 2049), nbk = 501 + 3 * 262144 + 77;
++    unsigned char *a = (unsigned char *)malloc(nq2), *b = (unsigned char *)malloc(nbk);
++    for (size_t i = 0; i < nq2; i++) a[i] = (unsigned char)rnd();
++    uint16_t *ms = (uint16_t *)(void *)(a + p.body_off + p.tot_blocks * 64);   /* mn and sc regions */
++    for (uint64_t i = 0; i < 2 * p.tot_blocks; i++) { uint16_t v = sane_half(); memcpy((unsigned char *)ms + i * 2, &v, 2); }
++    for (uint64_t i = 0; i < t[2].count; i++) { uint16_t v = sane_half(); memcpy(a + t[2].raw_off + i * 2, &v, 2); }
++    for (size_t i = 0; i < nbk; i++) b[i] = (unsigned char)rnd();
++    for (size_t i = 501; i + 4 <= 501 + 3 * 262144; i += 4) { float v = (float)((int)rndn(20001) - 10000) / 10000.0f; memcpy(b + i, &v, 4); }
++    char p0[1100], p1[1100];
++    snprintf(p0, sizeof(p0), "%s.nq2", prefix); snprintf(p1, sizeof(p1), "%s.nq2book", prefix);
++    if (wfile(p0, a, nq2) || wfile(p1, b, nbk)) { CHECK(0, "cannot write fixtures in %s", dir); free(a); free(b); return; }
++    free(a); free(b);
++    printf("reader vs fread (%s):\n", dir);
++    reader_vs_fread(p0, p1, 400, "fixture");
++    printf("pack read sites (%s):\n", dir);
++    compare_modes(&p, &t[0], &t[1], &t[2], "fake pack");
++    remove(p0); remove(p1);
++}
++
++static void init_lut(void) { for (uint32_t i = 0; i < 65536; i++) sn_f16_lut[i] = sn_f16_to_f32((uint16_t)i); }
++
++int main(int argc, char **argv)
++{
++    init_lut();
++    test_logic();
++    if (argc >= 3 && !strcmp(argv[1], "--file")) {
++        int n = argc >= 4 ? atoi(argv[3]) : 200;
++        printf("reader vs fread, read-only (%s):\n", argv[2]);
++        reader_vs_fread(argv[2], argv[2], n, "file");
++    } else if (argc >= 4 && !strcmp(argv[1], "--pack")) {
++        int n = argc >= 5 ? atoi(argv[4]) : 16;
++        sn_pack p;
++        if (sn_pack_open(&p, argv[2], argv[3]) != 0) { fprintf(stderr, "cannot open pack\n"); return 2; }
++        const sn_tensor *raws[64]; int nr = 0;
++        for (int i = 0; i < p.n && nr < 64; i++) if (p.t[i].raw && p.t[i].count < (8u << 20) && p.t[i].cols) raws[nr++] = &p.t[i];
++        printf("pack read sites, read-only (%s, %d tensors):\n", argv[2], p.n);
++        for (int k = 0; k < n; k++) {
++            const sn_tensor *A = NULL, *B = NULL, *C = nr ? raws[rndn((uint64_t)nr)] : NULL;
++            for (int tries = 0; tries < 10000 && (!A || !B); tries++) {
++                const sn_tensor *t = &p.t[rndn((uint64_t)p.n)];
++                if (t->raw || t->count > (16u << 20)) continue;          /* expert-sized tensors */
++                if (!A) A = t; else B = t;
++            }
++            char tag[64]; snprintf(tag, sizeof(tag), "pack set %d", k);
++            compare_modes(&p, A, B, C, tag);
++        }
++        sn_pack_close(&p);
++    } else if (argc >= 2) {
++        test_fake_pack(argv[1]);
++    }
++    printf("%s: %d checks, %d failures\n", fails ? "FAILED" : "PASSED", checks, fails);
++    return fails ? 1 : 0;
++}

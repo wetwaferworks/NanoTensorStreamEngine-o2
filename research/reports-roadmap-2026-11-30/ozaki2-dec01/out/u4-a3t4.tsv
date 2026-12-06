@@ -1,0 +1,2 @@
+base	start=0	tune_nll=456.691305	tune_tok=324	tune_first=49/139	tune_all=44/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1360.4	hash=8db9f55f7ff5f1ed	wl2=0.00000
+u4	start=0	tune_nll=195.570968	tune_tok=324	tune_first=122/139	tune_all=116/139	hold_nll=0.000000	hold_tok=0	hold_first=0/0	hold_all=0/0	sec=1495.4	hash=66c10535c8e32a22	wl2=0.12188

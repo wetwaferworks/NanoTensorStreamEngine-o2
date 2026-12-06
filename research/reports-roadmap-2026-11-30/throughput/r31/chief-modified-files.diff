@@ -1,0 +1,253 @@
+--- a/supernemo/src/sn_pack.h
++++ b/supernemo/src/sn_pack.h
+@@ -19,6 +19,8 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ 
++#include "sn_dread.h"
++
+ typedef struct {
+     char *name;
+     int raw;                 /* 1: raw float16 section, 0: packed */
+@@ -41,7 +43,8 @@
+     int ht_cap;
+ } sn_pack;
+ 
+-typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL */
++typedef struct { FILE *fs, *fb; void *fs_buf, *fb_buf; sn_dr *dr; } sn_rd;  /* fs_buf/fb_buf: large stdio buffers when SN_XS_BIGREAD=1, else NULL;
++                                                                            dr: unbuffered overlapped reader when SN_XS_DIRECT=1, else NULL */
+ 
+ /* Returns 0 on success; on failure prints a plain reason to stderr. */
+ int sn_pack_open(sn_pack *p, const char *prefix, const char *shapes_tsv);
+@@ -51,6 +54,12 @@
+ int sn_rd_open(const sn_pack *p, sn_rd *r);
+ void sn_rd_close(sn_rd *r);
+ 
++/* Through r->dr (must be non-NULL): read nb blocks from global block g0 of the packed index body
++ * (idx nb*nsub bytes, mn and sc nb*2 bytes each) and, if book is not NULL, tensor t's book,
++ * all issued as one batch. Same bytes as the seek+fread path. Returns 0 or -1. */
++int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++                  uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book);
++
+ /* Expand weights [first, first+n) of tensor t to float32 in out.
+  * Packed tensors reconstruct w = mn + sc * book[sub][idx][i]; raw tensors
+  * widen float16. Returns 0 or -1 (range error, short read). */
+--- a/supernemo/src/sn_pack.c
++++ b/supernemo/src/sn_pack.c
+@@ -320,7 +320,7 @@
+ static FILE *sn_rd_fopen(const char *path)
+ {
+ #ifdef _WIN32
+-    if (sn_rd_flag_on("SN_XS_BIGREAD")) {
++    if (sn_rd_flag_on("SN_XS_BIGREAD") || sn_rd_flag_on("SN_XS_SEQSCAN")) {   /* SN_XS_SEQSCAN=1: this open only, no big buffer */
+         HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+             NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+         if (h == INVALID_HANDLE_VALUE) return NULL;
+@@ -345,16 +345,20 @@
+ 
+ int sn_rd_open(const sn_pack *p, sn_rd *r)
+ {
+-    char path[1100];
++    char path[1100], bpath[1100];
+     r->fs = r->fb = NULL;
+     r->fs_buf = r->fb_buf = NULL;
++    r->dr = NULL;
+     snprintf(path, sizeof(path), "%s.nq2", p->prefix);
+     r->fs = sn_rd_fopen(path);
+-    snprintf(path, sizeof(path), "%s.nq2book", p->prefix);
+-    r->fb = sn_rd_fopen(path);
++    snprintf(bpath, sizeof(bpath), "%s.nq2book", p->prefix);
++    r->fb = sn_rd_fopen(bpath);
+     if (!r->fs || !r->fb) { sn_rd_close(r); return -1; }
+     sn_rd_set_bigbuf(r->fs, &r->fs_buf);
+     sn_rd_set_bigbuf(r->fb, &r->fb_buf);
++    /* SN_XS_DIRECT=1 (default off): unbuffered, sector-aligned, overlapped 2 MiB reads at queue depth
++     * SN_XS_DIRECT_QD (default 8) for the pack reads below (see sn_dread.h). NULL when off: stdio path unchanged. */
++    if (sn_dr_flag("SN_XS_DIRECT")) r->dr = sn_dr_open(path, bpath, 1, 1, sn_dr_env_qd());
+     return 0;
+ }
+ 
+@@ -365,6 +369,21 @@
+     r->fs = r->fb = NULL;
+     free(r->fs_buf); free(r->fb_buf);
+     r->fs_buf = r->fb_buf = NULL;
++    sn_dr_close(r->dr);
++    r->dr = NULL;
++}
++
++int sn_rd_pq_read(const sn_pack *p, sn_rd *r, const sn_tensor *t, uint64_t g0, uint64_t nb,
++                  uint8_t *idx, uint16_t *mn, uint16_t *sc, float *book)
++{
++    if (!r->dr) return -1;
++    sn_dr_seg s[4];
++    int n = 0;
++    s[n].file = 0; s[n].off = p->body_off + g0 * p->nsub;                         s[n].dst = idx; s[n].len = nb * p->nsub; n++;
++    s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * p->nsub + g0 * 2;     s[n].dst = mn;  s[n].len = nb * 2; n++;
++    s[n].file = 0; s[n].off = p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2; s[n].dst = sc; s[n].len = nb * 2; n++;
++    if (book) { s[n].file = 1; s[n].off = t->book_off; s[n].dst = book; s[n].len = p->book_floats * 4; n++; }
++    return sn_dr_readv(r->dr, s, n);
+ }
+ 
+ int sn_expand(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+@@ -375,7 +394,8 @@
+     if (t->raw) {
+         uint16_t *tmp = (uint16_t *)malloc(n * 2);
+         if (!tmp) return -1;
+-        if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(tmp, 2, n, r->fs) != n) { free(tmp); return -1; }
++        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, tmp, n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { free(tmp); return -1; } }
++        else if (seek64(r->fs, t->raw_off + first * 2) != 0 || fread(tmp, 2, n, r->fs) != n) { free(tmp); return -1; }
+         for (uint64_t i = 0; i < n; i++) out[i] = sn_f16_to_f32(tmp[i]);
+         free(tmp);
+         return 0;
+@@ -391,10 +411,13 @@
+     float *blk = (float *)malloc((size_t)B * 4);
+     if (!idx || !mn || !sc || !book || !blk) { free(idx); free(mn); free(sc); free(book); free(blk); return -1; }
+     int rc = 0;
++    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, book);
++    else {
+     if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
+     if (!rc && (seek64(r->fb, t->book_off) != 0 || fread(book, 4, p->book_floats, r->fb) != p->book_floats)) rc = -1;
++    }
+     if (!rc) {
+         for (uint64_t b = 0; b < nbk; b++) {
+             float m = sn_f16_to_f32(mn[b]), s = sn_f16_to_f32(sc[b]);
+@@ -420,11 +443,13 @@
+ int sn_load_book(const sn_pack *p, sn_rd *r, const sn_tensor *t, float *book)
+ {
+     if (t->raw) return -1;
++    if (r->dr) { sn_dr_seg s = { 1, t->book_off, book, p->book_floats * 4 }; return sn_dr_readv(r->dr, &s, 1); }
+     if (seek64(r->fb, t->book_off) != 0) return -1;
+     return fread(book, 4, p->book_floats, r->fb) == p->book_floats ? 0 : -1;
+ }
+ 
+ #define SN_SLAB 1024u
++#define SN_SLAB_DR 16384u   /* SN_XS_DIRECT: 1 MiB idx per slab read (unbuffered reads get no OS read-ahead); same arithmetic order */
+ 
+ int sn_pq_rows(const sn_pack *p, sn_rd *r, const sn_tensor *t,
+                const float *book, int cols, const float *x, const double *P,
+@@ -436,17 +461,21 @@
+     const uint64_t flat0 = (uint64_t)r0 * (uint64_t)cols;
+     const uint64_t flat1 = (uint64_t)r1 * (uint64_t)cols;
+     const uint64_t b_lo = flat0 / B, b_hi = (flat1 + B - 1) / B;
+-    uint8_t *idx = (uint8_t *)malloc((size_t)SN_SLAB * nsub);
+-    uint16_t *mn = (uint16_t *)malloc(SN_SLAB * 2), *sc = (uint16_t *)malloc(SN_SLAB * 2);
++    const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
++    uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
++    uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);
+     if (!idx || !mn || !sc) { free(idx); free(mn); free(sc); return -1; }
+     int rc = 0;
+     double acc = 0.0;
+-    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += SN_SLAB) {
+-        uint64_t be = bs + SN_SLAB < b_hi ? bs + SN_SLAB : b_hi, nb = be - bs;
++    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
++        uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
+         uint64_t g0 = t->block0 + bs;
++        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
++        else {
+         if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nb, r->fs) != nb) { rc = -1; break; }
++        }
+         for (uint64_t b = 0; b < nb; b++) {
+             const uint64_t bf0 = (bs + b) * B;
+             uint64_t cur = bf0 > flat0 ? bf0 : flat0;
+@@ -488,7 +517,8 @@
+     for (int a = r0; a < r1 && !rc; a += rows_per) {
+         int b = a + rows_per < r1 ? a + rows_per : r1;
+         size_t n = (size_t)(b - a) * (size_t)cols;
+-        if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
++        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
++        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
+         for (int row = a; row < b; row++) {
+             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
+             double acc = 0.0;
+@@ -504,6 +534,7 @@
+ {
+     (void)p;
+     if (!t->raw || first + n > t->count) return -1;
++    if (r->dr) { sn_dr_seg s = { 0, t->raw_off + first * 2, out, n * 2 }; return sn_dr_readv(r->dr, &s, 1); }
+     if (seek64(r->fs, t->raw_off + first * 2) != 0) return -1;
+     return fread(out, 2, n, r->fs) == n ? 0 : -1;
+ }
+@@ -536,9 +567,12 @@
+     float *blk = (float *)malloc((size_t)B * 4);
+     if (!idx || !mn || !sc || !blk) { free(idx); free(mn); free(sc); free(blk); return -1; }
+     int rc = 0;
++    if (r->dr) rc = sn_rd_pq_read(p, r, t, g0, nbk, idx, mn, sc, NULL);
++    else {
+     if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, nbk, r->fs) != nbk) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, nbk, r->fs) != nbk)) rc = -1;
+     if (!rc && (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, nbk, r->fs) != nbk)) rc = -1;
++    }
+     if (!rc) {
+         for (uint64_t b = 0; b < nbk; b++) {
+             float m = sn_f16_to_f32(mn[b]), sv = sn_f16_to_f32(sc[b]);
+--- a/supernemo/src/sn_pqk.c
++++ b/supernemo/src/sn_pqk.c
+@@ -4,6 +4,7 @@
+ #include <string.h>
+ 
+ #define SN_SLAB 1024u
++#define SN_SLAB_DR 16384u   /* SN_XS_DIRECT: 1 MiB idx per slab read (unbuffered reads get no OS read-ahead); same arithmetic order */
+ 
+ static int seek64(FILE *f, uint64_t off)
+ {
+@@ -40,10 +41,13 @@
+     out->sc = (uint16_t *)malloc((size_t)nb * 2);
+     out->book = (float *)malloc((size_t)p->book_floats * 4);
+     int ok = out->idx && out->mn && out->sc && out->book;
++    if (ok && rd->dr) ok = sn_rd_pq_read(p, rd, t, g0, nb, out->idx, out->mn, out->sc, out->book) == 0;
++    else {
+     if (ok) ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(out->idx, p->nsub, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(out->mn, 2, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(out->sc, 2, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = sn_load_book(p, rd, t, out->book) == 0;
++    }
+     if (!ok) { sn_res_free(out); return -1; }
+     out->bytes = sn_res_bytes(p, t);
+     return 0;
+@@ -54,6 +58,7 @@
+ {
+     if (t->raw || p->pq_d != 4) return -1;
+     uint64_t nb = t->nblocks, g0 = t->block0;
++    if (rd->dr) return sn_rd_pq_read(p, rd, t, g0, nb, idx, mn, sc, book) == 0 ? 0 : -1;
+     int ok = seek64(rd->fs, p->body_off + g0 * p->nsub) == 0 && fread(idx, p->nsub, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * p->nsub + g0 * 2) == 0 && fread(mn, 2, (size_t)nb, rd->fs) == nb;
+     if (ok) ok = seek64(rd->fs, p->body_off + p->tot_blocks * (p->nsub + 2ull) + g0 * 2) == 0 && fread(sc, 2, (size_t)nb, rd->fs) == nb;
+@@ -210,16 +215,20 @@
+     if (pqk_init(&S, p, t, book, cols, mv, r0, r1) != 0) return -1;
+     const uint32_t B = p->block, nsub = p->nsub;
+     const uint64_t b_lo = S.flat0 / B, b_hi = (S.flat1 + B - 1) / B;
+-    uint8_t *idx = (uint8_t *)malloc((size_t)SN_SLAB * nsub);
+-    uint16_t *mn = (uint16_t *)malloc(SN_SLAB * 2), *sc = (uint16_t *)malloc(SN_SLAB * 2);
++    const uint64_t slab = r->dr ? SN_SLAB_DR : SN_SLAB;
++    uint8_t *idx = (uint8_t *)malloc((size_t)slab * nsub);
++    uint16_t *mn = (uint16_t *)malloc((size_t)slab * 2), *sc = (uint16_t *)malloc((size_t)slab * 2);
+     if (!idx || !mn || !sc) { free(idx); free(mn); free(sc); return -1; }
+     int rc = 0;
+-    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += SN_SLAB) {
+-        uint64_t be = bs + SN_SLAB < b_hi ? bs + SN_SLAB : b_hi, nb = be - bs;
++    for (uint64_t bs = b_lo; bs < b_hi && !rc; bs += slab) {
++        uint64_t be = bs + slab < b_hi ? bs + slab : b_hi, nb = be - bs;
+         uint64_t g0 = t->block0 + bs;
++        if (r->dr) { if (sn_rd_pq_read(p, r, t, g0, nb, idx, mn, sc, NULL) != 0) { rc = -1; break; } }
++        else {
+         if (seek64(r->fs, p->body_off + g0 * nsub) != 0 || fread(idx, nsub, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * nsub + g0 * 2) != 0 || fread(mn, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
+         if (seek64(r->fs, p->body_off + p->tot_blocks * (nsub + 2ull) + g0 * 2) != 0 || fread(sc, 2, (size_t)nb, r->fs) != nb) { rc = -1; break; }
++        }
+         pqk_blocks(&S, bs, nb, idx, mn, sc);
+     }
+     free(idx); free(mn); free(sc);
+@@ -237,7 +246,8 @@
+     for (int a = r0; a < r1 && !rc; a += rows_per) {
+         int b = a + rows_per < r1 ? a + rows_per : r1;
+         size_t n = (size_t)(b - a) * (size_t)cols;
+-        if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
++        if (r->dr) { sn_dr_seg s = { 0, t->raw_off + (uint64_t)a * (uint64_t)cols * 2, buf, (uint64_t)n * 2 }; if (sn_dr_readv(r->dr, &s, 1) != 0) { rc = -1; break; } }
++        else if (seek64(r->fs, t->raw_off + (uint64_t)a * (uint64_t)cols * 2) != 0 || fread(buf, 2, n, r->fs) != n) { rc = -1; break; }
+         for (int row = a; row < b; row++) {
+             const uint16_t *w = buf + (size_t)(row - a) * (size_t)cols;
+             for (int v = 0; v < mv->nv; v++) {

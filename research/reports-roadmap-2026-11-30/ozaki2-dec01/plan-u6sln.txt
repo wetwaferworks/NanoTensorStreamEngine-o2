@@ -1,0 +1,2 @@
+base base
+u6sln U6:class:in_proj+U6:class:out_proj+U6:class:up_proj+U6:class:down_proj+U6:class:attn

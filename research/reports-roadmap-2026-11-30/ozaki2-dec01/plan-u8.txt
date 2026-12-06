@@ -1,0 +1,2 @@
+base base
+u8 U8:class:in_proj+U8:class:out_proj+U8:class:up_proj+U8:class:down_proj+U8:class:attn

@@ -1,0 +1,3 @@
+base base
+o2b_f1 P0:class:out_proj+P0:class:up_proj+P0:class:down_proj+P0:class:attn+P1:class:in_proj
+o2b_f2 U4:class:out_proj+U4:class:up_proj+U4:class:down_proj+U4:class:attn+P1:class:in_proj

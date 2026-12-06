@@ -1,0 +1,12 @@
+# sha-sln-2026-12-01.txt ? read-only verification, Mr Data, 1 Dec 2026 4:40 PM ET
+# Packs were not written or opened for write. Get-FileHash SHA256 vs Cortana and SHA256SUMS.txt.
+U4 sln  D:\scratch\ntse-o2-2026-11-27\build\ozaki2\packs\sln\nemo9b-u4-search-lattice-neg.nq2
+  measured  10B693F6B63CC91849B9759A851BDD1E780CDF441923D6CD4FE8168E4A01B23B
+  Cortana   10b693f6b63cc91849b9759a851bdd1e780cdf441923d6cd4fe8168e4a01b23b
+  SUMS file 10b693f6b63cc91849b9759a851bdd1e780cdf441923d6cd4fe8168e4a01b23b
+  result    MATCH  (3980015360 bytes, 4:29:32 PM ET)
+U6 sln  D:\scratch\ntse-o2-2026-11-27\build\ozaki2\packs\sln\nemo9b-u6-search-lattice-neg.nq2
+  measured  AB34F660F5A74ECE7190167E7D10306208B12E4725A42086C009EACD2ACB9F26
+  Cortana   ab34f660f5a74ece7190167e7d10306208b12e4725a42086c009eacd2acb9f26
+  SUMS file ab34f660f5a74ece7190167e7d10306208b12e4725a42086c009eacd2acb9f26
+  result    MATCH  (5909712640 bytes, 4:29:32 PM ET)

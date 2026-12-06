@@ -1,0 +1,5 @@
+base base
+ref ref
+p_u4m P0:class:in_proj+P0:class:out_proj+P0:class:up_proj+P0:class:down_proj+P0:class:attn
+p_u6m P1:class:in_proj+P1:class:out_proj+P1:class:up_proj+P1:class:down_proj+P1:class:attn
+m4_s5in U4:class:out_proj+U4:class:up_proj+U4:class:down_proj+U4:class:attn+P2:class:in_proj

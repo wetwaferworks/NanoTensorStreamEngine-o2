@@ -1,0 +1,17 @@
+# Relaunch the MDTE-16 grader after Chief's build-int8.bat and GUI smoke turn.
+# Written 2026-12-01 9:58 PM ET (America/New_York). Grader PID 34232 was idle
+# (no ln_retain child) and was stopped so it cannot start u8-term4.
+#
+# Same as the prior launch, except -AfterPid 20516 is omitted: that baseline
+# driver has already exited, and reusing a recycled PID would hang the waiter.
+# -IgnoreIdle is unchanged. The queue is unchanged: .done stamps skip finished
+# 1.1 jobs, so the first work is u8-term4, then u8-a3t4, u8-term1, then U4 sln,
+# U6 sln, and o2b. Hidden, BelowNormal. Do not lower the start lines.
+# Delete PAUSE in this folder if it is still present, or the monitor will
+# treat a running reader as already paused (it does not block a new start).
+
+$W = 'D:\scratch\ntse-o2-2026-11-27\reports-roadmap-2026-11-30\ozaki2-dec01'
+$p = Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$W\run-grade.ps1",'-IgnoreIdle')
+$null = $p.Handle
+$p.PriorityClass = 'BelowNormal'
+"grader relaunched PID=$($p.Id) pri=$($p.PriorityClass)"

@@ -1,0 +1,4 @@
+# lanef group A packs, verified read-only 2026-12-01 18:04 ET (TheWorkstation)
+# Get-FileHash SHA256, compared to Cortana and to packs\lanef\SHA256SUMS.txt
+7352062dc8cbe9011c0b89760a8b8fb0d3d18f986142878105a399db40475a22  1755616256  nemo9b-s5-r14-search-only-in_proj.nq2  MATCH (P1, S5:1/4 in_proj)
+74031cb12487a2b1bd84ee5fc93f92c2cba1662f9ee05f6b727ebce57d08a6f8  3980015360  nemo9b-u4m-search.nq2  MATCH (P0 U4M; pk_check generation e92b006712353076, 120 tensors)

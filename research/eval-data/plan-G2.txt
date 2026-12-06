@@ -1,0 +1,2 @@
+base base
+mm4_s5in P0:class:out_proj+P0:class:up_proj+P0:class:down_proj+P0:class:attn+P2:class:in_proj

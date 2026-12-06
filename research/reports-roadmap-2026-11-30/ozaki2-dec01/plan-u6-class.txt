@@ -1,0 +1,5 @@
+u6_only_in_proj U6:class:in_proj+class:out_proj+class:up_proj+class:down_proj+class:attn
+u6_only_out_proj U6:class:out_proj+class:in_proj+class:up_proj+class:down_proj+class:attn
+u6_only_up_proj U6:class:up_proj+class:in_proj+class:out_proj+class:down_proj+class:attn
+u6_only_down_proj U6:class:down_proj+class:in_proj+class:out_proj+class:up_proj+class:attn
+u6_only_attn U6:class:attn+class:in_proj+class:out_proj+class:up_proj+class:down_proj

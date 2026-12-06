@@ -1,0 +1,4 @@
+# method-2 plan built from sw-L00..sw-L19 (20 layers swept); top 2 by mean KL go raw
+encoder.layers.6. raw
+encoder.layers.16. raw
+# every other scope tensor: m1-8 state (d 8 K 256, act fit, GPTQ, refit 20, scale refit)
