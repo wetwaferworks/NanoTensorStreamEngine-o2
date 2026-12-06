@@ -7,6 +7,9 @@
  *     (strtol stopped at 2 GiB on Windows, so later tensors were dropped).
  *   - the sequence is sized from the prompt (up to MAXPOS), not a fixed 80.
  *   - generation also stops on <|eom|> (end of message), not only <|eot|>.
+ *   - fast path: fused U-pack kernels and planned direct reads (see the
+ *     block above gemm_multi). --no-fused and --no-direct-io turn them off.
+ *     --dump-logits FILE writes the next-token logits after prefill.
  * The original header follows.
  * * nq2_glimmer_infer.c - forward inference for the Muse Glimmer 30B TEXT
  * model, pure C, built for pack-vs-bf16 validation of the NTSE U-packs.
@@ -82,6 +85,9 @@
  * switches: --threads N (default 4), --qk-scale F, --rope half|interleaved,
  *           --gate normed|raw
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
+#if defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
+#define _FILE_OFFSET_BITS 64   /* 64-bit off_t on MinGW: shard offsets pass 2 GiB */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -371,7 +377,8 @@ static void *gemm_worker(void *arg) {
     return NULL;
 }
 static int g_threads = 4;
-static void gemm(const wmat *W, const float **xs, float **ys, int nv) {
+/* the original decode-then-dot path (kept as is; --no-fused uses it everywhere) */
+static void gemm_orig(const wmat *W, const float **xs, float **ys, int nv) {
     int nt = g_threads; if (nt > W->rows) nt = W->rows; if (nt < 1) nt = 1;
     if (nt == 1) { gemm_job J = { W, xs, ys, nv, 0, W->rows }; gemm_worker(&J); return; }
     pthread_t th[64]; gemm_job J[64];
@@ -382,6 +389,278 @@ static void gemm(const wmat *W, const float **xs, float **ys, int nv) {
         pthread_create(&th[i], NULL, gemm_worker, &J[i]);
     }
     for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+}
+
+/* ================= fast path: fused kernels and planned reads ===========
+ * Two changes to how a packed weight matrix becomes y = W x, both measured
+ * on the workstation before they went in (research/mflashkv-2026-12-06):
+ *
+ * 1. Fused kernel (plusone/u_fused.h): dot products straight from the
+ *    packed codes, one scale per 128-wide group, AVX2 when the CPU has it.
+ *    Same math as decode-then-dot; the last bits can differ. --no-fused
+ *    returns to the original decode-then-dot path for every matrix.
+ *
+ * 2. Planned reads. A dense model reads every weight every token, in an
+ *    order known in advance, so the next blocks can be requested before
+ *    they are needed. Each thread keeps two block reads in flight and
+ *    computes on one while the other arrives ("issue early, finish before
+ *    use", the scheduling idea in MiniMax's MFlashKV paper, written here
+ *    from scratch for CPU reads). On Windows the pack is opened once with
+ *    FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED: reads go straight to
+ *    our buffers, do not push other programs out of the file cache, and
+ *    are not serialized on one handle. Elsewhere, and with --no-direct-io,
+ *    the same blocks are read with plain pread, one at a time.
+ *
+ * Matrices that share an input (q, k, v, gate; mlp gate and up) are swept
+ * as one, so there are fewer stops where every thread waits.
+ * Each sweep is cut into chunks. Every thread starts on its own chunk and
+ * then takes the next free chunk number from an atomic counter, so fast
+ * and slow cores finish together. Each row is still computed whole by one
+ * thread in a fixed order, so results do not depend on the thread count or
+ * on which thread took which chunk. No locks. */
+#include "plusone/u_fused.h"
+#include <stdatomic.h>
+static int g_fused = 1;
+static int g_direct = 1;
+static int g_avx2 = 0;
+#define FP_MAXT 64
+#ifndef FP_CHUNK_BYTES
+#define FP_CHUNK_BYTES ((size_t)4u << 20)   /* one read; two in flight per thread */
+#endif
+#define FP_CBYTES (FP_CHUNK_BYTES + 16384u)
+#define FP_SBYTES (FP_CHUNK_BYTES / 16u + 16384u)
+typedef struct { int m, r0, n; int pfd; uint64_t caoff, csz, cdelta, clen, saoff, ssz, sdelta, slen; } fp_chunk;
+/* Per-thread read slots: 0 and 1 carry the thread's own pipeline; 2 and 3
+ * carry lookahead reads that the main thread requests for the next sweep
+ * (alternating by sweep). Windows cancels a thread's reads when it exits,
+ * so lookahead reads come from the main thread, which does not. */
+#define FP_SLOTS 4
+typedef struct {
+    uint8_t *cbuf[FP_SLOTS], *sbuf[FP_SLOTS];
+#ifdef _WIN32
+    HANDLE ev[FP_SLOTS][2];
+    OVERLAPPED ov[FP_SLOTS][2];
+#endif
+    int inflight[FP_SLOTS];
+    int pend_valid[FP_SLOTS];
+    fp_chunk pend[FP_SLOTS];
+} fp_thread;
+static fp_thread g_fp[FP_MAXT];
+static int g_fp_ready = 0;
+static unsigned g_sweep = 0;
+#ifdef _WIN32
+static HANDLE g_dio = INVALID_HANDLE_VALUE;
+#endif
+static int g_dio_pfd = -1;           /* the pack fd the direct handle belongs to */
+
+static void *fp_alloc(size_t n) {
+#ifdef _WIN32
+    return VirtualAlloc(NULL, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void *p = NULL; if (posix_memalign(&p, 4096, n)) return NULL; return p;
+#endif
+}
+/* called once from the main thread before any sweep */
+static void fp_init_all(void) {
+    if (g_fp_ready) return;
+    int nt = g_threads < FP_MAXT ? g_threads : FP_MAXT;
+    for (int t = 0; t < nt; t++) {
+        fp_thread *T = &g_fp[t];
+        for (int s = 0; s < FP_SLOTS; s++) {
+            T->cbuf[s] = (uint8_t *)fp_alloc(FP_CBYTES); T->sbuf[s] = (uint8_t *)fp_alloc(FP_SBYTES);
+            if (!T->cbuf[s] || !T->sbuf[s]) { fprintf(stderr, "out of memory for read buffers\n"); exit(1); }
+#ifdef _WIN32
+            T->ev[s][0] = CreateEventW(NULL, TRUE, FALSE, NULL); T->ev[s][1] = CreateEventW(NULL, TRUE, FALSE, NULL);
+#endif
+        }
+    }
+    g_fp_ready = 1;
+}
+static int fp_usable(const wmat *W) {
+    return g_fused && W->ut && uf_ok(W->cols) && (size_t)(W->cols / UP_G) * up_gbytes(W->bits) <= FP_CHUNK_BYTES;
+}
+
+typedef struct { const wmat *W; float **ys; } fp_mat;
+/* One sweep: matrices stacked row-wise, cut into chunks numbered 0..nchunks-1.
+ * Chunks are FP_CHUNK_BYTES of rows (4 MB). */
+typedef struct { const fp_mat *mats; int nm; int crows[8]; int cfirst[9]; int nchunks; } fp_plan;
+typedef struct { const fp_mat *mats; int nm; const fp_mat *dummy; const float **xs; int nv; int tid; int la;
+                 const fp_plan *plan; atomic_int *next_chunk; } fp_job;
+
+static size_t fp_rowbytes(const wmat *W) { return (size_t)(W->cols / UP_G) * up_gbytes(W->bits); }
+static void fp_make_plan(fp_plan *P, const fp_mat *mats, int nm, int nt) {
+    size_t tot = 0; for (int m = 0; m < nm; m++) tot += (size_t)mats[m].W->rows * fp_rowbytes(mats[m].W);
+    /* this NVMe drive reads 4 MB requests markedly faster than 1-2 MB ones */
+    size_t target = FP_CHUNK_BYTES; (void)tot; (void)nt;
+    P->mats = mats; P->nm = nm; P->cfirst[0] = 0;
+    for (int m = 0; m < nm; m++) {
+        int cr = (int)(target / fp_rowbytes(mats[m].W)); if (cr < 1) cr = 1;
+        P->crows[m] = cr; P->cfirst[m + 1] = P->cfirst[m] + (mats[m].W->rows + cr - 1) / cr;
+    }
+    P->nchunks = P->cfirst[nm];
+}
+/* Plan chunk k: its rows and file ranges rounded out to 4 KiB, as direct reads need. */
+static void fp_plan_chunk(const fp_plan *P, int k, fp_chunk *c) {
+    int m = 0; while (m + 1 < P->nm && k >= P->cfirst[m + 1]) m++;
+    const wmat *W = P->mats[m].W;
+    int r0 = (k - P->cfirst[m]) * P->crows[m], nrow = P->crows[m]; if (r0 + nrow > W->rows) nrow = W->rows - r0;
+    c->m = m; c->r0 = r0; c->n = nrow; c->pfd = W->pfd;
+    int ng = W->cols / UP_G; uint64_t rb = (uint64_t)ng * up_gbytes(W->bits), sb = (uint64_t)ng * 2;
+    uint64_t co = W->ut->coff + (uint64_t)r0 * rb, so = W->ut->soff + (uint64_t)r0 * sb;
+    c->clen = (uint64_t)nrow * rb; c->slen = (uint64_t)nrow * sb;
+    c->caoff = co & ~4095ull; c->cdelta = co - c->caoff; c->csz = (c->cdelta + c->clen + 4095) & ~4095ull;
+    c->saoff = so & ~4095ull; c->sdelta = so - c->saoff; c->ssz = (c->sdelta + c->slen + 4095) & ~4095ull;
+}static long long fp_total(const fp_mat *mats, int nm) { long long t = 0; for (int m = 0; m < nm; m++) t += mats[m].W->rows; return t; }
+static int fp_nthreads(long long total) { int nt = g_threads; if (nt > FP_MAXT) nt = FP_MAXT; if (nt > total) nt = (int)total; return nt < 1 ? 1 : nt; }
+static int fp_same(const fp_chunk *a, const fp_chunk *b) {
+    return a->pfd == b->pfd && a->caoff == b->caoff && a->csz == b->csz && a->saoff == b->saoff && a->ssz == b->ssz;
+}
+#ifdef _WIN32
+static void fp_issue_one(HANDLE ev, OVERLAPPED *ov, uint8_t *buf, uint64_t off, uint64_t sz, const char *name) {
+    memset(ov, 0, sizeof *ov); ResetEvent(ev); ov->hEvent = ev;
+    ov->Offset = (DWORD)off; ov->OffsetHigh = (DWORD)(off >> 32);
+    if (!ReadFile(g_dio, buf, (DWORD)sz, NULL, ov) && GetLastError() != ERROR_IO_PENDING) {
+        fprintf(stderr, "direct read failed on %s (error %lu)\n", name, (unsigned long)GetLastError()); exit(1);
+    }
+}
+static void fp_wait_one(OVERLAPPED *ov, uint64_t need, const char *name) {
+    DWORD got = 0;
+    if (!GetOverlappedResult(g_dio, ov, &got, TRUE) && GetLastError() != ERROR_HANDLE_EOF) {
+        fprintf(stderr, "direct read failed on %s (error %lu)\n", name, (unsigned long)GetLastError()); exit(1);
+    }
+    if ((uint64_t)got < need) { fprintf(stderr, "direct read short on %s\n", name); exit(1); }
+}
+static void fp_issue(fp_thread *T, int sl, const fp_chunk *c, const char *name) {
+    fp_issue_one(T->ev[sl][0], &T->ov[sl][0], T->cbuf[sl], c->caoff, c->csz, name);
+    fp_issue_one(T->ev[sl][1], &T->ov[sl][1], T->sbuf[sl], c->saoff, c->ssz, name);
+    T->inflight[sl] = 1;
+}
+static void fp_wait(fp_thread *T, int sl, const fp_chunk *c, const char *name) {
+    fp_wait_one(&T->ov[sl][0], c ? c->cdelta + c->clen : 0, name);
+    fp_wait_one(&T->ov[sl][1], c ? c->sdelta + c->slen : 0, name);
+    T->inflight[sl] = 0;
+}
+#endif
+static void fp_read_sync(int fd, uint8_t *buf, uint64_t off, uint64_t sz, uint64_t need, const char *name) {
+    long long got = (long long)pread(fd, buf, (size_t)sz, (off_t)off);
+    if (got < 0 || (uint64_t)got < need) { fprintf(stderr, "pack read failed on %s\n", name); exit(1); }
+}
+static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, const uint8_t *sbuf, int8_t *q, float *sd, float *out) {
+    const wmat *W = J->mats[c->m].W; float **ys = J->mats[c->m].ys;
+    int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits), sb = (size_t)ng * 2;
+    for (int i = 0; i < c->n; i++) {
+        const uint8_t *cp = cb + c->cdelta + (size_t)i * rb;
+        const uint16_t *sp = (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb);
+        uf_unpack_row(cp, sp, W->cols, W->bits, q, sd);
+        uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out);
+        for (int v = 0; v < J->nv; v++) ys[v][c->r0 + i] = out[v];
+    }
+}
+
+static void *fp_worker(void *arg) {
+    fp_job *J = (fp_job *)arg; fp_thread *T = &g_fp[J->tid]; const fp_plan *P = J->plan;
+    int maxcols = 0;
+    for (int m = 0; m < J->nm; m++) if (J->mats[m].W->cols > maxcols) maxcols = J->mats[m].W->cols;
+    int8_t *q = (int8_t *)malloc((size_t)maxcols); float *sd = (float *)malloc((size_t)(maxcols / UP_G) * sizeof(float));
+    float *out = (float *)malloc((size_t)J->nv * sizeof(float));
+    int direct = 0;
+#ifdef _WIN32
+    direct = g_direct && g_dio != INVALID_HANDLE_VALUE && J->mats[0].W->pfd == g_dio_pfd;
+#endif
+    /* chunk tid is this thread's own; after that, threads take the next
+     * free chunk number, so fast cores do more and none waits idle */
+    int first = J->tid < P->nchunks ? J->tid : -1;
+    fp_chunk pre; int have_pre = 0;
+    if (first >= 0 && direct && T->pend_valid[J->la]) {
+        fp_plan_chunk(P, first, &pre);
+        if (fp_same(&pre, &T->pend[J->la])) { have_pre = 1; first = -1; }
+        T->pend_valid[J->la] = 0;
+    }
+    fp_chunk ck[2]; int live[2] = {0, 0}, s = 0, done = 0;
+    for (;;) {
+        for (int k = 0; k < 2; k++) {
+            int sl = (s + k) & 1;
+            if (live[sl] || done) continue;
+            int idx;
+            if (first >= 0) { idx = first; first = -1; }
+            else idx = atomic_fetch_add_explicit(J->next_chunk, 1, memory_order_relaxed);
+            if (idx >= P->nchunks) { done = 1; continue; }
+            fp_chunk *c = &ck[sl]; fp_plan_chunk(P, idx, c);
+            const wmat *W = J->mats[c->m].W;
+#ifdef _WIN32
+            if (direct) fp_issue(T, sl, c, W->name); else
+#endif
+            {
+                fp_read_sync(W->pfd, T->cbuf[sl], c->caoff, c->csz, c->cdelta + c->clen, W->name);
+                fp_read_sync(W->pfd, T->sbuf[sl], c->saoff, c->ssz, c->sdelta + c->slen, W->name);
+            }
+            live[sl] = 1;
+        }
+        if (have_pre) {
+#ifdef _WIN32
+            fp_wait(T, J->la, &pre, "lookahead");
+#endif
+            fp_compute(J, &pre, T->cbuf[J->la], T->sbuf[J->la], q, sd, out);
+            have_pre = 0; continue;
+        }
+        if (!live[s]) { if (live[s ^ 1]) { s ^= 1; continue; } break; }
+#ifdef _WIN32
+        if (direct) fp_wait(T, s, &ck[s], J->mats[ck[s].m].W->name);
+#endif
+        fp_compute(J, &ck[s], T->cbuf[s], T->sbuf[s], q, sd, out);
+        live[s] = 0; s ^= 1;
+    }
+    free(q); free(sd); free(out);
+    return NULL;
+}static int fp_all_usable(const fp_mat *mats, int nm) {
+    if (!mats || nm < 1) return 0;
+    for (int m = 0; m < nm; m++) if (!fp_usable(mats[m].W) || mats[m].W->pfd != mats[0].W->pfd) return 0;
+    return 1;
+}
+/* y_m = W_m x for several matrices that share the same inputs. next/nnext
+ * name the sweep that comes after this one (or NULL): once the workers are
+ * running, the main thread requests each worker's first chunk of that next
+ * sweep, so the disk keeps working across the wait at the end of a sweep. */
+static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv, const fp_mat *next, int nnext) {
+    if (!fp_all_usable(mats, nm) || nm > 8) { for (int m = 0; m < nm; m++) gemm_orig(mats[m].W, xs, mats[m].ys, nv); return; }
+    fp_init_all();
+    int direct = 0;
+#ifdef _WIN32
+    direct = g_direct && g_dio != INVALID_HANDLE_VALUE && mats[0].W->pfd == g_dio_pfd;
+#endif
+    if (!direct || nnext > 8 || !fp_all_usable(next, nnext) || next[0].W->pfd != mats[0].W->pfd) { next = NULL; nnext = 0; }
+    int la = 2 + (int)(g_sweep & 1u), la_next = 2 + (int)((g_sweep + 1u) & 1u);
+    g_sweep++;
+    int nt = fp_nthreads(fp_total(mats, nm));
+    fp_plan P; fp_make_plan(&P, mats, nm, nt);
+    atomic_int next_chunk; atomic_init(&next_chunk, nt);
+    fp_job J[FP_MAXT]; pthread_t th[FP_MAXT];
+    for (int i = 0; i < nt; i++) {
+        J[i].mats = mats; J[i].nm = nm; J[i].dummy = NULL; J[i].xs = xs; J[i].nv = nv; J[i].tid = i; J[i].la = la;
+        J[i].plan = &P; J[i].next_chunk = &next_chunk;
+    }
+    if (nt > 1) for (int i = 0; i < nt; i++) pthread_create(&th[i], NULL, fp_worker, &J[i]);
+#ifdef _WIN32
+    if (next) {
+        int nnt = fp_nthreads(fp_total(next, nnext));
+        fp_plan NP; fp_make_plan(&NP, next, nnext, nnt);
+        for (int i = 0; i < nnt && i < NP.nchunks; i++) {
+            fp_thread *T = &g_fp[i];
+            if (T->inflight[la_next]) fp_wait(T, la_next, NULL, "lookahead");   /* an unused older one */
+            fp_plan_chunk(&NP, i, &T->pend[la_next]);
+            fp_issue(T, la_next, &T->pend[la_next], next[T->pend[la_next].m].W->name);
+            T->pend_valid[la_next] = 1;
+        }
+    }
+#endif
+    if (nt == 1) fp_worker(&J[0]);
+    else for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    /* lookahead reads for this sweep that no worker used still land in their
+     * slot; they are waited out before the slot is reused */
+    for (int i = 0; i < FP_MAXT && g_fp_ready; i++) g_fp[i].pend_valid[la] = 0;
+}static void gemm_multi(const fp_mat *mats, int nm, const float **xs, int nv) { gemm_multi_next(mats, nm, xs, nv, NULL, 0); }static void gemm(const wmat *W, const float **xs, float **ys, int nv) {
+    fp_mat m = { W, ys };
+    gemm_multi(&m, 1, xs, nv);
 }
 
 /* ================= model loading ================= */
@@ -505,12 +784,17 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
     for (int p = 0; p < np; p++) maxv += ps[p].t1 - ps[p].t0;
     const float **xs = (const float **)malloc((size_t)maxv * sizeof(float *));
     float **ys = (float **)malloc((size_t)maxv * sizeof(float *));
+    float **ysb = (float **)malloc((size_t)3 * (maxv ? maxv : 1) * sizeof(float *));
+    float **ys2 = ysb, **ys3 = ysb + maxv, **ys4 = ysb + 2 * (size_t)maxv;
     float *scores = (float *)malloc(MAXPOS * sizeof(float));
     char nm[160];
     (void)nm;
     for (int L = 0; L < LAYERS && L < g_upto; L++) {
         layer_w W;
-        if (layer_open(M, L, &W, why, wl)) { free(xs); free(ys); free(scores); return -1; }
+        if (layer_open(M, L, &W, why, wl)) { free(xs); free(ys); free(ysb); free(scores); return -1; }
+        /* the next layer's handles, so each sweep can name the one after it */
+        layer_w Wn; int have_next = L + 1 < LAYERS && L + 1 < g_upto;
+        if (have_next && layer_open(M, L + 1, &Wn, why, wl)) { free(xs); free(ys); free(ysb); free(scores); return -1; }
         if (g_debug) { g_dbg_ent = 0; g_dbg_maxw = 0; g_dbg_cnt = 0; g_dbg_srange = 0; g_dbg_argmax = 0; g_dbg_kdiv = -1; g_dbg_hdiv = -1; }
         int sliding = (L % 4) != 3;
         double theta = sliding ? ROPE_THETA : 0.0;
@@ -518,26 +802,29 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
         for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++)
                 rmsnorm_c(ps[p].x + (size_t)t * HID, M->n_in + (size_t)L * HID, ps[p].h + (size_t)t * HID, HID, EPS_PRE);
-        /* phase 2: q/k/v/gate projections, one weight sweep for all */
+        /* phase 2: q/k/v/gate projections, one weight sweep for all
+         * (q, k, v and the attention gate share the normed input, so they
+         * are swept together; with --gate raw the gate reads x instead) */
         int nv = 0;
         for (int p = 0; p < np; p++)
-            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].q + (size_t)t * QDIM; nv++; }
-        gemm(&W.q, xs, ys, nv);
-        nv = 0;
-        for (int p = 0; p < np; p++)
-            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].kt + (size_t)t * KVDIM; nv++; }
-        gemm(&W.k, xs, ys, nv);
-        nv = 0;
-        for (int p = 0; p < np; p++)
-            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].vt + (size_t)t * KVDIM; nv++; }
-        gemm(&W.v, xs, ys, nv);
-        nv = 0;
-        for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++) {
-                xs[nv] = (M->gate_raw ? ps[p].x : ps[p].h) + (size_t)t * HID;
-                ys[nv] = ps[p].gt + (size_t)t * QDIM; nv++;
+                xs[nv] = ps[p].h + (size_t)t * HID;
+                ys[nv] = ps[p].q + (size_t)t * QDIM; ys2[nv] = ps[p].kt + (size_t)t * KVDIM;
+                ys3[nv] = ps[p].vt + (size_t)t * KVDIM; ys4[nv] = ps[p].gt + (size_t)t * QDIM;
+                nv++;
             }
-        gemm(&W.gate, xs, ys, nv);
+        if (!M->gate_raw) {
+            fp_mat mm[4] = { { &W.q, ys }, { &W.k, ys2 }, { &W.v, ys3 }, { &W.gate, ys4 } };
+            fp_mat hB[1] = { { &W.o, NULL } };
+            gemm_multi_next(mm, 4, xs, nv, hB, 1);
+        } else {
+            fp_mat mm[3] = { { &W.q, ys }, { &W.k, ys2 }, { &W.v, ys3 } };
+            gemm_multi(mm, 3, xs, nv);
+            nv = 0;
+            for (int p = 0; p < np; p++)
+                for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].x + (size_t)t * HID; ys[nv] = ps[p].gt + (size_t)t * QDIM; nv++; }
+            gemm(&W.gate, xs, ys, nv);
+        }
         if (g_debug && np >= 1) {
             prompt_t *P = &ps[0];
             int lt = P->t1 - 1;
@@ -659,7 +946,7 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
         nv = 0;
         for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].attn + (size_t)t * QDIM; ys[nv] = ps[p].h + (size_t)t * HID; nv++; }
-        gemm(&W.o, xs, ys, nv);
+        { fp_mat oo[1] = { { &W.o, ys } }; fp_mat hC[2] = { { &W.mg, NULL }, { &W.mu, NULL } }; gemm_multi_next(oo, 1, xs, nv, hC, 2); }
         for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++) {
                 float *x = ps[p].x + (size_t)t * HID;
@@ -672,12 +959,8 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
                 rmsnorm_c(ps[p].x + (size_t)t * HID, M->n_pf + (size_t)L * HID, ps[p].h + (size_t)t * HID, HID, EPS_PRE);
         nv = 0;
         for (int p = 0; p < np; p++)
-            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].g8 + (size_t)t * INTER; nv++; }
-        gemm(&W.mg, xs, ys, nv);
-        nv = 0;
-        for (int p = 0; p < np; p++)
-            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].u8 + (size_t)t * INTER; nv++; }
-        gemm(&W.mu, xs, ys, nv);
+            for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].h + (size_t)t * HID; ys[nv] = ps[p].g8 + (size_t)t * INTER; ys2[nv] = ps[p].u8 + (size_t)t * INTER; nv++; }
+        { fp_mat mm[2] = { { &W.mg, ys }, { &W.mu, ys2 } }; fp_mat hD[1] = { { &W.md, NULL } }; gemm_multi_next(mm, 2, xs, nv, hD, 1); }
         for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++) {
                 float *g = ps[p].g8 + (size_t)t * INTER, *u = ps[p].u8 + (size_t)t * INTER;
@@ -686,7 +969,13 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
         nv = 0;
         for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++) { xs[nv] = ps[p].g8 + (size_t)t * INTER; ys[nv] = ps[p].h + (size_t)t * HID; nv++; }
-        gemm(&W.md, xs, ys, nv);
+        {
+            fp_mat dd[1] = { { &W.md, ys } };
+            fp_mat hA[4] = { { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL } }; int nh = 0;
+            if (have_next && !M->gate_raw) { hA[0].W = &Wn.q; hA[1].W = &Wn.k; hA[2].W = &Wn.v; hA[3].W = &Wn.gate; nh = 4; }
+            else if (L == LAYERS - 1 && g_upto >= LAYERS) { hA[0].W = &g_lmhead; nh = 1; }
+            gemm_multi_next(dd, 1, xs, nv, nh ? hA : NULL, nh);
+        }
         for (int p = 0; p < np; p++)
             for (int t = ps[p].t0; t < ps[p].t1; t++) {
                 float *x = ps[p].x + (size_t)t * HID;
@@ -724,7 +1013,7 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
                    g_dbg_hdiv, g_dbg_kdiv);
         }
     }
-    if (g_upto < LAYERS) { free(xs); free(ys); free(scores); return 0; }
+    if (g_upto < LAYERS) { free(xs); free(ys); free(ysb); free(scores); return 0; }
     /* final norm + lm_head for each prompt's last processed position */
     for (int p = 0; p < np; p++) {
         prompt_t *P = &ps[p];
@@ -738,7 +1027,7 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
             P->logits[i] = (float)(SOFT_CAP * tanh(z / SOFT_CAP));
         }
     }
-    free(xs); free(ys); free(scores);
+    free(xs); free(ys); free(ysb); free(scores);
     return 0;
 }
 
@@ -834,7 +1123,7 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
 
 int main(int argc, char **argv) {
     const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
-    const char *reffile = NULL, *dumpref = NULL;
+    const char *reffile = NULL, *dumpref = NULL, *dumplogits = NULL;
     const char *mode = NULL, *arg = NULL;
     float qk = -1; int rope_i = -1, gate_r = -1, threads = 4;
     for (int i = 1; i < argc; i++) {
@@ -854,6 +1143,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--lens")) g_lens = 1;
         else if (!strcmp(a, "--rope") && i + 1 < argc) rope_i = !strcmp(argv[++i], "interleaved") ? 1 : 0;
         else if (!strcmp(a, "--gate") && i + 1 < argc) gate_r = !strcmp(argv[++i], "raw") ? 1 : 0;
+        else if (!strcmp(a, "--no-fused")) g_fused = 0;
+        else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
+        else if (!strcmp(a, "--dump-logits") && i + 1 < argc) dumplogits = argv[++i];
         else if (!mode) mode = a;
         else if (!arg) arg = a;
         else { fprintf(stderr, "unexpected argument %s\n", a); return 2; }
@@ -893,6 +1185,19 @@ int main(int argc, char **argv) {
     if (rope_i >= 0) M.rope_interleaved = rope_i;
     if (gate_r >= 0) M.gate_raw = gate_r;
     M.threads = threads; g_threads = threads;
+    g_avx2 = uf_have_avx2();
+#ifdef _WIN32
+    if (g_fused && g_direct && pack && strcmp(mode, "validate")) {
+        g_dio = CreateFileA(pack, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
+        if (g_dio != INVALID_HANDLE_VALUE) g_dio_pfd = M.pkfd;
+    }
+    int direct_on = g_dio != INVALID_HANDLE_VALUE;
+#else
+    int direct_on = 0;
+#endif
+    printf("fast path: kernel %s, reads %s\n",
+           !g_fused ? "original decode-then-dot" : g_avx2 ? "fused AVX2" : "fused portable C",
+           !g_fused ? "original 4 MB pread blocks" : direct_on ? "direct, two in flight per thread" : "pread, one at a time per thread");
     if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
     if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
@@ -947,7 +1252,13 @@ int main(int argc, char **argv) {
         if (forward_pass(&M, &P, 1, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
         printf("prefill: %.1f s for %d positions\n", now_s() - ts, P.n);
         print_top5("next-token", &P, &TK);
-        if (g_gen > 0) generate(&M, &P, &TK, why, sizeof why);
+        if (dumplogits) { FILE *f = fopen(dumplogits, "wb"); if (!f || fwrite(P.logits, sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "cannot write %s\n", dumplogits); return 1; } fclose(f); }
+        if (g_gen > 0) {
+            int n0 = P.n; double tg = now_s();
+            generate(&M, &P, &TK, why, sizeof why);
+            int made = P.n - n0; double dg = now_s() - tg;
+            printf("decode: %.1f s for %d tokens (%.2f s per token)\n", dg, made, made ? dg / made : 0.0);
+        }
         prompt_free(&P);
         return 0;
     }
