@@ -1,0 +1,42 @@
+# Remainder of queue1 after the 2026-11-28 08:19 AM ET park. Starts at interrupted sw-L20.e (rerunnable). sw-L20.q already finished and the variant dir is still in data\fidelity\variants\sw-L20.
+sw-L20.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-L20 --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-L20.tsv
+sw-L20.rm	remove-dir data\fidelity\variants\sw-L20
+sw-L21.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-L21 --report data\fidelity\runs\sw-L21.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only encoder.layers.21. --threads {T}
+sw-L21.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-L21 --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-L21.tsv
+sw-L21.rm	remove-dir data\fidelity\variants\sw-L21
+sw-L22.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-L22 --report data\fidelity\runs\sw-L22.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only encoder.layers.22. --threads {T}
+sw-L22.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-L22 --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-L22.tsv
+sw-L22.rm	remove-dir data\fidelity\variants\sw-L22
+sw-L23.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-L23 --report data\fidelity\runs\sw-L23.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only encoder.layers.23. --threads {T}
+sw-L23.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-L23 --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-L23.tsv
+sw-L23.rm	remove-dir data\fidelity\variants\sw-L23
+sw-L24.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-L24 --report data\fidelity\runs\sw-L24.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only encoder.layers.24. --threads {T}
+sw-L24.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-L24 --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-L24.tsv
+sw-L24.rm	remove-dir data\fidelity\variants\sw-L24
+sw-L25.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-L25 --report data\fidelity\runs\sw-L25.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only encoder.layers.25. --threads {T}
+sw-L25.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-L25 --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-L25.tsv
+sw-L25.rm	remove-dir data\fidelity\variants\sw-L25
+sw-head.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-head --report data\fidelity\runs\sw-head.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only diffusion_head --threads {T}
+sw-head.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-head --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-head.tsv
+sw-head.rm	remove-dir data\fidelity\variants\sw-head
+sw-q_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-q_proj --report data\fidelity\runs\sw-q_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only q_proj --threads {T}
+sw-q_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-q_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-q_proj.tsv
+sw-q_proj.rm	remove-dir data\fidelity\variants\sw-q_proj
+sw-k_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-k_proj --report data\fidelity\runs\sw-k_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only k_proj --threads {T}
+sw-k_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-k_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-k_proj.tsv
+sw-k_proj.rm	remove-dir data\fidelity\variants\sw-k_proj
+sw-v_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-v_proj --report data\fidelity\runs\sw-v_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only v_proj --threads {T}
+sw-v_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-v_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-v_proj.tsv
+sw-v_proj.rm	remove-dir data\fidelity\variants\sw-v_proj
+sw-o_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-o_proj --report data\fidelity\runs\sw-o_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only o_proj --threads {T}
+sw-o_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-o_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-o_proj.tsv
+sw-o_proj.rm	remove-dir data\fidelity\variants\sw-o_proj
+sw-gate_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-gate_proj --report data\fidelity\runs\sw-gate_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only gate_proj --threads {T}
+sw-gate_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-gate_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-gate_proj.tsv
+sw-gate_proj.rm	remove-dir data\fidelity\variants\sw-gate_proj
+sw-up_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-up_proj --report data\fidelity\runs\sw-up_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only up_proj --threads {T}
+sw-up_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-up_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-up_proj.tsv
+sw-up_proj.rm	remove-dir data\fidelity\variants\sw-up_proj
+sw-down_proj.q	build\fidelity\fid-quant.exe --model sigma-3b --out data\fidelity\variants\sw-down_proj --report data\fidelity\runs\sw-down_proj.quant.tsv --hess data\fidelity\hess --from-state data\fidelity\states\m1-8 --only down_proj --threads {T}
+sw-down_proj.e	build\fidelity\fid-sigma.exe --dir data\fidelity\variants\sw-down_proj --teacher data\fidelity\text\eval-all.ids --gammas 6,1.5,-1.5 --ref data\fidelity\ref\eval-raw.f32 --max-seqs 4 --threads {T} --out data\fidelity\runs\sw-down_proj.tsv
+sw-down_proj.rm	remove-dir data\fidelity\variants\sw-down_proj
