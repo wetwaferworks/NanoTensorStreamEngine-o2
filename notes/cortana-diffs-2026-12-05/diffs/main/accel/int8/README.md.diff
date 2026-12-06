@@ -1,0 +1,48 @@
+diff --git elfie/main/accel/int8/README.md ours/main/accel/int8/README.md
+index 84b9543..1f2a292 100644
+--- elfie/main/accel/int8/README.md
++++ ours/main/accel/int8/README.md
+@@ -1,12 +1,11 @@
+-# accel/int8: exact int8 sums on the GPU
++# accel/int8: exact int8 sums on the GPU (research, scratch)
+ 
+ Direction: **JD**. Hardware measurements behind it: the team's hardware ledger (dp4a
+ int32 sums wrap silently past 2^31 - 1 on the RTX 3050 Ti). Accumulation
+ certificate after the Ozaki II memo. Implemented by **Cortana**.
+ 
+-Status: in this tree under `accel/int8/`. Nothing outside `accel/int8/` is required
+-to build or run it. The CPU path is the reference; the GPU lanes must match it
+-exactly, and they fall back to C when they cannot run a size.
++Status: scratch only, in the weekly tree `D:\scratch\ntse-o2-2026-11-27\accel\int8`.
++Nothing outside `accel/int8/` is touched. Local scratch commits only; nothing is pushed.
+ 
+ ## What it computes
+ 
+@@ -74,12 +73,12 @@ AUTO order: **CUDA > Vulkan (hardware GPU only) > C**.
+ * **No SDKs at build time.**
+   * The workstation has no MSVC, so nvcc can't host-compile. It also has no glslang.
+   * So CUDA is compiled at run time by NVRTC, the same way the existing `accel_cuda.c` does it.
+-  * SPIR-V is compiled offline (glslangValidator 15.2) and embedded in `src/i8_spirv.h`. Each blob's SHA-256 is recorded there.
+-  * `gen-spirv.sh` rebuilds it. A rebuild on a second machine was **byte-identical** to the embedded header.
++  * SPIR-V is compiled offline (glslangValidator 15.2 on the box and on TheReefs) and embedded in `src/i8_spirv.h`. Each blob's SHA-256 is recorded there.
++  * `gen-spirv.sh` rebuilds it. TheReefs' rebuild was **byte-identical** to the embedded header.
+ * **Hand-declared Vulkan subset** (`src/i8_vk_decl.h`).
+   * `tests/test_i8_vkdecl.c` checks every struct size, offset and enum against the real `vulkan.h` 1.4.309: 110 PASS / 0 FAIL.
+ * **The CUDA source is compile-checked without a GPU.**
+-  * `test_i8_cudasrc` builds cubins for sm_61/75/86/89 and PTX with NVRTC (12.9 and 13 were checked).
++  * `test_i8_cudasrc` builds cubins for sm_61/75/86/89 and PTX with NVRTC 12.9 on the box.
+   * It also checks that the PTX really uses `dp4a.s32.s32`.
+ * **Vulkan buffers.** Inputs go in host-visible device-local memory (one sequential write). The output buffer prefers host-cached memory: reading 8-32 MB back from uncached device memory took seconds on the 3050 Ti. `NTSE_I8_FAST=0` restores the old choice.
+ * **Zero mutexes.**
+@@ -122,8 +121,9 @@ hashed (SHA-256 of the little-endian int64 output).
+   * With the flush disabled, every lane must go wrong at K = 4,194,304 (32 threads per output).
+   * This proves the suite can see a wrapped sum on each lane.
+   * Production builds have no such switch.
+-* **Oracle suite hash.** One hash over all oracle results. It is the same on every machine: `67f3cca710082c0eef6fd1dd17d058f7f81e7af56e70a0ceca13d29a1df0a745` for the full suite (47 cases). `--quick` runs a subset with its own hash, `5cb980f559b0e29403c2fdc76333e3e80b94762a50b53513bce6daffa952e931` (46 cases).
++* **Oracle suite hash.** One hash over all oracle results. It is the same on every machine: `67f3cca710082c0eef6fd1dd17d058f7f81e7af56e70a0ceca13d29a1df0a745` for the full suite (47 cases, v5). `--quick` runs a subset with its own hash, `5cb980f559b0e29403c2...`.
+ 
+ ## Measured results
+ 
+-See [RESULTS.md](RESULTS.md). Every number there is labelled real-world, with the machine it was measured on.
++See `RESULTS.md` (filled from receipts; every number there is labelled
++with its machine).

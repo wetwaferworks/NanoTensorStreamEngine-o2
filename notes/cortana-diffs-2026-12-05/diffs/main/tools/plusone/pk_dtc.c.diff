@@ -1,0 +1,40 @@
+diff --git elfie/main/tools/plusone/pk_dtc.c ours/main/tools/plusone/pk_dtc.c
+index fa32f00..ceef249 100644
+--- elfie/main/tools/plusone/pk_dtc.c
++++ ours/main/tools/plusone/pk_dtc.c
+@@ -34,7 +34,7 @@ typedef struct { const pk_fmt *F; const float *x; float *TB, *TC, *TF, *QN; int
+ static void tjob(void *p, long lo, long hi) {
+     tctx *t = p; const pk_fmt *F = t->F;
+     for (long k = lo; k < hi; k++) { float x = t->x[k];
+-        if (t->TB) { for (int j = 0; j < F->N; j++) t->TB[k * F->N + j] = x * (float)(4 * (2 * j + 1 - F->N)); if (t->TC) { t->TC[k * 2] = x * (float)(-F->R); t->TC[k * 2 + 1] = x * (float)F->R; } }
++        if (t->TB) { for (int j = 0; j < F->N; j++) t->TB[k * F->N + j] = x * (float)(F->kind == PK_Z ? 2 * (j - F->N / 2) : F->kind == PK_I ? 8 * (j - F->N / 2) : 4 * (2 * j + 1 - F->N)); if (t->TC) { t->TC[k * 2] = F->kind == PK_Z ? 0.f : x * (float)(-F->R); t->TC[k * 2 + 1] = x * (float)F->R; } }
+         if (t->TF) for (int c = 0; c < F->ncodes; c++) t->TF[k * F->ncodes + c] = x * (float)F->val[c]; }
+ }
+ /* sign-sum lane: nibble partial sums QN (16 per 4 activations, zero past the row end) and group sums S_g */
+@@ -63,7 +63,7 @@ static void ajob(void *p, long lo, long hi) {
+                     if (X->lane == 0) { int j = c >> 1, s = c & 1; for (int b = 0; b < nb; b++) { sb[b] += X->TB[b][k * F->N + j]; sc[b] += X->TC[b][k * 2 + s]; } }
+                     else for (int b = 0; b < nb; b++) sb[b] += X->TF[b][k * F->ncodes + c]; }
+             }
+-            if (X->lane == 2) for (int b = 0; b < nb; b++) sc[b] = (float)F->R * (2.f * sc[b] - X->SG[b][g]);
++            if (X->lane == 2 && F->kind != PK_Z) for (int b = 0; b < nb; b++) sc[b] = (float)F->R * (2.f * sc[b] - X->SG[b][g]);
+             for (int b = 0; b < nb; b++) acc[b] += qf * (X->lane == 1 ? sb[b] : sb[b] + sc[b]);
+         }
+         for (int b = 0; b < nb; b++) X->Y[b][r] = acc[b];
+@@ -71,7 +71,7 @@ static void ajob(void *p, long lo, long hi) {
+ }
+ /* ---- references on the independently decoded matrix ---- */
+ static void rjob(void *p, long lo, long hi) {
+-    ctx *X = p; int C = (int)X->T->cols, NG = (int)X->T->ngr; float *w = malloc((size_t)C * 4); if (!w) return;
++    ctx *X = p; int C = (int)X->T->cols, NG = (int)X->T->ngr; float *w = malloc((size_t)C * 4);
+     for (long r = lo; r < hi; r++) {
+         pk_decode_row(X->F, X->cd + (size_t)r * NG * X->F->gbytes, X->sc + (size_t)r * NG, C, w);
+         for (int b = 0; b < NV; b++) { double a = 0; float d = 0; const float *x = X->X[b]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];
+@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
+         else { fprintf(stderr, "usage: pk_dtc --pack FILE [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
+     if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
+     pk_pack P; char why[512]; if (pk_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+-    const pk_fmt *F = &P.F; int S = F->kind == PK_S; char fn[32]; pk_fmt_name(F, fn, sizeof fn);
++    const pk_fmt *F = &P.F; int S = F->kind != PK_U; char fn[32]; pk_fmt_name(F, fn, sizeof fn);
+     printf("pk_dtc: %s pack, generation %016llx, %u tensors, threads %d; table entries per activation: %s%d%s\n", fn, (unsigned long long)P.gen, P.n, nt,
+            S ? "decomposed " : "", S ? F->N + 2 : F->ncodes, S ? "" : " (full)");
+     if (S) printf("  (full-table lane on the same pack: %d entries; sign-sum lane: %d entries plus one sum per group)\n", F->ncodes, F->N + 4);

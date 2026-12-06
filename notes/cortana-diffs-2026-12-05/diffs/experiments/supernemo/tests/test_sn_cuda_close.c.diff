@@ -1,0 +1,13 @@
+diff --git elfie/experiments/supernemo/tests/test_sn_cuda_close.c ours/experiments/supernemo/tests/test_sn_cuda_close.c
+index e8a6d0f..01335c5 100644
+--- elfie/experiments/supernemo/tests/test_sn_cuda_close.c
++++ ours/experiments/supernemo/tests/test_sn_cuda_close.c
+@@ -8,7 +8,7 @@
+  * SN_NVRTC names one.
+  *
+  * With no NVIDIA driver, device, context or NVRTC it prints one SKIP line and exits 0, so CPU-only builds
+- * and CI pass cleanly. Run it only on a machine whose GPU is free for testing.
++ * and CI pass cleanly. Run it only with a GPU go (Master Chief's queue).
+  *   test_sn_cuda_close [budget_mb]      (default 64)
+  * Pure C99, no locks. */
+ #if !defined(_WIN32) && !defined(_GNU_SOURCE)

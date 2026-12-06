@@ -1,0 +1,151 @@
+diff --git a/tools/plusone/nq2_uconv.c b/tools/plusone/nq2_uconv.c
+index 67c970c..24b55c1 100644
+--- a/tools/plusone/nq2_uconv.c
++++ b/tools/plusone/nq2_uconv.c
+@@ -26,3 +26,8 @@
+  * pool statistics; the error ratios they print are estimates over that sample, and say so.
+- * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name nemo9b] [--recipe R | --pool LIST]
++ * Architectures (tables below, "architecture tables"): nemotron-h (Little Nemo, the default name nemo9b) and muse-glimmer
++ * (Meta Muse Glimmer 30B, default name muse-glimmer-30b). --arch picks one; without it the converter probes the checkpoint
++ * for each table's first tensor and says which it found. A table lists the tensors a pack holds, their order and their
++ * class; everything else (embeddings, output head, norms, the vision tower) stays in the original safetensors, the same
++ * rule Little Nemo has always had (docs/GLIMMER-CONVERSION.md). The Nemotron-H table writes the packs on record byte for byte.
++ * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--arch nemotron-h|muse-glimmer] [--bits 4,6,8] [--name nemo9b] [--recipe R | --pool LIST]
+  *                  [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F]
+@@ -52,13 +57,50 @@ _Static_assert(sizeof(gc_pick) == sizeof(uc_pick) && offsetof(gc_pick, hc) == of
+ #endif
+-#define MAXT (NEMO_LAYERS * 4)
++#define MAXT 512   /* tensors per pack: the largest table is Muse Glimmer's 52 layers x 8 */
+ #define MAXE 8
+ static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
+-static const char *leaf_of(char t, int j) {
+-    if (t == 'M') return j == 0 ? "in_proj" : j == 1 ? "out_proj" : NULL;
+-    if (t == '-') return j == 0 ? "up_proj" : j == 1 ? "down_proj" : NULL;
+-    static const char *a[4] = {"q_proj", "k_proj", "v_proj", "o_proj"}; return j < 4 ? a[j] : NULL;
++/* ---- architecture tables ------------------------------------------------------------------------------------
++ * A pack holds the dense projection tensors, in layer order; which tensors those are is data, one table per model
++ * family. A slot says which layer kinds have the tensor ("kinds"), its name (%d is the layer) and its class (the
++ * index into the table's class names, for the per-class error lines). A new family is a new table and nothing else.
++ * Slot order within a layer is the order the tensors are written, so it is part of the pack: never reorder a table
++ * that has packs on record. Kept out of every table, on purpose: embeddings and the output head (Little Nemo has always
++ * kept them in bf16: the head is the largest tensor and the least tolerant of rounding, and a lookup table gains
++ * nothing from a matmul kernel), norms and biases (tiny), and the vision tower. */
++#define MAXCLS 8
++typedef struct { const char *kinds, *fmt; int cls; } arch_slot;
++typedef struct {
++    const char *id, *default_name; int layers; char (*kind)(int layer);
++    const arch_slot *slot; int nslot; int ncls; const char *cls_name[MAXCLS];
++} arch_desc;
++/* Nemotron-H (Little Nemo, NVIDIA Nemotron Nano 9B v2): kinds M (Mamba), - (MLP), * (attention) from nemo_layer_type */
++static const arch_slot NEMOTRON_H_SLOTS[] = {
++    {"M", "backbone.layers.%d.mixer.in_proj.weight", 0},  {"M", "backbone.layers.%d.mixer.out_proj.weight", 1},
++    {"-", "backbone.layers.%d.mixer.up_proj.weight", 2},  {"-", "backbone.layers.%d.mixer.down_proj.weight", 3},
++    {"*", "backbone.layers.%d.mixer.q_proj.weight", 4},   {"*", "backbone.layers.%d.mixer.k_proj.weight", 4},
++    {"*", "backbone.layers.%d.mixer.v_proj.weight", 4},   {"*", "backbone.layers.%d.mixer.o_proj.weight", 4},
++};
++/* Muse Glimmer 30B (meta-models/Muse-Glimmer-30B): 52 identical dense layers (kind G). Attention is grouped-query with a
++ * gate (q/k/v/o plus gate_proj), the MLP is SwiGLU. Local and global layers have the same tensors, so one kind serves. */
++#define GLIMMER_LAYERS 52
++static char glimmer_kind(int l) { return l >= 0 && l < GLIMMER_LAYERS ? 'G' : '?'; }
++static const arch_slot MUSE_GLIMMER_SLOTS[] = {
++    {"G", "model.language_model.layers.%d.self_attn.q_proj.weight", 0},    {"G", "model.language_model.layers.%d.self_attn.k_proj.weight", 0},
++    {"G", "model.language_model.layers.%d.self_attn.v_proj.weight", 0},    {"G", "model.language_model.layers.%d.self_attn.o_proj.weight", 0},
++    {"G", "model.language_model.layers.%d.self_attn.gate_proj.weight", 1}, {"G", "model.language_model.layers.%d.mlp.gate_proj.weight", 2},
++    {"G", "model.language_model.layers.%d.mlp.up_proj.weight", 3},         {"G", "model.language_model.layers.%d.mlp.down_proj.weight", 4},
++};
++#define NSLOT(a) ((int)(sizeof(a) / sizeof((a)[0])))
++static const arch_desc ARCHS[] = {
++    {"nemotron-h", "nemo9b", NEMO_LAYERS, nemo_layer_type, NEMOTRON_H_SLOTS, NSLOT(NEMOTRON_H_SLOTS), 5,
++        {"mamba in_proj", "mamba out_proj", "mlp up_proj", "mlp down_proj", "attention q/k/v/o"}},
++    {"muse-glimmer", "muse-glimmer-30b", GLIMMER_LAYERS, glimmer_kind, MUSE_GLIMMER_SLOTS, NSLOT(MUSE_GLIMMER_SLOTS), 5,
++        {"attention q/k/v/o", "attention gate", "mlp gate_proj", "mlp up_proj", "mlp down_proj"}},
++};
++#define NARCH ((int)(sizeof ARCHS / sizeof ARCHS[0]))
++/* the name of a table's first tensor (layer 0, first slot that exists there), for probing a checkpoint */
++static int arch_probe_name(const arch_desc *A, char *buf, size_t cap) {
++    char k = A->kind(0);
++    for (int s = 0; s < A->nslot; s++) if (k && strchr(A->slot[s].kinds, k)) { snprintf(buf, cap, A->slot[s].fmt, 0); return 0; }
++    return -1;
+ }
+-static int nslots(char t) { return t == '*' ? 4 : 2; }
+-static int cls_of(const char *leaf) { if (!strcmp(leaf, "in_proj")) return 0; if (!strcmp(leaf, "out_proj")) return 1; if (!strcmp(leaf, "up_proj")) return 2; if (!strcmp(leaf, "down_proj")) return 3; return 4; }
+-static const char *cls_name[5] = {"mamba in_proj", "mamba out_proj", "mlp up_proj", "mlp down_proj", "attention q/k/v/o"};
+ typedef struct { char name[160]; int rows, cols, cls; } tdesc;
+@@ -66,2 +108,15 @@ static uint64_t al(uint64_t x) { return (x + UP_ALIGN - 1) / UP_ALIGN * UP_ALIGN
+ static int exists(const char *p) { FILE *f = fopen(p, "rb"); if (f) { fclose(f); return 1; } return 0; }
++/* the pack's tensor list for one architecture: every slot of every layer, in layer then slot order, each looked up in the
++ * checkpoint (missing, not bf16, or not a matrix is a named refusal). Returns the count, or -1. */
++static int build_table(const arch_desc *A, const nemo_checkpoint *cp, tdesc *T, int cap) {
++    int n = 0;
++    for (int l = 0; l < A->layers; l++) { char k = A->kind(l);
++        for (int s = 0; s < A->nslot; s++) { const arch_slot *S = &A->slot[s]; if (!k || !strchr(S->kinds, k)) continue;
++            if (n >= cap) { fprintf(stderr, "more than %d tensors for %s\n", cap, A->id); return -1; }
++            snprintf(T[n].name, sizeof T[n].name, S->fmt, l);
++            const nemo_tensor_info *ti = nemo_find(cp, T[n].name); if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", T[n].name); return -1; }
++            if (ti->ndim != 2 || ti->shape[0] == 0 || ti->shape[1] == 0 || ti->shape[0] > 0x7fffffffu || ti->shape[1] > 0x7fffffffu) { fprintf(stderr, "%s is not a matrix of a size the pack header can hold\n", T[n].name); return -1; }
++            T[n].cols = (int)ti->shape[ti->ndim - 1]; T[n].rows = (int)(ti->count / (uint64_t)T[n].cols); T[n].cls = S->cls; n++; } }
++    return n;
++}
+ 
+@@ -96,3 +151,3 @@ int main(int argc, char **argv) {
+ #endif
+-    const char *ckpt = NULL, *odir = NULL, *bl = "4,6,8", *nm = "nemo9b", *recipe = "absmax", *pool = NULL, *tsv = NULL, *ltsv = NULL, *ptsv = NULL, *vdir = NULL, *win = NULL, *clip = NULL;
++    const char *ckpt = NULL, *odir = NULL, *bl = "4,6,8", *nm = NULL, *archn = NULL, *recipe = "absmax", *pool = NULL, *tsv = NULL, *ltsv = NULL, *ptsv = NULL, *vdir = NULL, *win = NULL, *clip = NULL;
+     int nt = 4, stats = 0, maxt = 1 << 30, tstride = 1, rsample = 0; double min_gain = 0.01;
+@@ -104,3 +159,3 @@ int main(int argc, char **argv) {
+         if (!strcmp(a, "--ckpt") && v) { ckpt = v; i++; } else if (!strcmp(a, "--out-dir") && v) { odir = v; i++; }
+-        else if (!strcmp(a, "--bits") && v) { bl = v; i++; } else if (!strcmp(a, "--name") && v) { nm = v; i++; }
++        else if (!strcmp(a, "--bits") && v) { bl = v; i++; } else if (!strcmp(a, "--name") && v) { nm = v; i++; } else if (!strcmp(a, "--arch") && v) { archn = v; i++; }
+         else if (!strcmp(a, "--recipe") && v) { recipe = v; i++; } else if (!strcmp(a, "--pool") && v) { pool = v; i++; }
+@@ -119,3 +174,3 @@ int main(int argc, char **argv) {
+ #endif
+-        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
++        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--arch nemotron-h|muse-glimmer] [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
+     }
+@@ -150,8 +205,11 @@ int main(int argc, char **argv) {
+ #endif
+-    static tdesc T[MAXT]; int n = 0;
+-    for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
+-        snprintf(T[n].name, sizeof T[n].name, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(t, j));
+-        const nemo_tensor_info *ti = nemo_find(&cp, T[n].name); if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", T[n].name); return 1; }
+-        T[n].cols = (int)ti->shape[ti->ndim - 1]; T[n].rows = (int)(ti->count / (uint64_t)T[n].cols); T[n].cls = cls_of(leaf_of(t, j)); n++; } }
+-    if (n > maxt) { if (!stats) { fprintf(stderr, "--max-tensors needs --stats-only (a pack must hold every tensor)\n"); return 2; } n = maxt; }
++    /* the architecture: --arch, or the table whose first tensor the checkpoint holds */
++    const arch_desc *A = NULL;
++    if (archn) { for (int q = 0; q < NARCH; q++) if (!strcmp(archn, ARCHS[q].id)) A = &ARCHS[q];
++        if (!A) { fprintf(stderr, "unknown --arch %s (known:", archn); for (int q = 0; q < NARCH; q++) fprintf(stderr, " %s", ARCHS[q].id); fprintf(stderr, ")\n"); return 2; } }
++    else { for (int q = 0; q < NARCH; q++) { char pn[160]; if (!arch_probe_name(&ARCHS[q], pn, sizeof pn) && nemo_find(&cp, pn)) { A = &ARCHS[q]; break; } }
++        if (!A) { fprintf(stderr, "%s holds no tensor of a known architecture (known:", ckpt); for (int q = 0; q < NARCH; q++) fprintf(stderr, " %s", ARCHS[q].id); fprintf(stderr, "); name one with --arch\n"); return 1; } }
++    if (!nm) nm = A->default_name;
++    fprintf(stderr, "architecture: %s (%d layers, %d table slots)%s\n", A->id, A->layers, A->nslot, archn ? "" : ", found by probing the checkpoint");
++    static tdesc T[MAXT]; int n = build_table(A, &cp, T, MAXT); if (n < 0) return 1;    if (n > maxt) { if (!stats) { fprintf(stderr, "--max-tensors needs --stats-only (a pack must hold every tensor)\n"); return 2; } n = maxt; }
+     up_pack VP[3]; int vok[3] = {0};
+@@ -181,3 +239,3 @@ int main(int argc, char **argv) {
+     if (LT) fprintf(LT, "tensor\tclass\tweights\tzeros\toccupied_mantissas_of_128\tmantissa_entropy_bits\tlow1_zero\tlow2_zero\tlow3_zero\tlow4_zero\tgroups\tgroups_exact_on_U4\tgroups_exact_on_U6\tgroups_exact_on_U8\n");
+-    double l2n[3][5] = {{0}}, l2b[3][5] = {{0}}, l2d[5] = {0}; uint64_t cw[5] = {0}, ccb[3][5] = {{0}}, csb[3][5] = {{0}}; uc_stats tot[3][MAXE]; memset(tot, 0, sizeof tot);
++    double l2n[3][MAXCLS] = {{0}}, l2b[3][MAXCLS] = {{0}}, l2d[MAXCLS] = {0}; uint64_t cw[MAXCLS] = {0}, ccb[3][MAXCLS] = {{0}}, csb[3][MAXCLS] = {{0}}; uc_stats tot[3][MAXE]; memset(tot, 0, sizeof tot);
+     int vsame[3] = {0}, vdiff[3] = {0}, moved[3] = {0}; double t0 = now_s(); static const uint8_t zero[UP_ALIGN];
+@@ -212,3 +270,3 @@ int main(int argc, char **argv) {
+             double nz = (double)(S.n - S.zeros); if (nz <= 0) nz = 1;
+-            fprintf(LT, "%s\t%s\t%llu\t%llu\t%d\t%.3f\t%.4f\t%.4f\t%.4f\t%.4f\t%llu\t%.5f\t%.5f\t%.5f\n", T[i].name, cls_name[T[i].cls], (unsigned long long)S.n, (unsigned long long)S.zeros, uc_lat_occupied(&S), uc_lat_entropy(&S),
++            fprintf(LT, "%s\t%s\t%llu\t%llu\t%d\t%.3f\t%.4f\t%.4f\t%.4f\t%.4f\t%llu\t%.5f\t%.5f\t%.5f\n", T[i].name, A->cls_name[T[i].cls], (unsigned long long)S.n, (unsigned long long)S.zeros, uc_lat_occupied(&S), uc_lat_entropy(&S),
+                 S.lowz[1] / nz, S.lowz[2] / nz, S.lowz[3] / nz, S.lowz[4] / nz, (unsigned long long)S.groups, S.grp_on_grid[0] / (double)S.groups, S.grp_on_grid[1] / (double)S.groups, S.grp_on_grid[2] / (double)S.groups);
+@@ -242,3 +300,3 @@ int main(int argc, char **argv) {
+                 int take = be < 0 || (pool ? (S.sse < bsse && (base - S.sse) >= min_gain * base) : 0);
+-                if (TS) fprintf(TS, "%s\t%s\t%d\t%d\t%d\t%s\t%.6f\t%.6f\t%.5f\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t", T[i].name, cls_name[T[i].cls], R, C, B[b], ename[e], sqrt(S.sse / (dn > 0 ? dn : 1)), sqrt(S.sse_base / (dn > 0 ? dn : 1)),
++                if (TS) fprintf(TS, "%s\t%s\t%d\t%d\t%d\t%s\t%.6f\t%.6f\t%.5f\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t", T[i].name, A->cls_name[T[i].cls], R, C, B[b], ename[e], sqrt(S.sse / (dn > 0 ? dn : 1)), sqrt(S.sse_base / (dn > 0 ? dn : 1)),
+                     S.sse_base > 0 ? 1.0 - S.sse / S.sse_base : 0.0, (unsigned long long)S.groups, (unsigned long long)S.changed, (unsigned long long)S.by_search, (unsigned long long)S.by_lattice, (unsigned long long)S.neg_groups, (unsigned long long)S.exact_groups);
+@@ -307,6 +365,6 @@ int main(int argc, char **argv) {
+         } else printf("U%d (stats only)\n", B[b]);
+-        uint64_t Cb = 0, Sb = 0; double a = 0, ab = 0, d = 0; for (int c = 0; c < 5; c++) { Cb += ccb[b][c]; Sb += csb[b][c]; a += l2n[b][c]; ab += l2b[b][c]; d += l2d[c]; }
++        uint64_t Cb = 0, Sb = 0; double a = 0, ab = 0, d = 0; for (int c = 0; c < A->ncls; c++) { Cb += ccb[b][c]; Sb += csb[b][c]; a += l2n[b][c]; ab += l2b[b][c]; d += l2d[c]; }
+         if (tstride > 1 || rsample > 0) printf("  tensors %d  weights %llu  BPW not measured on a sample (the recipe never changes it)\n", n, (unsigned long long)tw);
+         else printf("  tensors %d  weights %llu  COMPLETE BPW %.4f (unchanged by the recipe)\n", n, (unsigned long long)tw, (Cb + Sb) * 8.0 / tw);
+-        for (int c = 0; c < 5; c++) if (cw[c]) printf("  %-18s weight rel L2 %.5f  (absmax %.5f)\n", cls_name[c], sqrt(l2n[b][c] / l2d[c]), sqrt(l2b[b][c] / l2d[c]));
++        for (int c = 0; c < A->ncls; c++) if (cw[c]) printf("  %-18s weight rel L2 %.5f  (absmax %.5f)\n", A->cls_name[c], sqrt(l2n[b][c] / l2d[c]), sqrt(l2b[b][c] / l2d[c]));
+         printf("  weight rel L2 (all) %.5f  (absmax %.5f, squared error %+.2f%%)\n", sqrt(a / d), sqrt(ab / d), ab > 0 ? 100.0 * (a / ab - 1.0) : 0.0);
+@@ -327,3 +385,3 @@ int main(int argc, char **argv) {
+         else {
+-            int *lev = calloc(n, sizeof(int)); double bytes = 0, err = 0, d = 0; for (int i = 0; i < n; i++) { bytes += tbytes[i4][i]; err += tsse[i4][i]; } for (int c = 0; c < 5; c++) d += l2d[c];
++            int *lev = calloc(n, sizeof(int)); double bytes = 0, err = 0, d = 0; for (int i = 0; i < n; i++) { bytes += tbytes[i4][i]; err += tsse[i4][i]; } for (int c = 0; c < A->ncls; c++) d += l2d[c];
+             double b0 = bytes; fprintf(P, "step\ttensor\tfrom\tto\tbytes\tbytes_vs_all_u4\tweight_rel_l2\n0\t-\t-\t-\t%.0f\t1.0000\t%.6f\n", bytes, sqrt(err / d));

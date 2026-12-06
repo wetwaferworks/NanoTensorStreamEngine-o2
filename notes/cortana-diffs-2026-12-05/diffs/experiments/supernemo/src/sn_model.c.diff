@@ -1,0 +1,613 @@
+diff --git elfie/experiments/supernemo/src/sn_model.c ours/experiments/supernemo/src/sn_model.c
+index 57b0f19..31371e0 100644
+--- elfie/experiments/supernemo/src/sn_model.c
++++ ours/experiments/supernemo/src/sn_model.c
+@@ -11,9 +11,9 @@
+ #include "sn_cuda.h"
+ #include "sn_gemm.h"
+ #include "sn_pqk.h"
+-#include "../../../main/littlenemo/src/attn.h"
+-#include "../../../main/littlenemo/src/mamba.h"
+-#include "../../../main/littlenemo/src/pool.h"
++#include "../../littlenemo/src/attn.h"
++#include "../../littlenemo/src/mamba.h"
++#include "../../littlenemo/src/pool.h"
+ 
+ /* ------------------------------------------------------------ config */
+ 
+@@ -40,14 +40,7 @@ int sn_geom_load(sn_geom *g, const char *path)
+     memset(g, 0, sizeof(*g));
+     FILE *f = fopen(path, "rb");
+     if (!f) { fprintf(stderr, "sn_geom: cannot open %s\n", path); return -1; }
+-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+-#ifdef _WIN32
+-    __int64 sz = _ftelli64(f);
+-#else
+-    long sz = ftell(f);
+-#endif
+-    if (sz < 0 || (unsigned long long)sz >= (unsigned long long)SIZE_MAX) { fclose(f); return -1; }
+-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
++    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+     char *t = (char *)malloc((size_t)sz + 1);
+     if (!t || fread(t, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(t); return -1; }
+     t[sz] = 0; fclose(f);
+@@ -105,12 +98,7 @@ int sn_geom_load(sn_geom *g, const char *path)
+     }
+     g->n_layers = n;
+     free(t);
+-    if (n == 0 || g->hidden <= 0 || g->vocab <= 0
+-        || g->m_heads <= 0 || g->m_head_dim <= 0 || g->m_state <= 0 || g->m_groups <= 0
+-        || g->a_heads <= 0 || g->a_kv <= 0 || g->a_hd <= 0
+-        || g->moe_experts <= 0 || g->moe_topk <= 0 || g->moe_inter <= 0 || g->moe_latent <= 0
+-        || g->moe_shared < 0
+-        || g->m_heads % g->m_groups || g->m_inner % g->m_groups
++    if (n == 0 || g->m_groups <= 0 || g->m_heads % g->m_groups || g->m_inner % g->m_groups
+         || g->a_heads % g->a_kv || g->moe_topk > g->moe_experts) {
+         fprintf(stderr, "sn_geom: inconsistent geometry\n"); return -1;
+     }
+@@ -203,15 +191,16 @@ struct sn_model {
+     int *xs_oidx, *xs_list, *xs_slot; unsigned char *xs_done;
+     int xs_nopf, xs_nopin, xs_nocap;    /* the three speed-ups below are on unless switched off (sn_model_stream_options, SN_XS_*=0) */
+     int xs_bigread, xs_readahead, xs_overlap;  /* pack-read / staging-fill opts; default OFF; SN_XS_BIGREAD / SN_XS_READAHEAD / SN_XS_OVERLAP=1 */
++    int xs_hotset, xs_routerpf;                 /* r36: SN_XS_HOTSET / SN_XS_ROUTERPF, default OFF, hash-identical when off */
+     int *xs_next; float *xs_ph, *xs_ptw; int *xs_ptop, *xs_pfx, *xs_pfl_keys, *xs_pfpb, *xs_pfok, *xs_pfl_src; sn_pq_res *xs_pfres; int xs_pfn, xs_pfli, xs_pfmode;
+     sn_rd prd; int prd_ok; int apf_n, apf_pend, *apf_ex, *apf_pb, *apf_ok; sn_pq_res *apf_res; double xs_apf_wait; uint64_t xs_apf_ok, xs_apf_fail;   /* mode 4: guesses read on the prep thread */   /* early fetch for the next MoE layer */
+     uint64_t xs_direct, xs_pf_sent, xs_pf_right, xs_pf_pack, xs_pf_pack_bad, xs_pf_adm, xs_pf_dma, xs_pf_dma_bad;
+     struct sn_prof *prof; int prof_state;   /* optional profile (env SN_PROF=1); measurement only */
+-    /* Read-path flags, all bit-identical to off (all default off except SN_XS_PIN and SN_XS_PFX_WHOLE, on by default on the CPU lane):
+-     *   SN_XS_PIN=1      (default; =0 off; with the default cache, steps the cache from 1024 to 512 MB when that lets it fit; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
++    /* r32 flags, all bit-identical to off (all default off except SN_XS_PIN, on by default in the r33 proposal):
++     *   SN_XS_PIN=1      (default; =0 off; falls back to unpinned when Available at load < pin size + cache budget + SN_XS_PIN_MARGIN_MB) every non-expert matrix (mamba/attention projections, MoE latent fc1/fc2, shared experts,
+      *                    lm_head, MTP eh/attention/latent/shared) pinned in RAM; =2 also the embedding table.
+      *   SN_XS_ROUTER32=1 the router gate widened once to fp32 (no per-token fp16 table lookups), 4 experts per pass.
+-     *   SN_XS_PFX_WHOLE  (default on for lane=cpu; =0 off; off with the CUDA lane unless =1) prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
++     *   SN_XS_PFX_WHOLE=1 prefill runs the whole prompt (up to SN_XS_PFX_MAX tokens, default 2048) as one expert-major
+      *                    chunk instead of 128-token chunks, so each needed expert is read once per layer per prompt. */
+     int pin_on, rt32, pf_whole, pf_max; int pin_n, pin_fallback;
+ };
+@@ -234,22 +223,13 @@ typedef struct sn_prof {
+ } sn_prof;
+ 
+ static void prof_free(sn_prof *p);
+-static double pnow(void) {
+-    struct timespec ts;
+-#if defined(_WIN32) || !defined(CLOCK_MONOTONIC)
+-    timespec_get(&ts, TIME_UTC);
+-#else
+-    clock_gettime(CLOCK_MONOTONIC, &ts);
+-#endif
+-    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+-}
++static double pnow(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6; }
+ 
+ static int lane_of(int n_items, int nthreads, int begin)
+ {
+     int lanes = nthreads < n_items ? nthreads : n_items;
+-    if (lanes < 1) return 0;
+     for (int l = 0; l < lanes; l++)
+-        if ((int)((int64_t)l * n_items / lanes) == begin) return l;
++        if ((int)((long)l * n_items / lanes) == begin) return l;
+     return 0;
+ }
+ 
+@@ -283,7 +263,7 @@ static void lin_rows_job(void *vc, int b, int e)
+         ln->rd.n_pin += (((f1 + B - 1) / B) - f0 / B) * (m->pack.nsub + 4ull);
+     } else rc = c->t->raw ? sn_rawk_rows(&m->pack, &ln->rd, c->t, c->cols, &mv, b, e)
+                           : sn_pqk_rows(&m->pack, &ln->rd, c->t, c->book, c->cols, &mv, b, e);
+-    if (rc) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
++    if (rc) c->fail = 1;
+ }
+ 
+ static void lin_build_job(void *vc, int b, int e)
+@@ -343,7 +323,7 @@ static int lin_n(sn_model *m, const sn_tensor *t, const float *X, int nv, float
+         }
+     }
+     nemo_pool_for(&m->pool, rows, lin_rows_job, &c);
+-    return __atomic_load_n(&c.fail, __ATOMIC_RELAXED) ? -1 : 0;
++    return c.fail ? -1 : 0;
+ }
+ 
+ /* ---- MoE, fused form: experts split across lanes; each expert serves all the batch tokens that chose it ---- */
+@@ -397,14 +377,14 @@ static void fx_job(void *vc, int b, int e)
+             ym[v] = ln->mid + (size_t)v * I; mx[v] = ym[v]; pm[v] = ln->pmid + (size_t)v * (I + 1);
+             yo[v] = c->eo + ((size_t)tk * K + (size_t)sl) * Lt;
+         }
+-        if (expert_mat(m, ln, up, rup, I, Lt, cnt, xs, ps, ym) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
++        if (expert_mat(m, ln, up, rup, I, Lt, cnt, xs, ps, ym) != 0) { c->fail = 1; return; }
+         for (int v = 0; v < cnt; v++) {
+             float *mid = ym[v]; double *pp = ln->pmid + (size_t)v * (I + 1);
+             for (int j = 0; j < I; j++) mid[j] = sn_relu2(mid[j]);
+             pp[0] = 0.0;
+             for (int j = 0; j < I; j++) pp[j + 1] = pp[j] + (double)mid[j];
+         }
+-        if (expert_mat(m, ln, dn, rdn, Lt, I, cnt, mx, pm, yo) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
++        if (expert_mat(m, ln, dn, rdn, Lt, I, cnt, mx, pm, yo) != 0) { c->fail = 1; return; }
+     }
+ }
+ 
+@@ -531,42 +511,16 @@ void sn_model_close(sn_model *m)
+     free(m);
+ }
+ 
+-static uint64_t g_pin_reserve = 0, g_pin_step = 0, g_pin_used = 0; static int g_pin_gpu = 0;   /* sn_model_pin_plan / _step */
++static uint64_t g_pin_reserve = 0; static int g_pin_gpu = 0;   /* r33: sn_model_pin_plan */
+ void sn_model_pin_plan(long long reserve_bytes, int gpu_lane) { g_pin_reserve = reserve_bytes > 0 ? (uint64_t)reserve_bytes : 0; g_pin_gpu = gpu_lane != 0; }
+-void sn_model_pin_step(long long step_bytes) { g_pin_step = step_bytes > 0 ? (uint64_t)step_bytes : 0; }
+-long long sn_model_pin_reserve_used(void) { return (long long)g_pin_used; }
+-
+-/* Drop a half-loaded MTP head: free its allocations, forget the extra layers, keep the main stack. */
+-static void mtp_drop(sn_model *m)
+-{
+-    int n0 = m->g.n_layers;
+-    if (m->n_all <= n0) { m->has_mtp = 0; return; }
+-    for (int i = n0; i < m->n_all; i++) {
+-        layer_t *l = &m->L[i];
+-        free(l->norm_w); free(l->conv_w); free(l->conv_b); free(l->a_log); free(l->dvec);
+-        free(l->dt_bias); free(l->gnorm_w); free(l->gate_w); free(l->gate_f); free(l->gate_bias);
+-        free(l->eup); free(l->edn); free(l->enorm_w); free(l->hnorm_w); free(l->fin_w);
+-        memset(l, 0, sizeof *l);
+-        if (m->mam && m->mam[i].ssm_state) { nemo_mamba_state_free(&m->mam[i]); memset(&m->mam[i], 0, sizeof m->mam[i]); }
+-        if (m->att && m->att[i].k) { nemo_attn_cache_free(&m->att[i]); memset(&m->att[i], 0, sizeof m->att[i]); }
+-    }
+-    m->n_all = n0;
+-    m->has_mtp = 0;
+-}
+ 
+ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *config, int max_pos, int nthreads)
+ {
+     sn_model *m = (sn_model *)calloc(1, sizeof(*m));
+     if (!m) return NULL;
+     if (sn_geom_load(&m->g, config) != 0) { free(m); return NULL; }
+-    g_pin_used = g_pin_reserve;
+     const sn_geom *g = &m->g;
+     if (sn_pack_open(&m->pack, prefix, shapes) != 0) { free(m); return NULL; }
+-    if (!sn_pack_lane_ok(&m->pack)) {
+-        fprintf(stderr, "sn_model: pack block size %u, %u-entry book; SuperNemo needs 256 and 256\n",
+-                m->pack.block, m->pack.entries);
+-        sn_pack_close(&m->pack); free(m); return NULL;
+-    }
+     if (sn_rd_open(&m->pack, &m->main_rd) != 0) { fprintf(stderr, "sn_model: cannot open pack files\n"); sn_pack_close(&m->pack); free(m); return NULL; }
+     if (nthreads <= 0) nthreads = nemo_cores();
+     if (nemo_pool_init(&m->pool, nthreads) != 0) { sn_model_close(m); return NULL; }
+@@ -674,8 +628,8 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+         if (!e2->norm_w || !e2->fin_w || !e2->fc1 || !e2->fc2 || !e2->sh_up || !e2->sh_dn || !e2->gate_bias || !e2->gate_t) mb = 1;
+         if (!mb) {
+             e2->gate_w = (uint16_t *)xalloc((size_t)E * H * 2);
+-            e2->eup = (const sn_tensor **)calloc((size_t)E, sizeof(void *));
+-            e2->edn = (const sn_tensor **)calloc((size_t)E, sizeof(void *));
++            e2->eup = (const sn_tensor **)xalloc((size_t)E * sizeof(void *));
++            e2->edn = (const sn_tensor **)xalloc((size_t)E * sizeof(void *));
+             if (!e2->gate_w || !e2->eup || !e2->edn || sn_raw_read16(&m->pack, &m->main_rd, e2->gate_t, 0, (uint64_t)E * H, e2->gate_w) != 0) mb = 1;
+         }
+         for (int e = 0; e < E && !mb; e++) {
+@@ -683,15 +637,13 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+             e2->edn[e] = need(m, (uint64_t)g->moe_latent * g->moe_inter, 0, "language_model.mtp.layers.1.mixer.experts.%d.down_proj.weight%.0d", e, 0);
+             if (!e2->eup[e] || !e2->edn[e]) mb = 1;
+         }
+-        if (mb) {
+-            fprintf(stderr, "sn_model: the pack lacks a complete MTP head; speculative decoding is unavailable\n");
+-            mtp_drop(m);
+-        } else m->has_mtp = 1;
++        if (mb) fprintf(stderr, "sn_model: the pack lacks a complete MTP head; speculative decoding is unavailable\n");
++        else m->has_mtp = 1;
+     }
+     if (bad) { sn_model_close(m); return NULL; }
+-    {   /* read-path flags: PIN and PFX_WHOLE default on, the rest default off */
++    {   /* r32 flags (default off) */
+         const char *v;
+-        /* PIN is on by default (=1); SN_XS_PIN=0 turns it off, =2 also pins the embedding table */
++        /* r33 proposal: PIN is on by default (=1); SN_XS_PIN=0 turns it off, =2 also pins the embedding table */
+         /* (lane=cpu only: with the CUDA lane planned the non-expert tensors are already CUDA-resident, so PIN would only
+          * cost host RAM; an explicit SN_XS_PIN=1 or 2 still pins there) */
+         int pin_explicit = 0;
+@@ -702,10 +654,7 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+             m->pin_on = 0;
+         }
+         if ((v = getenv("SN_XS_ROUTER32")) && !strcmp(v, "1")) m->rt32 = 1;
+-        /* whole-prompt prefill is on by default for lane=cpu (measured there: same output, fewer prefill pack reads);
+-         * SN_XS_PFX_WHOLE=0 turns it off. With the CUDA lane planned it stays off unless SN_XS_PFX_WHOLE=1 (not measured there). */
+-        m->pf_whole = g_pin_gpu ? 0 : 1;
+-        if ((v = getenv("SN_XS_PFX_WHOLE"))) { if (!strcmp(v, "0")) m->pf_whole = 0; else if (!strcmp(v, "1")) m->pf_whole = 1; }
++        if ((v = getenv("SN_XS_PFX_WHOLE")) && !strcmp(v, "1")) m->pf_whole = 1;
+         m->pf_max = 2048;
+         if ((v = getenv("SN_XS_PFX_MAX")) && atoi(v) >= 1 && atoi(v) <= 65536) m->pf_max = atoi(v);
+     }
+@@ -722,14 +671,12 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+                 const sn_tensor *ts[] = { l->in_proj, l->out_proj, l->q, l->k, l->v, l->o, l->fc1, l->fc2, l->sh_up, l->sh_dn, l->eh };
+                 for (size_t k = 0; k < sizeof ts / sizeof ts[0]; k++) if (ts[k]) list[nl++] = ts[k];
+             }
+-            /* Fallback: pin only if Available at load >= pin size + the caller's reserve (sn_model_pin_plan: the
++            /* r33 fallback: pin only if Available at load >= pin size + the caller's reserve (sn_model_pin_plan: the
+              * expert cache budget, allocated after open) + margin (SN_XS_PIN_MARGIN_MB, default 4800: the 1.5 GB floor
+-             * kept free + up to ~2.75 GB that Available fell beyond pin + cache in pinned runs on an i5-12450H with
+-             * 16 GB (engine buffers and the system file cache from buffered pack reads, at caches of 512 and 1024 MB)
+-             * + ~0.5 GB headroom; SN_XS_PIN_MARGIN_MB is the deliberate override, e.g. 1536 for unattended runs).
+-             * If that does not fit and the caller set a smaller step (sn_model_pin_step: the default cache stepping
+-             * from 1024 to 512 MB), pin with the step as the reserve instead. Otherwise run unpinned: the same bytes
+-             * come from disk, output unchanged. SN_XS_PIN_AVAIL_MB overrides the measured Available (tests only). */
++             * + ~1.1 GB engine buffers + up to ~2.2 GB system file cache from buffered pack reads, measured in r33 on
++             * TheWorkstation; SN_XS_PIN_MARGIN_MB is the deliberate override, e.g. 1536 for unattended runs).
++             * Otherwise run unpinned: the same bytes come from disk, output unchanged.
++             * SN_XS_PIN_AVAIL_MB overrides the measured Available (tests only). */
+             uint64_t need = 0, margin = 4800ull << 20, avail = sn_avail_phys();
+             for (int k = 0; k < nl; k++) {
+                 int dup = 0; for (int j = 0; j < k && !dup; j++) dup = list[j] == list[k];
+@@ -737,24 +684,14 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+             }
+             if ((v = getenv("SN_XS_PIN_MARGIN_MB")) && *v && atoll(v) >= 0) margin = (uint64_t)atoll(v) << 20;
+             if ((v = getenv("SN_XS_PIN_AVAIL_MB")) && *v && atoll(v) >= 0) avail = (uint64_t)atoll(v) << 20;
+-            int stepped = 0;
+-            if (avail < need + g_pin_reserve + margin && g_pin_step && g_pin_step < g_pin_reserve && avail >= need + g_pin_step + margin) {
+-                fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; expert cache stepped down to %.0f MB so pinning fits\n",
+-                        m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0, g_pin_step / 1048576.0);
+-                g_pin_used = g_pin_step; stepped = 1;
+-            }
+-            if (!stepped && avail < need + g_pin_reserve + margin) {
+-                if (g_pin_step && g_pin_step < g_pin_reserve)
+-                    fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB (or %.0f MB) + margin %.0f MB at load; running unpinned with the %.0f MB cache (output unchanged)\n",
+-                            m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, g_pin_step / 1048576.0, margin / 1048576.0, g_pin_reserve / 1048576.0);
+-                else
+-                    fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; running unpinned (output unchanged)\n",
+-                            m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0);
++            if (avail < need + g_pin_reserve + margin) {
++                fprintf(stderr, "sn_model: SN_XS_PIN=%d: Available %.0f MB < pin %.1f MB + cache %.0f MB + margin %.0f MB at load; running unpinned (output unchanged)\n",
++                        m->pin_on, avail / 1048576.0, need / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0);
+                 m->pin_on = 0; m->pin_fallback = 1;
+             } else {
+                 for (int k = 0; k < nl; k++) { if (sn_pack_pin(&m->pack, &m->main_rd, list[k]) == 0) m->pin_n++; else failed++; }
+                 fprintf(stderr, "sn_model: SN_XS_PIN=%d: %d non-expert tensors pinned in RAM, %.1f MB (Available at load %.0f MB >= pin + cache %.0f MB + margin %.0f MB)%s\n", m->pin_on, m->pin_n,
+-                        m->pack.pin_bytes / 1048576.0, avail / 1048576.0, g_pin_used / 1048576.0, margin / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
++                        m->pack.pin_bytes / 1048576.0, avail / 1048576.0, g_pin_reserve / 1048576.0, margin / 1048576.0, failed ? " (some failed; those stay on disk, output unchanged)" : "");
+             }
+             free(list);
+         }
+@@ -771,7 +708,7 @@ sn_model *sn_model_open(const char *prefix, const char *shapes, const char *conf
+         }
+         fprintf(stderr, "sn_model: SN_XS_ROUTER32=1: fp32 router gates, %.1f MB\n", mb);
+     }
+-    if (getenv("SN_XS_PFX_WHOLE")) fprintf(stderr, "sn_model: SN_XS_PFX_WHOLE=%d: %s\n", m->pf_whole, m->pf_whole ? "whole-prompt expert-major prefill" : "128-token prefill chunks");
++    if (m->pf_whole) fprintf(stderr, "sn_model: SN_XS_PFX_WHOLE=1: whole-prompt expert-major prefill, up to %d tokens per pass\n", m->pf_max);
+     m->state_valid = 1;
+     return m;
+ }
+@@ -817,15 +754,15 @@ static void pfx_job(void *vc, int b, int e)
+         int ex = c->used[i], cnt = c->start[i + 1] - c->start[i];
+         const sn_tensor *up = c->l->eup[ex], *dn = c->l->edn[ex];
+         size_t need_ew = (size_t)I * Lt, need_g = (size_t)cnt * (Lt > I ? Lt : I), need_u = (size_t)cnt * I;
+-        if (ln->ew_cap < need_ew) { float *p = (float *)realloc(ln->ew, need_ew * 4); if (!p) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; } ln->ew = p; ln->ew_cap = need_ew; }
+-        if (ln->g_cap < need_g) { float *p = (float *)realloc(ln->G, need_g * 4); if (!p) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; } ln->G = p; ln->g_cap = need_g; }
+-        if (ln->u_cap < need_u) { float *p = (float *)realloc(ln->U, need_u * 4); if (!p) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; } ln->U = p; ln->u_cap = need_u; }
++        if (ln->ew_cap < need_ew) { float *p = (float *)realloc(ln->ew, need_ew * 4); if (!p) { c->fail = 1; return; } ln->ew = p; ln->ew_cap = need_ew; }
++        if (ln->g_cap < need_g) { float *p = (float *)realloc(ln->G, need_g * 4); if (!p) { c->fail = 1; return; } ln->G = p; ln->g_cap = need_g; }
++        if (ln->u_cap < need_u) { float *p = (float *)realloc(ln->U, need_u * 4); if (!p) { c->fail = 1; return; } ln->U = p; ln->u_cap = need_u; }
+         for (int j = 0; j < cnt; j++) memcpy(ln->G + (size_t)j * Lt, c->lat + (size_t)c->tok[c->start[i] + j] * Lt, (size_t)Lt * 4);
+         if ((!up->raw && sn_load_book(&m->pack, &ln->rd, up, ln->book) != 0)
+-            || sn_expand_book(&m->pack, &ln->rd, up, ln->book, 0, up->count, ln->ew) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
++            || sn_expand_book(&m->pack, &ln->rd, up, ln->book, 0, up->count, ln->ew) != 0) { c->fail = 1; return; }
+         sn_gemm_rows(ln->ew, I, Lt, ln->G, cnt, NULL, 0, I, ln->U, 2);
+         if ((!dn->raw && sn_load_book(&m->pack, &ln->rd, dn, ln->book) != 0)
+-            || sn_expand_book(&m->pack, &ln->rd, dn, ln->book, 0, dn->count, ln->ew) != 0) { __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED); return; }
++            || sn_expand_book(&m->pack, &ln->rd, dn, ln->book, 0, dn->count, ln->ew) != 0) { c->fail = 1; return; }
+         sn_gemm_rows(ln->ew, Lt, I, ln->U, cnt, NULL, 0, Lt, ln->G, 0);
+         for (int j = 0; j < cnt; j++)
+             memcpy(c->eo + ((size_t)c->tok[c->start[i] + j] * K + (size_t)c->slot[c->start[i] + j]) * Lt, ln->G + (size_t)j * Lt, (size_t)Lt * 4);
+@@ -874,31 +811,17 @@ static int fws_open(sn_model *m, fws *w, int n)
+     return 0;
+ }
+ 
+-static void snap_drop_slot(sn_model *m, int t)
+-{
+-    const sn_geom *g = &m->g;
+-    if (t < 0 || t >= (int)(sizeof m->snap_ssm / sizeof m->snap_ssm[0])) return;
+-    if (m->snap_ssm[t]) {
+-        for (int i = 0; i < g->n_layers; i++) free(m->snap_ssm[t][i]);
+-        free(m->snap_ssm[t]); m->snap_ssm[t] = NULL;
+-    }
+-    if (m->snap_conv[t]) {
+-        for (int i = 0; i < g->n_layers; i++) free(m->snap_conv[t][i]);
+-        free(m->snap_conv[t]); m->snap_conv[t] = NULL;
+-    }
+-}
+-
+ static int snap_ensure(sn_model *m, int cnt)
+ {
+     const sn_geom *g = &m->g;
+     for (int t = m->snap_n; t < cnt; t++) {
+         m->snap_ssm[t] = (float **)calloc((size_t)g->n_layers, sizeof(float *));
+         m->snap_conv[t] = (float **)calloc((size_t)g->n_layers, sizeof(float *));
+-        if (!m->snap_ssm[t] || !m->snap_conv[t]) { snap_drop_slot(m, t); return -1; }
++        if (!m->snap_ssm[t] || !m->snap_conv[t]) return -1;
+         for (int i = 0; i < g->n_layers; i++) if (g->types[i] == 'M') {
+             m->snap_ssm[t][i] = (float *)xalloc((size_t)g->m_heads * g->m_head_dim * g->m_state * 4);
+             m->snap_conv[t][i] = (float *)xalloc((size_t)g->m_conv_dim * 4 * 4);
+-            if (!m->snap_ssm[t][i] || !m->snap_conv[t][i]) { snap_drop_slot(m, t); return -1; }
++            if (!m->snap_ssm[t][i] || !m->snap_conv[t][i]) return -1;
+         }
+         m->snap_n = t + 1;
+     }
+@@ -1003,9 +926,15 @@ static int cache_admit(sn_model *m, size_t key, uint64_t sz)
+     int fits = m->ec_used + m->ec_reserved + sz <= m->ec_budget;
+     while (!fits && e->uses >= 3) {      /* full: displace the coldest resident expert that is colder than this one */
+         int vi = -1; uint32_t vu = e->uses;
++        uint32_t hot_cut = 0;
++        if (m->xs_hotset && m->nrlist > 0) {    /* SN_XS_HOTSET=1: the hotter half of residents (by uses) is never a victim */
++            unsigned long long sum = 0;
++            for (int r = 0; r < m->nrlist; r++) sum += m->ec[m->rlist[r]].uses;
++            hot_cut = (uint32_t)(sum / (unsigned long long)m->nrlist);
++        }
+         for (int r = 0; r < m->nrlist; r++) {
+             const ecent *c = &m->ec[m->rlist[r]];
+-            if (c->epoch != m->epoch && c->uses < vu) { vu = c->uses; vi = r; }
++            if (c->epoch != m->epoch && c->uses < vu && (!m->xs_hotset || c->uses < hot_cut)) { vu = c->uses; vi = r; }
+         }
+         if (vi < 0) break;
+         cache_evict(m, (size_t)m->rlist[vi]);
+@@ -1153,10 +1082,10 @@ static int xs_ra_prefetch(sn_model *m, lane_t *ln, const layer_t *l, int li, int
+     return ok;
+ }
+ 
+-static void xs_ra_maybe_next(xprep_ctx *c, lane_t *ln, int k, int end)
++static void xs_ra_maybe_next(xprep_ctx *c, lane_t *ln, int k)
+ {
+     if (!c->m->xs_readahead || !ln->ra_up.idx) return;
+-    for (int nk = k + 1; nk < end; nk++) {
++    for (int nk = k + 1; nk < c->cnt; nk++) {
+         int i2 = c->m->xs_list[c->b0 + nk];
+         if (c->w->emode[i2] == 1) continue;
+         int ex2 = c->w->used[i2];
+@@ -1193,7 +1122,7 @@ static void xprep_job(void *vc, int b, int e)
+         if (mode == 1) {
+             const ecent *ce = &m->ec[(size_t)c->li * m->g.moe_experts + (size_t)ex];
+             xs_copy_res(m->cuda, &m->pack, j, 0, &ce->up); xs_copy_res(m->cuda, &m->pack, j, 1, &ce->dn);
+-            xs_ra_maybe_next(c, ln, k, e);
++            xs_ra_maybe_next(c, ln, k);
+             continue;
+         }
+         if (mode == 3 && w->epend[i].pb) {   /* admitted into a pinned block: read the pack straight into it, DMA from it */
+@@ -1204,7 +1133,7 @@ static void xprep_job(void *vc, int b, int e)
+                 rr[q]->nblocks = tt[q]->nblocks; rr[q]->bytes = sn_res_bytes(&m->pack, tt[q]);
+                 ok = xs_fill_bufs(m, ln, c->li, ex, q, tt[q], rr[q]->idx, rr[q]->mn, rr[q]->sc, rr[q]->book) == 0;
+             }
+-            if (ok) { pe->pend = 1; xs_ra_maybe_next(c, ln, k, e); continue; }
++            if (ok) { pe->pend = 1; xs_ra_maybe_next(c, ln, k); continue; }
+             memset(&pe->up, 0, sizeof pe->up); memset(&pe->dn, 0, sizeof pe->dn); pe->pend = 0;   /* the main thread returns the block */
+         } else if (mode == 3) {     /* the RAM cache admits this expert: load its packed copy once, stage from it */
+             ecent *pe = &w->epend[i];
+@@ -1232,13 +1161,13 @@ static void xprep_job(void *vc, int b, int e)
+             if (ok) {
+                 pe->pend = 1;
+                 xs_copy_res(m->cuda, &m->pack, j, 0, &pe->up); xs_copy_res(m->cuda, &m->pack, j, 1, &pe->dn);
+-                xs_ra_maybe_next(c, ln, k, e);
++                xs_ra_maybe_next(c, ln, k);
+                 continue;
+             }
+             sn_res_free(&pe->up); sn_res_free(&pe->dn); pe->pend = 0;
+         }
+-        if (xs_read_lane(c, ln, ex, j, 0, up) != 0 || xs_read_lane(c, ln, ex, j, 1, dn) != 0) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
+-        else xs_ra_maybe_next(c, ln, k, e);
++        if (xs_read_lane(c, ln, ex, j, 0, up) != 0 || xs_read_lane(c, ln, ex, j, 1, dn) != 0) c->fail = 1;
++        else xs_ra_maybe_next(c, ln, k);
+     }
+ }
+ 
+@@ -1280,17 +1209,17 @@ static void xpf_job(void *vc, int b, int e)
+                 ok = sn_res_read_into(&m->pack, &ln->rd, tt[q], rr[q]->idx, rr[q]->mn, rr[q]->sc, rr[q]->book) == 0;
+             }
+             m->xs_pfok[c->b0 + k] = ok;
+-            if (!ok) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
++            if (!ok) c->fail = 1;
+             continue;
+         }
+-        if (xs_read(m->cuda, &m->pack, &ln->rd, j, 0, l->eup[ex]) != 0 || xs_read(m->cuda, &m->pack, &ln->rd, j, 1, l->edn[ex]) != 0) __atomic_store_n(&c->fail, 1, __ATOMIC_RELAXED);
++        if (xs_read(m->cuda, &m->pack, &ln->rd, j, 0, l->eup[ex]) != 0 || xs_read(m->cuda, &m->pack, &ln->rd, j, 1, l->edn[ex]) != 0) c->fail = 1;
+     }
+ }
+ 
+ /* Early-fetch sources, for the profile: how each early expert got to its slot. */
+ enum { PFS_DMA = 0, PFS_COPY = 1, PFS_PACK = 2, PFS_ADMIT = 3 };
+ 
+-static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
++static int xs_prefetch(sn_model *m, int li, fws *w, int n, int nu, int *half)
+ {
+     sn_cuda *c = m->cuda;
+     const sn_geom *g = &m->g;
+@@ -1302,12 +1231,12 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
+     m->xs_pfli = nx; m->xs_pfn = 0;
+     int ns = 0;
+     if (m->ec) for (int k = 0; k < K; k++) m->ec[ekey(m, nx, m->xs_ptop[k])].epoch = m->epoch;   /* the guesses stay put while they are sent */
+-    sn_cuda_xs_chunk_begin(c);   /* one pin generation for every expert this prefetch sends */
+     for (int k = 0; k < K && !rc; k++) {
+         int ex = m->xs_ptop[k], key = (int)ekey(m, nx, ex);
+         if (sn_cuda_xs_peek(c, key) >= 0) continue;            /* already on the card */
+         const ecent *ce = m->ec ? &m->ec[(size_t)key] : NULL;
+         if (ce && ce->ram && ce->pb) {                           /* pinned copy: one DMA, no CPU work */
++            sn_cuda_xs_chunk_begin(c);
+             int s = sn_cuda_xs_claim(c, key);
+             if (s < 0 || sn_cuda_xs_upload_pool(c, ce->pb - 1, s, key) != 0) rc = -1;
+             else { m->xs_pf_sent++; m->xs_direct++; m->xs_pfl_src[m->xs_pfn] = PFS_DMA; m->xs_pfl_keys[m->xs_pfn++] = ex; }
+@@ -1345,6 +1274,7 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
+     int C = sn_cuda_xs_chunk(c);
+     for (int b = 0; b < ns && !rc; b += C, *half ^= 1) {
+         int e = b + C < ns ? b + C : ns, cnt = e - b, j0 = *half * C;
++        sn_cuda_xs_chunk_begin(c);
+         if (sn_cuda_xs_stage_wait(c, j0, cnt) != 0) { rc = -1; break; }
+         for (int k = b; k < e && !rc; k++) {
+             int s = sn_cuda_xs_claim(c, (int)ekey(m, nx, m->xs_pfx[k]));
+@@ -1353,7 +1283,7 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
+         if (rc) break;
+         xpf_ctx pc = { m, nx, cnt, b, j0, 0 };
+         nemo_pool_for(&m->pool, cnt, xpf_job, &pc);
+-        if (__atomic_load_n(&pc.fail, __ATOMIC_RELAXED)) { rc = -1; break; }
++        if (pc.fail) { rc = -1; break; }
+         for (int k = 0; k < cnt && !rc; k++) {
+             int ex = m->xs_pfx[b + k], key = (int)ekey(m, nx, ex), pb = m->xs_pfpb[b + k];
+             const ecent *ce = m->ec ? &m->ec[(size_t)key] : NULL;
+@@ -1370,6 +1300,29 @@ static int xs_prefetch(sn_model *m, int li, fws *w, int n, int *half)
+             if (!rc) { m->xs_pf_sent++; m->xs_pfl_src[m->xs_pfn] = src; m->xs_pfl_keys[m->xs_pfn++] = ex; }
+         }
+     }
++    if (m->xs_routerpf && m->ec && !rc) {   /* SN_XS_ROUTERPF=1: also prefetch this layer's actual router picks on the next MoE layer */
++        for (int i = 0; i < nu; i++) {
++            int ex = w->used[i], already = 0;
++            size_t key = ekey(m, nx, ex);
++            ecent *ce = &m->ec[key];
++            if (ce->ram) continue;
++            if (sn_cuda_xs_peek(c, (int)key) >= 0) continue;
++            for (int k = 0; k < K; k++) if (m->xs_ptop[k] == ex) { already = 1; break; }
++            if (already) continue;
++            if (m->apf_n >= K) break;
++            uint64_t sz = sn_res_bytes(&m->pack, m->L[nx].eup[ex]) + sn_res_bytes(&m->pack, m->L[nx].edn[ex]);
++            if (!cache_admit(m, key, sz)) continue;
++            int pbk = sn_cuda_xs_pool_get(c);
++            if (pbk < 0) { m->ec_reserved -= sz; continue; }
++            int a = m->apf_n++; const sn_tensor *tt[2] = { m->L[nx].eup[ex], m->L[nx].edn[ex] };
++            m->apf_ex[a] = ex; m->apf_pb[a] = pbk + 1; m->apf_ok[a] = 0;
++            for (int q = 0; q < 2; q++) {
++                sn_pq_res *r = &m->apf_res[2 * a + q];
++                sn_cuda_xs_pool_ptrs(c, pbk, q, &r->idx, &r->mn, &r->sc, &r->book);
++                r->nblocks = tt[q]->nblocks; r->bytes = sn_res_bytes(&m->pack, tt[q]);
++            }
++        }
++    }
+     if (m->apf_n) {
+         if (rc) {      /* nothing will read them: hand the room back */
+             for (int k = 0; k < m->apf_n; k++) { m->ec_reserved -= m->apf_res[2 * k].bytes + m->apf_res[2 * k + 1].bytes; sn_cuda_xs_pool_put(c, m->apf_pb[k] - 1); }
+@@ -1459,21 +1412,21 @@ static int xs_layer(sn_model *m, int li, fws *w, int n, int nu, int fused)
+             }
+             xprep_ctx pc = { m, l, li, w, wb, j0, wcnt, 0 };
+             nemo_pool_for(&m->pool, wcnt, xprep_job, &pc);
+-            if (__atomic_load_n(&pc.fail, __ATOMIC_RELAXED)) { rc = -1; break; }
++            if (pc.fail) { rc = -1; break; }
+             if (pf) { q1 = pnow(); pf->xs_prep += q1 - q0; q0 = q1; }
+             for (int k = wb; k < we && !rc; k++) {
+                 int i = m->xs_list[k], s = m->xs_slot[k - b], key = (int)ekey(m, li, w->used[i]);
+                 ecent *pe = &w->epend[i];
+                 if (w->emode[i] == 3 && pe->pb && !pe->pend) { sn_cuda_xs_pool_put(c, pe->pb - 1); pe->pb = 0; }   /* read failed: staged instead */
+                 if (w->emode[i] == 3 && pe->pb) { rc = sn_cuda_xs_upload_pool(c, pe->pb - 1, s, key); if (!rc) { m->xs_direct++; if (pf) pf->xs_direct++; } }
+-                else rc = sn_cuda_xs_upload(c, j0 + (k - wb), s, key);
++                else rc = sn_cuda_xs_upload(c, j0 + (k - b), s, key);
+                 if (!rc) rc = xs_compute(m, w, i, s, fused);
+             }
+             if (pf) { q1 = pnow(); pf->xs_issue += q1 - q0; q0 = q1; }
+         }
+     }
+     if (!rc && fused && !m->xs_nopf && m->xs_next) {
+-        if (xs_prefetch(m, li, w, n, &half) != 0) rc = -1;
++        if (xs_prefetch(m, li, w, n, nu, &half) != 0) rc = -1;
+         if (pf) { q1 = pnow(); pf->xs_pref += q1 - q0; q0 = q1; }
+     }
+     if (!rc) rc = sn_cuda_xs_layer_end(c, w->EO, n * K);
+@@ -1507,11 +1460,7 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
+         m->xs_oidx = (int *)xalloc((size_t)PF_CHUNK * g->moe_topk * sizeof(int));
+         m->xs_list = (int *)xalloc((size_t)E * sizeof(int)); m->xs_slot = (int *)xalloc((size_t)E * sizeof(int));
+         m->xs_done = (unsigned char *)xalloc((size_t)E);
+-        if (!m->xs_oidx || !m->xs_list || !m->xs_slot || !m->xs_done) {
+-            free(m->xs_oidx); free(m->xs_list); free(m->xs_slot); free(m->xs_done);
+-            m->xs_oidx = m->xs_list = m->xs_slot = NULL; m->xs_done = NULL;
+-            snprintf(why, (size_t)whylen, "out of memory"); return -1;
+-        }
++        if (!m->xs_oidx || !m->xs_list || !m->xs_slot || !m->xs_done) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
+     }
+     {   /* switches for the three stream speed-ups (all on by default; tests and the engine's flags may turn them off) */
+         const char *v;
+@@ -1522,9 +1471,14 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
+         if ((v = getenv("SN_XS_BIGREAD")) && !strcmp(v, "1")) m->xs_bigread = 1;         /* large sequential pack reads; default off */
+         if ((v = getenv("SN_XS_READAHEAD")) && !strcmp(v, "1")) m->xs_readahead = 1;     /* prefetch the next expert on this lane; default off */
+         if ((v = getenv("SN_XS_OVERLAP")) && !strcmp(v, "1")) m->xs_overlap = 1;         /* issue a wave so pack reads overlap card compute; default off */
++        if ((v = getenv("SN_XS_HOTSET")) && !strcmp(v, "1")) m->xs_hotset = 1;           /* r36 MC-6: protect hotter-than-average RAM cache residents; default off */
++        if ((v = getenv("SN_XS_ROUTERPF")) && !strcmp(v, "1")) m->xs_routerpf = 1;       /* r36 MC-7: prefetch this layer's actual router picks on the next MoE layer; default off */
+         if (m->xs_bigread || m->xs_readahead || m->xs_overlap)
+             fprintf(stderr, "sn-engine: pack-read opts: bigread %s, readahead %s, overlap %s (default off)\n",
+                     m->xs_bigread ? "on" : "off", m->xs_readahead ? "on" : "off", m->xs_overlap ? "on" : "off");
++        if (m->xs_hotset || m->xs_routerpf)
++            fprintf(stderr, "sn-engine: r36 opts: hotset %s, routerpf %s (default off)\n",
++                    m->xs_hotset ? "on" : "off", m->xs_routerpf ? "on" : "off");
+     }
+     if (!m->xs_next) {
+         int K = g->moe_topk;
+@@ -1535,17 +1489,9 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
+         m->xs_pfres = (sn_pq_res *)xalloc((size_t)K * 2 * sizeof(sn_pq_res)); if (!m->xs_pfmode) m->xs_pfmode = 4;
+         m->apf_ex = (int *)xalloc((size_t)K * sizeof(int)); m->apf_pb = (int *)xalloc((size_t)K * sizeof(int)); m->apf_ok = (int *)xalloc((size_t)K * sizeof(int));
+         m->apf_res = (sn_pq_res *)xalloc((size_t)K * 2 * sizeof(sn_pq_res));
+-        if (!m->xs_next || !m->xs_ph || !m->xs_ptw || !m->xs_ptop || !m->xs_pfx || !m->xs_pfl_keys
+-            || !m->xs_pfpb || !m->xs_pfok || !m->xs_pfl_src || !m->xs_pfres
+-            || !m->apf_ex || !m->apf_pb || !m->apf_ok || !m->apf_res) {
+-            free(m->xs_next); free(m->xs_ph); free(m->xs_ptw); free(m->xs_ptop);
+-            free(m->xs_pfx); free(m->xs_pfl_keys); free(m->xs_pfpb); free(m->xs_pfok);
+-            free(m->xs_pfl_src); free(m->xs_pfres); free(m->apf_ex); free(m->apf_pb);
+-            free(m->apf_ok); free(m->apf_res);
+-            m->xs_next = m->xs_ptop = m->xs_pfx = m->xs_pfl_keys = m->xs_pfpb = m->xs_pfok = m->xs_pfl_src = m->apf_ex = m->apf_pb = m->apf_ok = NULL;
+-            m->xs_ph = m->xs_ptw = NULL; m->xs_pfres = m->apf_res = NULL;
+-            snprintf(why, (size_t)whylen, "out of memory"); return -1;
+-        }
++        if (!m->apf_ex || !m->apf_pb || !m->apf_ok || !m->apf_res) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
++        if (!m->xs_pfpb || !m->xs_pfok || !m->xs_pfl_src || !m->xs_pfres) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
++        if (!m->xs_next || !m->xs_ph || !m->xs_ptw || !m->xs_ptop || !m->xs_pfx || !m->xs_pfl_keys) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
+         for (int i = 0; i < m->n_all; i++) {      /* the next MoE layer of the main stack (none after the last, none for the MTP head) */
+             m->xs_next[i] = -1;
+             if (i < g->n_layers) for (int j = i + 1; j < g->n_layers; j++) if (m->L[j].eup) { m->xs_next[i] = j; break; }
+@@ -1586,10 +1532,6 @@ int sn_model_gpu_experts(sn_model *m, int on, char *why, int whylen)
+                 ln->ra_dn.nblocks = nbd;
+                 if (!ln->ra_up.idx || !ln->ra_up.mn || !ln->ra_up.sc || !ln->ra_up.book
+                     || !ln->ra_dn.idx || !ln->ra_dn.mn || !ln->ra_dn.sc || !ln->ra_dn.book) {
+-                    free(ln->ra_up.idx); free(ln->ra_up.mn); free(ln->ra_up.sc); free(ln->ra_up.book);
+-                    free(ln->ra_dn.idx); free(ln->ra_dn.mn); free(ln->ra_dn.sc); free(ln->ra_dn.book);
+-                    memset(&ln->ra_up, 0, sizeof ln->ra_up);
+-                    memset(&ln->ra_dn, 0, sizeof ln->ra_dn);
+                     snprintf(why, (size_t)whylen, "out of memory"); return -1;
+                 }
+             }
+@@ -1759,13 +1701,13 @@ static int run_layer(sn_model *m, fws *w, int li, char type, int n, int fused, i
+             if (m->xs_on && xs_layer(m, li, w, n, nu, 1) == 0) fc.xdone = m->xs_done;
+             else if (!m->ec) for (int i = 0; i < nu; i++) w->emode[i] = 0;
+             nemo_pool_for(&m->pool, nu, fx_job, &fc);
+-            if (__atomic_load_n(&fc.fail, __ATOMIC_RELAXED)) { if (m->ec) cache_adopt(m, li, w, nu, 1); return -1; }
++            if (fc.fail) { if (m->ec) cache_adopt(m, li, w, nu, 1); return -1; }
+             if (m->ec) cache_adopt(m, li, w, nu, 0);
+         } else {
+             if (!(m->xs_on && xs_layer(m, li, w, n, nu, 0) == 0)) {
+                 pfx_ctx pc = { m, l, w->Lat, w->EO, w->used, nu, w->start, w->etok, w->eslot, 0 };
+                 nemo_pool_for(&m->pool, nu, pfx_job, &pc);
+-                if (__atomic_load_n(&pc.fail, __ATOMIC_RELAXED)) return -1;
++                if (pc.fail) return -1;
+             }
+         }
+         for (int t = 0; t < n; t++) {
+@@ -1836,7 +1778,6 @@ static int fwd_chunk(sn_model *m, const fwd_args *a)
+     }
+     m->n_pos += n;
+ done:
+-    apf_finish(m);
+     free(hn);
+     fws_close(&w);
+     return rc ? -1 : 0;
+@@ -1866,7 +1807,6 @@ int sn_model_dtc(const sn_model *m) { return m->dtc; }
+ 
+ void sn_model_reset(sn_model *m)
+ {
+-    apf_finish(m);
+     for (int i = 0; i < m->g.n_layers; i++) {
+         if (m->g.types[i] == 'M') {
+             nemo_mamba_state *s = &m->mam[i];
+@@ -1961,18 +1901,14 @@ nemo_pool *sn_model_pool(sn_model *m) { return &m->pool; }
+  * vram_bytes of them mirrored in VRAM. Either may be 0. Contents never change what is computed. */
+ int sn_model_cache(sn_model *m, long long ram_bytes, long long vram_bytes, char *why, int whylen)
+ {
+-    if (ram_bytes <= 0 && vram_bytes <= 0) return 0;
++    if (ram_bytes <= 0) return 0;
+     size_t n = (size_t)m->n_all * (size_t)m->g.moe_experts;
+     if (!m->ec) {
+         m->ec = (ecent *)calloc(n, sizeof(ecent)); m->rlist = (int *)calloc(n, sizeof(int));
+         m->gmid = (float *)xalloc((size_t)m->g.moe_inter * 4 + 64); m->gpmid = (double *)xalloc(((size_t)m->g.moe_inter + 1) * 8);
+-        if (!m->ec || !m->rlist || !m->gmid || !m->gpmid) {
+-            free(m->ec); free(m->rlist); free(m->gmid); free(m->gpmid);
+-            m->ec = NULL; m->rlist = NULL; m->gmid = NULL; m->gpmid = NULL;
+-            snprintf(why, (size_t)whylen, "out of memory"); return -1;
+-        }
++        if (!m->ec || !m->rlist || !m->gmid || !m->gpmid) { snprintf(why, (size_t)whylen, "out of memory"); return -1; }
+     }
+-    m->ec_budget = ram_bytes > 0 ? (uint64_t)ram_bytes : 0;
++    m->ec_budget = (uint64_t)ram_bytes;
+     m->gpu_tier = 0;
+     if (vram_bytes > 0) {
+         if (!m->cuda) snprintf(why, (size_t)whylen, "no CUDA lane: the VRAM tier of the expert cache is off");

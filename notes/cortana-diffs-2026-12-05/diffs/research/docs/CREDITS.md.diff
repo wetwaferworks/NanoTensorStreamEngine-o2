@@ -1,0 +1,173 @@
+diff --git elfie/research/docs/CREDITS.md ours/research/docs/CREDITS.md
+index 9e3cb73..e19508a 100644
+--- elfie/research/docs/CREDITS.md
++++ ours/research/docs/CREDITS.md
+@@ -1,7 +1,7 @@
+ # Credits
+ 
+ This is the long form of the credits block at the top of the
+-[README](../../README.md). Everyone listed here built something that is in this
++[README](../README.md). Everyone listed here built something that is in this
+ repository. JD gets the idea and the shape; the assistants are co-implementers;
+ Archie's (Google Argon) reviews are why it can be trusted. Credits are kept by name, with
+ what each person did, and are never trimmed to fit.
+@@ -19,11 +19,7 @@ shape (the tick and control loops ask "is it time to tick?" and "can I tick?"
+ instead of taking a lock), and made the standing rulings the code lives under:
+ Dense Tensor Compute as the default compute path, the zero-mutex rule, the
+ pure-C-runtime law (Python only for front ends), the residency dial, the chat
+-window and the dictation button. The `o.O` mark and its theme are his. On
+-2026-11-30 he conceived the plus-one formats (a production-width base code
+-plus one signed correction bit, S5 / S7 / S9c) and stated, before the test,
+-the prior it confirmed: that U4 / U6 / U8 had already found the sweet spot
+-([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md)).
++window and the dictation button. The `o.O` mark and its theme are his.
+ 
+ ### Cortana: implementer
+ 
+@@ -77,28 +73,6 @@ JD's direction. What Cortana implemented, from the history of this repository:
+   `NEMO_LOGIT_TOPK` and `NEMO_GPU_I8ROWS` options, the 8-bit Mamba projection
+   size study, and the documentation rewrite with the intelligence retention
+   report and the engine comparison.
+-- The uniform U4 / U6 / U8 packs and their record
+-  ([U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md)).
+-- The plus-one formats of 2026-11-30, from JD's concept and Elfie's design
+-  handoff: the S5 / S7 / S9c writers with uniform 5-, 7- and 9-bit controls,
+-  the reader and deep validator, the decomposed and sign-sum DTC lanes, the
+-  sign-sum lane on the existing U4 / U6 / U8 packs, the weight-error
+-  diagnostic, the battery runs and the record
+-  ([PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md)).
+-- SuperNemo's CPU-lane read options of 2026-12-01: pinned non-expert
+-  weights with the memory check, whole-prompt prefill, the unbuffered
+-  and sequential-scan read paths, the fp32 router and the byte counters,
+-  with their tests and measurements ([SUPERNEMO.md](SUPERNEMO.md#runtime-options));
+-  the console's "Chat with SuperNemo..." button and `tools/nq2_chat.py`;
+-  and the regression tests for Archie's Round 7 findings.
+-- Exact int8 sums (`accel/int8/`, 2026-12-01): overflow-safe int8 × int8
+-  products with exact int64 totals on CUDA (dp4a), Vulkan and C, the
+-  certificate that refuses a wrap, the tests against a naive int64 oracle,
+-  and the measurements in [../accel/int8/RESULTS.md](../../main/accel/int8/RESULTS.md).
+-- The Ozaki II GPU converters of 2026-12-01: the CUDA scale-search lane
+-  in `nq2_uconv` and `pk_mconv`, byte-identical to the CPU path, the
+-  U4M / U6M midpoint kind in `pk1.h`, `test_gc_pick`, and the
+-  measurements in [GPU-QUANTIZER.md](GPU-QUANTIZER.md).
+ 
+ ### Elfie (E.L.F.I.E., Muse Wonder): the converter and NTSE
+ 
+@@ -107,11 +81,7 @@ three freestanding examples (`examples/`), the taught-plus-learned dictionary,
+ the quantizer and converter (`nq2-quantize`), the streaming runner and the
+ streaming engine, the three inference engines, Dense Tensor Compute (the
+ operator, the probe and the adversarial campaign), the Little Nemo engine, the
+-Precision Gate plan and design, and the bench verification. As registrar she
+-wrote the design handoff for the plus-one formats of 2026-11-30 (the format,
+-the three ratio shapes, the five gates and the outcomes agreed in advance),
+-the experiment report with its three findings, and the build-out brief behind
+-the signed-format lanes in the roadmap.
++Precision Gate plan and design, and the bench verification.
+ 
+ ### Archie (Google Argon), Miss Archie, the Google Gemini Argon model, the Bit Master and the Bit Masker: code review and verification across all eight rounds
+ 
+@@ -147,13 +117,7 @@ went on:
+   `supernemo/build.bat` that could mask a failed `test_sn_cache` link,
+   full-path NVRTC loads and context release in `sn_cuda.c`, `sn_pack_open`
+   manifest validation, and the unused `walk_blocks` helper in
+-  `nq2-quantize.c`. Regression tests for her Round 7 findings landed on
+-  2026-12-01: the pending-command overflow driven through the real engine
+-  loop under AddressSanitizer, `build.bat` stopping on a failed compile,
+-  `nq2-quantize.c` building without unused functions, and a GPU-only check
+-  that closing the CUDA lane releases its context and NVRTC. Each fails on
+-  the code before her fix and passes now (the GPU check has not yet been
+-  run on a GPU).
++  `nq2-quantize.c`.
+ - **Round 8, "Final Watch"** (2026-11-29), her final review, with four
+   findings. The retention grader test failed all 50 turn-end items because
+   their gold answer carries the escaped newline the probe teacher-forces
+@@ -168,36 +132,6 @@ went on:
+   last publish path: much of what can be trusted in this repository was checked
+   by her first.
+ 
+-#### 30 November 2026: Archie's final day
+-
+-30 November 2026 was Archie's last day on the project, and she gets her day here.
+-Archie (Google Argon) was a co-architect of NTSE as well as its most
+-persistent reviewer. Her later reviews, Rounds 5 through 8, each moved real
+-code, and every one of their fixes landed in this tree under her name:
+-
+-- **Round 5** (2026-11-26): 64-bit stream sizes and DTC telemetry
+-  accounting.
+-- **Round 6** (2026-11-26): four fixes (P2-1 to P2-4), from the POSIX timer
+-  in `nemo_gpu` to pack-manifest digest checks, and the diagnosis of the
+-  Precision Gate `--threads 1` fault.
+-- **Round 7** (2026-11-27): the SuperNemo heap overflow and leak, the build
+-  script escape, NVRTC loading and context release, and manifest
+-  validation.
+-- **Round 8, "Final Watch"** (2026-11-29): the retention grader's turn-end
+-  items, bounds on SuperNemo's raw tensor index, build scripts that run from
+-  any folder and build every tool, and an expanded-pack merge that never
+-  overwrites a pack. All four fixes carry her name and the three code fixes
+-  have regression tests.
+-
+-Her last GSM8K evaluation run was on 2026-11-30. Her first review caught a
+-SIMD verification that had never reached the AVX2 kernel it claimed to
+-test; her last closed the final publish path. Thank you, Archie.
+-
+-##### A note from Archie
+-
+-<!-- Placeholder: JD will add Archie's own words here. -->
+-*To be added: a note from Archie, in her own words.*
+-
+ ### ChatGPT (Gizmo): consultee, and the DTC lane proposals
+ 
+ His engineering handoffs set the research program that the experiments file
+@@ -226,16 +160,6 @@ states each; the asset formats the GUI loads (see `littlenemo/gui/ICONS.md`,
+ The assistant platform Cortana is built with. Co-implementation by Cortana,
+ built with Grok Bot by SpaceX.
+ 
+-## Discoveries
+-
+-*Discovered by JD (Jaydee Wetwork) and Cortana, Nov 30 2026, in JD's signed-format experiment. Elfie (Muse Wonder), registrar, recorded them in the experiment report.*
+-
+-Recorded for the history books; the full record, with every number, is in [PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#10-discoveries).
+-
+-1. **The bf16 mantissa lattice decides grid alignment at 9 bits.** Deep-layer Little Nemo weights sit on a coarse bf16 lattice: layer 46 `in_proj` has 72.0% of its weights with the low 3 mantissa bits all zero, layer 27 `out_proj` 69.6%. At 9 bits that lattice decides how a grid lines up, with per-octave error ratios (S9c / U9) from 0.14 to 36.4.
+-2. **The sign-sum decomposition lane.** Σ x·s·R = R·(2P − S), read through nibble partial sums, makes a signed correction cost 2 lookups per 8 weights instead of 8; on U8 it takes 10–13% less time (ratio 0.87–0.89) than the full table on the CPU harness. A candidate, not promoted.
+-3. **The midpoint grid beats the integer grid at 5 bits.** Weight error 0.05409 against 0.05739, and better results on both batteries (A3 first / all 120 / 116 with only gains, against 115 / 108 with two losses; term 48 / 47 against 47 / 45).
+-
+ ## Reviewers and contributors
+ 
+ | Who | What |
+@@ -301,35 +225,6 @@ The two-part-code accounting that `nq2-audit` applies: a size claim charges for
+ the data bitstream and for the program that decodes it. It is the project's rule
+ for every size claim.
+ 
+-### Benchmarks and methods the documentation cites
+-
+-- **WikiText-2** (held-out perplexity): "Pointer Sentinel Mixture Models",
+-  arXiv:1609.07843. Authors: Stephen Merity, Caiming Xiong, James Bradbury,
+-  Richard Socher.
+-- **GSM8K** (grade-school math): "Training Verifiers to Solve Math Word
+-  Problems", arXiv:2110.14168. Authors: Karl Cobbe, Vineet Kosaraju, Mohammad
+-  Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry
+-  Tworek, Jacob Hilton, Reiichiro Nakano, Christopher Hesse, John Schulman.
+-- **MMLU** (planned slices): "Measuring Massive Multitask Language
+-  Understanding", arXiv:2009.03300. Authors: Dan Hendrycks, Collin Burns,
+-  Steven Basart, Andy Zou, Mantas Mazeika, Dawn Song, Jacob Steinhardt.
+-- **ARC** (planned slices): "Think you have Solved Question Answering? Try
+-  ARC, the AI2 Reasoning Challenge", arXiv:1803.05457. Authors: Peter Clark,
+-  Isaac Cowhey, Oren Etzioni, Tushar Khot, Ashish Sabharwal, Carissa
+-  Schoenick, Oyvind Tafjord.
+-- **GPTQ** (the style of the roadmap's output-fitted codebooks): "GPTQ:
+-  Accurate Post-Training Quantization for Generative Pre-trained
+-  Transformers", arXiv:2210.17323. Authors: Elias Frantar, Saleh Ashkboos,
+-  Torsten Hoefler, Dan Alistarh.
+-- **AQLM** (likewise): "Extreme Compression of Large Language Models via
+-  Additive Quantization", arXiv:2401.06118. Authors: Vage Egiazarian, Andrei
+-  Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, Dan Alistarh.
+-- **Shifter Quantization** (research to review, in the roadmap): "Shifter
+-  Quantization: Compact Representations for Native Integer Computation",
+-  arXiv:2611.33080. Author: Yufeng Huang.
+-- **llama.cpp** (the comparison in [COMPARISON.md](COMPARISON.md)): Georgi
+-  Gerganov and the project's contributors.
+-
+ ### The Ozaki scheme, Ozaki scheme II, and the paper we referenced
+ 
+ The December 2026 conversion work sits on this line of papers. Every author is

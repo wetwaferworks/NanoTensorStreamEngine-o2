@@ -1,0 +1,13 @@
+diff --git elfie/main/accel/tests/test_gc_pick.c ours/main/accel/tests/test_gc_pick.c
+index 4241e47..bd5b930 100644
+--- elfie/main/accel/tests/test_gc_pick.c
++++ ours/main/accel/tests/test_gc_pick.c
+@@ -14,7 +14,7 @@
+ #include <string.h>
+ #include <math.h>
+ #include "u_conv.h"
+-/* The plus-one half needs pk_mconv.c (tools/plusone/o2mid) and PK_M in pk1.h; a tree without those tests the U half
++/* The plus-one half needs pk_mconv.c (tools/plusone/o2mid, with the lane D pk1.h); trees without it test the U half
+  * only. pk_mconv.c's own main becomes an unused static function (so the test needs no checkpoint loader). */
+ #if defined(__has_include)
+ #if __has_include("pk_mconv.c")

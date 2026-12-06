@@ -1,0 +1,58 @@
+diff --git elfie/research/docs/GPU-QUANTIZER.md ours/research/docs/GPU-QUANTIZER.md
+index 26bff9b..499cdff 100644
+--- elfie/research/docs/GPU-QUANTIZER.md
++++ ours/research/docs/GPU-QUANTIZER.md
+@@ -2,7 +2,7 @@
+ 
+ `nq2-quantize` can run its nearest-code search on an NVIDIA GPU. The output is byte-identical to the CPU path: the same `.nq2`, `.nq2book`, `.nq2manifest` and report, for any thread count. The host side is pure C, and the CUDA kernels are compiled at run time by NVRTC, the same pattern the engine's CUDA lane uses ([ACCEL-CUDA.md](ACCEL-CUDA.md)). Implementation: Cortana, on Elfie's quantizer, at JD's direction.
+ 
+-**Status:** landed on 2026-11-27 and is in this tree (`tools/nq2-quantize.c`). The GPU lane is off by default and only exists in the GPU build.
++**Status:** landed on 2026-11-27 in the scratch tree. The GPU lane is off by default and only exists in the GPU build.
+ 
+ ## Why the GPU
+ 
+@@ -79,9 +79,9 @@ The unit test was itself checked against three broken kernels: a flipped tie-bre
+ 
+ # The Ozaki II converters on the GPU: `nq2_uconv` and `pk_mconv`
+ 
+-Written for review (Nikki Neon): the design choices, the exactness argument, every measured number with its source, and what is still open. Timings are real-world on an Intel Core i5-12450H (12 threads; NVIDIA RTX 3050 Ti Laptop, 4 GB; Windows, MinGW gcc), unless a line says otherwise.
++Written for review (Nikki Neon): the design choices, the exactness argument, every measured number with its source, and what is still open. Timings are real-world on TheWorkstation (Intel i5-12450H, 12 threads; NVIDIA RTX 3050 Ti Laptop, 4 GB; Windows, MinGW gcc), unless a line says otherwise.
+ 
+-**Status:** in this tree as of 2026-12-01. The CUDA lane is on by default in the GPU converter build. Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX.
++**Status:** scratch tree, 2026-12-01, local commits only. Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX.
+ 
+ ## What it does
+ 
+@@ -154,7 +154,8 @@ Where the time goes now (Little Nemo, 120 tensors, U4+U6 sln, GPU lane, 4 thread
+ | Phase 1: fixture e2e, 4 seeds, 1/4/12 threads, verify mode | 550 runs byte-identical to the 1-thread CPU reference |
+ | Little Nemo, all 120 tensors | see the table below |
+ 
+-Little Nemo (Nemotron Nano 9B v2, all 120 tensors), GPU lane against the shipped CPU converter at 4 threads. Every output file (pack, manifest, recipe or clips log, report) was hashed. A second GPU run at 1 thread is the thread-count check. The packs are not in this repository; the hashes are the record.
++
++Little Nemo (Nemotron Nano 9B v2, all 120 tensors), GPU lane against the shipped CPU converter at 4 threads. Every output file (pack, manifest, recipe or clips log, report) was hashed. A second GPU run at 1 thread is the thread-count check.
+ 
+ | Set | Pack | Bytes | SHA-256 | CPU t4 (s) | GPU t4 (s) | GPU t1 (s) | Match |
+ |---|---|---|---|---:|---:|---:|---|
+@@ -163,14 +164,18 @@ Little Nemo (Nemotron Nano 9B v2, all 120 tensors), GPU lane against the shipped
+ | s5in (S5:1/4, in_proj only, search) | nemo9b-s5-r14-search-only-in_proj.nq2 | 1,755,616,256 | 7352062dc8cbe9011c0b89760a8b8fb0d3d18f986142878105a399db40475a22 | 785.5 | 136.2 | 354.5 | yes, all 4 files |
+ | u4m (U4M, search) | nemo9b-u4m-search.nq2 | 3,980,015,360 | 74031cb12487a2b1bd84ee5fc93f92c2cba1662f9ee05f6b727ebce57d08a6f8 | 2,510.2 | 381.0 | 929.4 | yes, all 4 files |
+ 
+-The sln run covers code 0 on the CUDA converter kernel: the U4 and U6 packs that allow code 0 are byte-identical to the CPU. (The separate ledger item that the Little Nemo CUDA *inference* kernel decodes code 0 correctly is still open; see [OZAKI-II-CONVERSION.md](OZAKI-II-CONVERSION.md).)
++Folders: the sln packs are in `build\ozaki2\packs\sln`; the lane F packs (s5in and u4m) are in `build\ozaki2\packs\lanef`. Full paths are in the companion report. The sln run covers code 0 on the CUDA U kernel: the U4 and U6 packs that allow code 0 are byte-identical to the CPU.
+ 
+ Speed vs the CPU, on the real model, 4 threads: sln 9.3x, s5in 5.8x, u4m 6.6x.
+ 
++
+ ## Open items
+ 
+-- The remaining Little Nemo conversions in the same parity series (`sl`, `nl`, `absmax`, and the plus-one absmax identity check) were still queued when this was written. Their hashes belong in the pack table once they match.
+-- Phase 1 of the earlier `nq2-quantize --gpu` work still has to run the Sigma-3B e2e (first try failed because a list of shard paths was collapsed; the call is fixed and waits for the conversions), the nq2-infer 122388 pin, the Little Nemo RMS 0.520647 pin, and the accel suites. See also the open issues in the first half of this note.
+-- `pk_check` on the S5:1/4 in_proj and U4M packs both passed (S5:1/4 generation 43e4d41a482377b1, U4M generation e92b006712353076). The mixed U/P dry run of the reader on rows o2a_u4, o2b_f1 and o2b_f2 was still waiting for enough free RAM when this was written.
++
++- The remaining Little Nemo conversions in the same parity series (`sl`, `nl`, `absmax`, and the plus-one absmax identity check) were still queued behind the U4M 1-thread GPU check when this was written. Their hashes belong in the pack table once they match.
++- Phase 1 of the earlier `nq2-quantize` work still has to run the Sigma-3B e2e (first try failed because a list of shard paths was collapsed; the call is fixed and waits for the conversions), the nq2-infer 122388 pin, the Little Nemo RMS 0.520647 pin, and the accel suites.
++- `pk_check` on the lane F packs, both passed (S5:1/4 generation 43e4d41a482377b1, U4M generation e92b006712353076). The mixed U/P dry run of the reader on rows o2a_u4, o2b_f1 and o2b_f2 waits for Available RAM to reach 3 GB so it does not step on grading; it had not started at 6:01 PM ET because the next conversion was already using memory.
+ - The overnight script's C4 check (U4 sln again at 12 threads) is already covered in spirit by the 4-thread vs 1-thread GPU identity above; a 12-thread rerun was not repeated here.
+ - Host finishing still dominates U4M (`pk_mconv`: absmax pass before the lane, then encode and the exact-error revert). The next exact speedups are listed above.
++- No commit has been pushed. The consortium tree is not updated from this work.
++

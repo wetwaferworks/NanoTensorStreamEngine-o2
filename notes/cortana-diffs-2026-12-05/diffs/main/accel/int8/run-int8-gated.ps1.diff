@@ -1,0 +1,92 @@
+diff --git elfie/main/accel/int8/run-int8-gated.ps1 ours/main/accel/int8/run-int8-gated.ps1
+index 16afce9..86706d0 100644
+--- elfie/main/accel/int8/run-int8-gated.ps1
++++ ours/main/accel/int8/run-int8-gated.ps1
+@@ -1,43 +1,33 @@
+-# run-int8-gated.ps1 - build, test and measure the NTSE int8 lanes.
++# run-int8-gated.ps1 - build, test and measure the NTSE int8 lanes on
++# TheWorkstation, gated for JD's game (research, scratch). Cortana.
+ # Run from accel\int8 (detached is fine):
+ #   powershell -NoProfile -ExecutionPolicy Bypass -File run-int8-gated.ps1
+ # Rules it enforces:
+ #  * starts a step only after 15 minutes with no keyboard/mouse input
+ #    (GetLastInputInfo), with Available memory >= 1.5 GB, and with no
+-#    GPU-BUSY marker present;
+-#  * holds logs\GPU-BUSY while it runs and always clears it;
+-#  * every child runs BelowNormal; new input, a named game starting, or
+-#    memory under the floor stops the child at once and the step waits
+-#    for the next window;
+-#  * never stops other processes (including any memory or game gate
+-#    already running on the machine).
+-# Set NTSE_GPU_BUSY to a marker file, or a directory that contains one,
+-# to wait for another GPU job. Extra marker directories can be listed
+-# in NTSE_GPU_BUSY_DIRS (semicolon-separated).
++#    GPU-BUSY marker present in build\retention, build\expand or
++#    build\gpustream;
++#  * holds build\retention\GPU-BUSY while it runs and always clears it;
++#  * every child runs BelowNormal; new input or memory under the floor
++#    stops the child at once and the step waits for the next window;
++#  * never touches gate.ps1 (15316) or cpucap.ps1 (21256); only checks
++#    they are alive, for the receipt.
+ param(
+-  [string]$Tag = ('run-' + (Get-Date -Format 'yyyy-MM-dd')),
++  [string]$Tag = 'ws-2026-12-01',
+   [double]$IdleMin = 15,
+   [int]$FloorMB = 1536,
+   [double]$MaxWaitH = 12,
+   [string]$Only = '',
++  # JD's 1:36 PM Dec 1 clearance: no idle wait; still pause for his game.
+   [switch]$NoInputStop
+ )
+ $ErrorActionPreference = 'Continue'
+ $root = (Get-Location).Path
++$scratch = 'D:\scratch\ntse-o2-2026-11-27'
++$markers = @("$scratch\build\retention\GPU-BUSY", "$scratch\build\expand\GPU-BUSY", "$scratch\build\gpustream\GPU-BUSY")
++$mine = "$scratch\build\retention\GPU-BUSY"
+ $out = Join-Path $root "logs\$Tag"
+ New-Item -ItemType Directory -Force $out | Out-Null
+-$mine = Join-Path $root 'logs\GPU-BUSY'
+-$markers = New-Object System.Collections.Generic.List[string]
+-$markers.Add($mine)
+-if ($env:NTSE_GPU_BUSY) {
+-  $p = $env:NTSE_GPU_BUSY
+-  if (Test-Path $p -PathType Container) { $markers.Add((Join-Path $p 'GPU-BUSY')) } else { $markers.Add($p) }
+-}
+-if ($env:NTSE_GPU_BUSY_DIRS) {
+-  foreach ($d in $env:NTSE_GPU_BUSY_DIRS.Split(';')) {
+-    if ($d) { $markers.Add((Join-Path $d.Trim() 'GPU-BUSY')) }
+-  }
+-}
+ $rcpt = Join-Path $out 'RECEIPTS.txt'
+ function Log($m) { $l = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ET  $m"; Add-Content -Path $rcpt -Value $l -Encoding ascii }
+ Add-Type @"
+@@ -48,18 +38,19 @@ public static double Minutes(){ LII l=new LII(); l.cbSize=(uint)Marshal.SizeOf(l
+ "@
+ function AvailMB { [int](Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes }
+ function GameUp { $g = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(LithoKraft|LithoLattice|Play-)' } | Select-Object -First 1; if ($g) { return $g.ProcessName }; return $null }
+-function MarkerBusy { foreach ($m in $markers) { if ($m -and $m -ne $mine -and (Test-Path $m)) { return $m } }; return $null }
++function MarkerBusy { foreach ($m in $markers) { if (Test-Path $m) { return $m } }; return $null }
++function Guards { ($(foreach ($p in 15316, 21256) { if (Get-Process -Id $p -ErrorAction SilentlyContinue) { "$p alive" } else { "$p NOT RUNNING" } }) -join ', ') }
+ function WaitWindow($why) {
+   # markers must stay absent for 3 checks in a row (90 s) so this never
+-  # slips in between two steps of another GPU sequence
++  # slips in between two steps of another agent's GPU sequence
+   $deadline = (Get-Date).AddHours($MaxWaitH); $last = ''; $clear = 0
+   while ($true) {
+     $i = [I8Idle]::Minutes(); $a = AvailMB; $b = MarkerBusy
+     if ($b) { $clear = 0 } else { $clear++ }
+     $gm = GameUp; if ($gm) { $clear = 0 }
+-    if ($i -ge $IdleMin -and $a -ge $FloorMB -and -not $b -and -not $gm -and $clear -ge 3) { Log ("window open for {0}: idle {1:N1} min, Available {2} MB, markers absent, no game" -f $why, $i, $a); return $true }
++    if ($i -ge $IdleMin -and $a -ge $FloorMB -and -not $b -and -not $gm -and $clear -ge 3) { Log ("window open for {0}: idle {1:N1} min, Available {2} MB, markers absent, no game, guards {3}" -f $why, $i, $a, (Guards)); return $true }
+     $s = "waiting ($why): idle {0:N1} min, Available {1} MB, marker {2}" -f $i, $a, $(if ($b) { $b } else { 'none' })
+-    if ($s.Substring(0, [Math]::Min(20, $s.Length)) -ne $last) { $last = $s.Substring(0, [Math]::Min(20, $s.Length)) }
++    if ($s.Substring(0, 20) -ne $last) { $last = $s.Substring(0, 20) }
+     if ((Get-Date) -gt $deadline) { Log "gave up waiting after $MaxWaitH h ($s)"; return $false }
+     Start-Sleep 30
+   }
+@@ -122,4 +113,4 @@ foreach ($st in $steps) {
+   }
+ }
+ foreach ($f in (Get-ChildItem bin\*.exe) + (Get-ChildItem $out\*.log)) { $h = Get-FileHash -Algorithm SHA256 $f.FullName; Log "sha256 $($h.Hash.ToLower()) $($f.Length) $($f.Name)" }
+-Log "done; marker $(if (Test-Path $mine) { 'STILL PRESENT' } else { 'cleared' }); Available $(AvailMB) MB"
++Log "done; marker $(if (Test-Path $mine) { 'STILL PRESENT' } else { 'cleared' }); guards $(Guards); Available $(AvailMB) MB"

@@ -1,0 +1,527 @@
+diff --git elfie/main/tools/nq2-infer-lab.c ours/main/tools/nq2-infer-lab.c
+index 5e43bbb..9c1fdec 100644
+--- elfie/main/tools/nq2-infer-lab.c
++++ ours/main/tools/nq2-infer-lab.c
+@@ -167,12 +167,70 @@ static void matmul_work(void *vctx, int worker, int nw)
+     }
+ }
+ 
++/* Lab-only fast path (--fast-matmul, fidelity lab 2026-11-27):
++ * eight float lanes per dot product over k, four x rows per weight
++ * row, lanes and tail combined in double in a fixed order. Each
++ * output element is computed by exactly one worker in the same
++ * order whatever the thread count, so results are identical
++ * across --threads. Off by default; the exact path above is what
++ * every pinned anchor uses. */
++static int g_fast_mm = 0;
++
++static void matmul_work_fast(void *vctx, int worker, int nw)
++{
++    MatmulCtx *c = (MatmulCtx *)vctx;
++    int r0 = (int)((int64_t)c->rows * worker / nw);
++    int r1 = (int)((int64_t)c->rows * (worker + 1) / nw);
++    int K8 = c->cols & ~7;
++    for (int r = r0; r < r1; r++) {
++        const float *wr = c->w + (size_t)r * c->cols;
++        int i = 0;
++        for (; i + 4 <= c->n; i += 4) {
++            const float *x0 = c->x + (size_t)i * c->cols;
++            const float *x1 = x0 + c->cols;
++            const float *x2 = x1 + c->cols;
++            const float *x3 = x2 + c->cols;
++            float a0[8] = {0}, a1[8] = {0}, a2[8] = {0}, a3[8] = {0};
++            for (int k = 0; k < K8; k += 8)
++                for (int j = 0; j < 8; j++) {
++                    float wk = wr[k + j];
++                    a0[j] += x0[k + j] * wk;
++                    a1[j] += x1[k + j] * wk;
++                    a2[j] += x2[k + j] * wk;
++                    a3[j] += x3[k + j] * wk;
++                }
++            double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
++            for (int j = 0; j < 8; j++) {
++                s0 += a0[j]; s1 += a1[j]; s2 += a2[j]; s3 += a3[j];
++            }
++            for (int k = K8; k < c->cols; k++) {
++                s0 += (double)x0[k] * wr[k]; s1 += (double)x1[k] * wr[k];
++                s2 += (double)x2[k] * wr[k]; s3 += (double)x3[k] * wr[k];
++            }
++            c->y[(size_t)i * c->rows + r] = (float)s0;
++            c->y[(size_t)(i + 1) * c->rows + r] = (float)s1;
++            c->y[(size_t)(i + 2) * c->rows + r] = (float)s2;
++            c->y[(size_t)(i + 3) * c->rows + r] = (float)s3;
++        }
++        for (; i < c->n; i++) {
++            const float *x0 = c->x + (size_t)i * c->cols;
++            float a0[8] = {0};
++            for (int k = 0; k < K8; k += 8)
++                for (int j = 0; j < 8; j++) a0[j] += x0[k + j] * wr[k + j];
++            double s0 = 0;
++            for (int j = 0; j < 8; j++) s0 += a0[j];
++            for (int k = K8; k < c->cols; k++) s0 += (double)x0[k] * wr[k];
++            c->y[(size_t)i * c->rows + r] = (float)s0;
++        }
++    }
++}
++
+ static void matmul(const float *x, const float *w, float *y,
+                    int n, int rows, int cols)
+ {
+     MatmulCtx c;
+     c.x = x; c.w = w; c.y = y; c.n = n; c.rows = rows; c.cols = cols;
+-    pool_run(matmul_work, &c);
++    pool_run(g_fast_mm ? matmul_work_fast : matmul_work, &c);
+ }
+ 
+ /* RMSNorm over rows of x in place-ish (out may alias x). */
+@@ -513,13 +571,10 @@ static int pk_verify_manifest(const char *stream_path)
+     char mpath[1200];
+     snprintf(mpath, sizeof(mpath), "%s", stream_path);
+     size_t L = strlen(mpath);
+-    if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0) {
+-        if (L - 4 + sizeof ".nq2manifest" > sizeof mpath) return -1;
+-        memcpy(mpath + L - 4, ".nq2manifest", sizeof ".nq2manifest");
+-    } else {
+-        if (L + sizeof ".nq2manifest" > sizeof mpath) return -1;
+-        memcpy(mpath + L, ".nq2manifest", sizeof ".nq2manifest");
+-    }
++    if (L > 4 && strcmp(mpath + L - 4, ".nq2") == 0)
++        strcpy(mpath + L - 4, ".nq2manifest");
++    else
++        strncat(mpath, ".nq2manifest", sizeof(mpath) - L - 1);
+     FILE *mf = fopen(mpath, "r");
+     if (!mf) {
+         fprintf(stderr, "notice: no manifest beside this pack; "
+@@ -1679,6 +1734,93 @@ static void att_work(void *vctx, int worker, int nw)
+     free(scores);
+ }
+ 
++/* ================= fidelity lab (2026-11-27) =================
++ *
++ * Teacher-forced scoring and calibration taps for the fidelity
++ * roadmap (docs/ROADMAP.md, methods 1 to 5). Co-implemented by
++ * Cortana at JD's direction; the engine is Elfie's. Everything
++ * here is opt-in: without --teacher or --calib-dump the engine
++ * runs exactly the code paths it always has, and the pinned
++ * anchors are unchanged.
++ *
++ * --teacher FILE      one token-id sequence per line. Each line is
++ *                     scored in blocks of --block: the first block
++ *                     is encoded clean as the prefix, then every
++ *                     later block is noised to each gamma in
++ *                     --teacher-gammas from its own true embedding
++ *                     (z = alpha * E[id] + sigma * eps, with eps
++ *                     from a counter-based generator keyed on the
++ *                     sequence, block and gamma), denoised once,
++ *                     scored, and then encoded clean before the
++ *                     next block. This is the denoising task the
++ *                     model was trained on, with real text as the
++ *                     clean side, so it needs no sampler and is
++ *                     deterministic by construction.
++ * --teacher-ref FILE  the raw model's conditional logits, float32.
++ * --teacher-write     write --teacher-ref (raw run); otherwise read
++ *                     it and score against it (KL(raw || this),
++ *                     top-1 and top-5 agreement).
++ * --teacher-out FILE  per-position TSV plus a summary.
++ * --calib-dump DIR    append every projection input (per layer:
++ *                     qkv, o, gate/up, down) and the diffusion
++ *                     head input as float32 rows, for the
++ *                     activation-aware quantizer's Hessians.
++ * --fast-matmul       eight float lanes per dot product, combined
++ *                     in double, in a fixed order (so results do
++ *                     not depend on the thread count). Several
++ *                     times faster than the exact path; for lab
++ *                     comparisons where raw and pack both use it.
++ */
++
++static const char *g_teacher_path = NULL;
++static const char *g_teacher_ref = NULL;
++static const char *g_teacher_out = NULL;
++static const char *g_teacher_gammas = NULL;
++static int g_teacher_write = 0;
++static const char *g_calib_dir = NULL;
++static FILE **g_calib_f = NULL;   /* [M_L * 4 + 1], opened lazily */
++
++static void calib_tap(int layer, int which, const float *x, int n,
++                      int dim)
++{
++    if (!g_calib_dir) return;
++    int nl = M_L;
++    if (!g_calib_f) {
++        g_calib_f = (FILE **)calloc((size_t)nl * 4 + 1, sizeof(FILE *));
++        if (!g_calib_f) { fprintf(stderr, "oom calib\n"); exit(1); }
++    }
++    static const char *tag[5] = { "qkv", "o", "gu", "down", "head" };
++    int slot = layer < 0 ? nl * 4 : layer * 4 + which;
++    if (!g_calib_f[slot]) {
++        char path[1024];
++        if (layer < 0)
++            snprintf(path, sizeof(path), "%s/head.f32", g_calib_dir);
++        else
++            snprintf(path, sizeof(path), "%s/L%02d.%s.f32", g_calib_dir,
++                     layer, tag[which]);
++        g_calib_f[slot] = fopen(path, "ab");
++        if (!g_calib_f[slot]) {
++            fprintf(stderr, "calib: cannot open %s\n", path);
++            exit(1);
++        }
++    }
++    if (fwrite(x, sizeof(float), (size_t)n * dim, g_calib_f[slot])
++            != (size_t)n * dim) {
++        fprintf(stderr, "calib: short write\n");
++        exit(1);
++    }
++}
++
++static void calib_close(void)
++{
++    if (!g_calib_f) return;
++    for (int i = 0; i < M_L * 4 + 1; i++)
++        if (g_calib_f[i]) fclose(g_calib_f[i]);
++    free(g_calib_f);
++    g_calib_f = NULL;
++}
++
++
+ /* hidden: [n][H] in/out (residual stream). pos: [n] positions. */
+ static void encoder_layer(float *hidden, const int *pos, int n, int layer,
+                           int mode, WS *w)
+@@ -1686,6 +1828,7 @@ static void encoder_layer(float *hidden, const int *pos, int n, int layer,
+     int qdim = M_HEADS * M_HD, kv_dim = M_KVHEADS * M_HD;
+     int base = layer * SLOTS_PER_LAYER;
+     rmsnorm(w->xn, hidden, g_norm_in + (size_t)layer * M_H, n, M_H, M_EPS);
++    calib_tap(layer, 0, w->xn, n, M_H);
+     matmul(w->xn, pipe_get(base + SLOT_Q), w->q, n, qdim, M_H);
+     matmul(w->xn, pipe_get(base + SLOT_K), w->kcur, n, kv_dim, M_H);
+     matmul(w->xn, pipe_get(base + SLOT_V), w->vcur, n, kv_dim, M_H);
+@@ -1733,14 +1876,17 @@ static void encoder_layer(float *hidden, const int *pos, int n, int layer,
+     ac.att = w->att; ac.n = n; ac.layer = layer; ac.mode = mode;
+     ac.clen = g_cache.len;
+     pool_run(att_work, &ac);
++    calib_tap(layer, 1, w->att, n, qdim);
+     matmul(w->att, pipe_get(base + SLOT_O), w->tmp, n, M_H, qdim);
+     for (int i = 0; i < n * M_H; i++) hidden[i] += w->tmp[i];
+ 
+     rmsnorm(w->xn, hidden, g_norm_post + (size_t)layer * M_H, n, M_H, M_EPS);
++    calib_tap(layer, 2, w->xn, n, M_H);
+     matmul(w->xn, pipe_get(base + SLOT_GATE), w->gate, n, M_FFN, M_H);
+     matmul(w->xn, pipe_get(base + SLOT_UP), w->up, n, M_FFN, M_H);
+     for (int i = 0; i < n * M_FFN; i++)
+         w->gate[i] = silu_f(w->gate[i]) * w->up[i];
++    calib_tap(layer, 3, w->gate, n, M_FFN);
+     matmul(w->gate, pipe_get(base + SLOT_DOWN), w->tmp, n, M_H, M_FFN);
+     for (int i = 0; i < n * M_H; i++) hidden[i] += w->tmp[i];
+ }
+@@ -1877,6 +2023,7 @@ static void denoise(const double *z, double gamma, const float *selfcond,
+ 
+     /* conditional pass: block attends the clean prefix cache */
+     encoder_forward(h, bpos, B, ATT_READ, w);
++    calib_tap(-1, 4, h, B, M_H);
+     head_all(h, B, logits);
+     for (int i = 0; i < B; i++) {
+         float *lg = logits + (size_t)i * M_VOCAB;
+@@ -1908,6 +2055,7 @@ static void denoise(const double *z, double gamma, const float *selfcond,
+         float *x_u = (float *)malloc((size_t)B * M_ED * sizeof(float));
+         if (!logits_u || !x_u) { fprintf(stderr, "oom denoise\n"); exit(1); }
+         encoder_forward(hu, bpos, B, ATT_BLOCK_ONLY, w);
++        calib_tap(-1, 4, hu, B, M_H);
+         head_all(hu, B, logits_u);
+         for (int i = 0; i < B; i++) {
+             float *lg = logits_u + (size_t)i * M_VOCAB;
+@@ -1941,6 +2089,234 @@ static void encode_clean(const int *ids, int n, const int *pos, WS *w)
+     free(hidden);
+ }
+ 
++/* ---- fidelity lab: teacher-forced scoring (see the block above encoder_layer) ---- */
++
++typedef struct { int *ids; int n; } TSeq;
++
++static int teacher_load(const char *path, TSeq **out, int *nseq)
++{
++    FILE *f = fopen(path, "rb");
++    if (!f) return -1;
++    int cap = 16, ns = 0;
++    TSeq *s = (TSeq *)calloc(cap, sizeof(TSeq));
++    int icap = 0, n = 0;
++    int *ids = NULL;
++    int c, have = 0, neg = 0;
++    long v = 0;
++    for (;;) {
++        c = fgetc(f);
++        if (c >= '0' && c <= '9') { v = v * 10 + (c - '0'); have = 1; continue; }
++        if (c == '-' && !have) { neg = 1; continue; }
++        if (have) {
++            if (n == icap) {
++                icap = icap ? icap * 2 : 1024;
++                ids = (int *)realloc(ids, sizeof(int) * icap);
++                if (!ids) { fclose(f); return -1; }
++            }
++            ids[n++] = neg ? -(int)v : (int)v;
++            v = 0; have = 0; neg = 0;
++        }
++        if (c == '\n' || c == EOF) {
++            if (n > 0) {
++                if (ns == cap) {
++                    cap *= 2;
++                    s = (TSeq *)realloc(s, sizeof(TSeq) * cap);
++                    if (!s) { fclose(f); return -1; }
++                }
++                s[ns].ids = ids; s[ns].n = n; ns++;
++                ids = NULL; n = 0; icap = 0;
++            }
++            if (c == EOF) break;
++        }
++    }
++    fclose(f);
++    free(ids);
++    *out = s;
++    *nseq = ns;
++    return 0;
++}
++
++/* Counter-based normal deviates: splitmix64 over a key, two
++ * uniforms per Box-Muller pair, no state carried between calls,
++ * so the noise of block b of sequence s at gamma g never depends
++ * on anything else the run did. */
++static uint64_t t_mix(uint64_t x)
++{
++    x += 0x9E3779B97F4A7C15ull;
++    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
++    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
++    return x ^ (x >> 31);
++}
++
++static double t_normal(uint64_t key, uint64_t i)
++{
++    uint64_t a = t_mix(key ^ t_mix(2 * (i / 2)));
++    uint64_t b = t_mix(key ^ t_mix(2 * (i / 2) + 1));
++    double u1 = ((double)(a >> 11) + 0.5) * (1.0 / 9007199254740992.0);
++    double u2 = (double)(b >> 11) * (1.0 / 9007199254740992.0);
++    double r = sqrt(-2.0 * log(u1));
++    double t = 2.0 * 3.14159265358979323846 * u2;
++    return (i & 1) ? r * sin(t) : r * cos(t);
++}
++
++typedef struct {
++    double n, top1, top5, kl, klmax, ce_ref, ce_q, acc_ref, acc_q;
++} TStat;
++
++static int teacher_run(const TSeq *seqs, int nseq, int block,
++                       double guidance, uint64_t seed, WS *w)
++{
++    double gam[16];
++    int ng = 0;
++    {
++        char buf[512];
++        snprintf(buf, sizeof(buf), "%s",
++                 g_teacher_gammas ? g_teacher_gammas : "6");
++        char *tok = strtok(buf, ", ");
++        while (tok && ng < 16) { gam[ng++] = atof(tok); tok = strtok(NULL, ", "); }
++    }
++    FILE *ref = NULL;
++    if (g_teacher_ref) {
++        ref = fopen(g_teacher_ref, g_teacher_write ? "wb" : "rb");
++        if (!ref) { fprintf(stderr, "teacher: cannot open %s\n", g_teacher_ref); return 1; }
++    }
++    FILE *tsv = g_teacher_out ? fopen(g_teacher_out, "w") : NULL;
++    if (g_teacher_out && !tsv) { fprintf(stderr, "teacher: cannot open %s\n", g_teacher_out); return 1; }
++    if (tsv) fprintf(tsv, "seq\tblock\tgamma\tpos\ttrue\tref_top1\tq_top1\ttop5_overlap\tkl\tce_ref\tce_q\n");
++    double *z = (double *)malloc((size_t)block * M_ED * sizeof(double));
++    float *logits = (float *)malloc((size_t)block * M_VOCAB * sizeof(float));
++    float *rl = (float *)malloc((size_t)M_VOCAB * sizeof(float));
++    float *xg = (float *)malloc((size_t)block * M_ED * sizeof(float));
++    float *cm = (float *)malloc((size_t)block * M_ED * sizeof(float));
++    int *bpos = (int *)malloc(sizeof(int) * block);
++    TStat st[16];
++    memset(st, 0, sizeof(st));
++    uint64_t digest = PK_FNV_SEED;
++    if (!z || !logits || !rl || !xg || !cm || !bpos) { fprintf(stderr, "oom teacher\n"); return 1; }
++    double t0 = pipe_now();
++    for (int s = 0; s < nseq; s++) {
++        int nb = seqs[s].n / block;
++        if (nb < 2) continue;
++        const int *ids = seqs[s].ids;
++        for (int i = 0; i < seqs[s].n; i++)
++            if (ids[i] < 0 || ids[i] >= M_VOCAB) {
++                fprintf(stderr, "teacher: id %d out of range\n", ids[i]);
++                return 1;
++            }
++        g_cache.len = 0;
++        for (int i = 0; i < block; i++) bpos[i] = i;
++        encode_clean(ids, block, bpos, w);
++        for (int b = 1; b < nb; b++) {
++            const int *bid = ids + (size_t)b * block;
++            for (int i = 0; i < block; i++) bpos[i] = b * block + i;
++            for (int gi = 0; gi < ng; gi++) {
++                double g = gam[gi];
++                double alpha = sqrt(1.0 / (1.0 + exp(g)));
++                double sigma = sqrt(1.0 / (1.0 + exp(-g)));
++                uint64_t key = t_mix(seed ^ t_mix(((uint64_t)s << 40)
++                                     ^ ((uint64_t)b << 20) ^ (uint64_t)gi));
++                for (int i = 0; i < block; i++)
++                    for (int d = 0; d < M_ED; d++)
++                        z[i * M_ED + d] = alpha * g_E[(size_t)bid[i] * M_ED + d]
++                            + sigma * t_normal(key, (uint64_t)i * M_ED + d);
++                denoise(z, g, NULL, guidance, bpos, block, logits, xg, cm, w);
++                digest = pk_fnv(logits, (size_t)block * M_VOCAB * sizeof(float), digest);
++                for (int i = 0; i < block; i++) {
++                    const float *lq = logits + (size_t)i * M_VOCAB;
++                    if (ref && g_teacher_write) {
++                        if (fwrite(lq, sizeof(float), M_VOCAB, ref) != (size_t)M_VOCAB) {
++                            fprintf(stderr, "teacher: short write\n"); return 1; }
++                        memcpy(rl, lq, sizeof(float) * M_VOCAB);
++                    } else if (ref) {
++                        if (fread(rl, sizeof(float), M_VOCAB, ref) != (size_t)M_VOCAB) {
++                            fprintf(stderr, "teacher: reference too short\n"); return 1; }
++                    } else {
++                        memcpy(rl, lq, sizeof(float) * M_VOCAB);
++                    }
++                    double mq = -1e300, mr = -1e300;
++                    int aq = 0, ar = 0;
++                    for (int v = 0; v < M_VOCAB; v++) {
++                        if (lq[v] > mq) { mq = lq[v]; aq = v; }
++                        if (rl[v] > mr) { mr = rl[v]; ar = v; }
++                    }
++                    double sq = 0.0, sr = 0.0;
++                    for (int v = 0; v < M_VOCAB; v++) {
++                        sq += exp((double)lq[v] - mq);
++                        sr += exp((double)rl[v] - mr);
++                    }
++                    double lseq = mq + log(sq), lser = mr + log(sr);
++                    double kl = 0.0;
++                    for (int v = 0; v < M_VOCAB; v++) {
++                        double lr = (double)rl[v] - lser;
++                        double p = exp(lr);
++                        if (p > 0.0) kl += p * (lr - ((double)lq[v] - lseq));
++                    }
++                    if (kl < 0.0) kl = 0.0;
++                    /* top-5 sets, ties broken by lower id */
++                    int t5q[5], t5r[5];
++                    for (int k = 0; k < 5; k++) { t5q[k] = -1; t5r[k] = -1; }
++                    for (int v = 0; v < M_VOCAB; v++) {
++                        for (int k = 0; k < 5; k++) {
++                            if (t5q[k] < 0 || lq[v] > lq[t5q[k]]) {
++                                for (int m = 4; m > k; m--) t5q[m] = t5q[m - 1];
++                                t5q[k] = v; break;
++                            }
++                        }
++                        for (int k = 0; k < 5; k++) {
++                            if (t5r[k] < 0 || rl[v] > rl[t5r[k]]) {
++                                for (int m = 4; m > k; m--) t5r[m] = t5r[m - 1];
++                                t5r[k] = v; break;
++                            }
++                        }
++                    }
++                    int ov = 0;
++                    for (int a = 0; a < 5; a++)
++                        for (int c = 0; c < 5; c++)
++                            if (t5q[a] == t5r[c]) ov++;
++                    int tr = bid[i];
++                    double ceq = lseq - lq[tr], cer = lser - rl[tr];
++                    TStat *S = &st[gi];
++                    S->n += 1; S->top1 += (aq == ar); S->top5 += ov / 5.0;
++                    S->kl += kl; if (kl > S->klmax) S->klmax = kl;
++                    S->ce_ref += cer; S->ce_q += ceq;
++                    S->acc_ref += (ar == tr); S->acc_q += (aq == tr);
++                    if (tsv)
++                        fprintf(tsv, "%d\t%d\t%g\t%d\t%d\t%d\t%d\t%d\t%.6f\t%.6f\t%.6f\n",
++                                s, b, g, bpos[i], tr, ar, aq, ov, kl, cer, ceq);
++                }
++            }
++            encode_clean(bid, block, bpos, w);
++        }
++        fprintf(stderr, "teacher: sequence %d/%d done, %.1f s\n", s + 1,
++                nseq, pipe_now() - t0);
++    }
++    printf("teacher: %d sequences, block %d, guidance %g, %s\n", nseq,
++           block, guidance, g_teacher_write ? "reference written" : "scored against reference");
++    printf("teacher: logits digest %016llx\n", (unsigned long long)digest);
++    for (int gi = 0; gi < ng; gi++) {
++        TStat *S = &st[gi];
++        double n = S->n > 0 ? S->n : 1;
++        char line[512];
++        snprintf(line, sizeof(line),
++                 "summary gamma %g: positions %.0f top1 %.4f top5 %.4f "
++                 "kl_mean %.6f kl_max %.6f ce_ref %.6f ce_q %.6f "
++                 "ppl_ref %.3f ppl_q %.3f acc_ref %.4f acc_q %.4f",
++                 gam[gi], S->n, S->top1 / n, S->top5 / n, S->kl / n,
++                 S->klmax, S->ce_ref / n, S->ce_q / n, exp(S->ce_ref / n),
++                 exp(S->ce_q / n), S->acc_ref / n, S->acc_q / n);
++        printf("%s\n", line);
++        if (tsv) fprintf(tsv, "# %s\n", line);
++    }
++    if (tsv) {
++        fprintf(tsv, "# logits digest %016llx\n", (unsigned long long)digest);
++        fclose(tsv);
++    }
++    if (ref) fclose(ref);
++    printf("teacher: wall %.1f s\n", pipe_now() - t0);
++    free(z); free(logits); free(rl); free(xg); free(cm); free(bpos);
++    return 0;
++}
++
+ /* ================= main ================= */
+ 
+ static int cmp_str(const void *a, const void *b)
+@@ -1980,6 +2356,13 @@ int main(int argc, char **argv)
+         else if (strcmp(argv[i], "--logits-dump") == 0 && i + 1 < argc) g_logits_dump = argv[++i];
+         else if (strcmp(argv[i], "--logits-dump-all") == 0 && i + 1 < argc) { g_logits_dump = argv[++i]; g_logits_dump_all = 1; }
+         else if (strcmp(argv[i], "--restore-tensors") == 0 && i + 1 < argc) g_restore_csv = argv[++i];
++        else if (strcmp(argv[i], "--teacher") == 0 && i + 1 < argc) g_teacher_path = argv[++i];
++        else if (strcmp(argv[i], "--teacher-ref") == 0 && i + 1 < argc) g_teacher_ref = argv[++i];
++        else if (strcmp(argv[i], "--teacher-out") == 0 && i + 1 < argc) g_teacher_out = argv[++i];
++        else if (strcmp(argv[i], "--teacher-gammas") == 0 && i + 1 < argc) g_teacher_gammas = argv[++i];
++        else if (strcmp(argv[i], "--teacher-write") == 0) g_teacher_write = 1;
++        else if (strcmp(argv[i], "--calib-dump") == 0 && i + 1 < argc) g_calib_dir = argv[++i];
++        else if (strcmp(argv[i], "--fast-matmul") == 0) g_fast_mm = 1;
+         else {
+             fprintf(stderr, "unknown or incomplete option: %s\n", argv[i]);
+             return 1;
+@@ -1991,6 +2374,7 @@ int main(int argc, char **argv)
+         fprintf(stderr, "warning: block clamped to 4096\n");
+         block = 4096;
+     }
++    if (g_teacher_path && !ids_arg) ids_arg = "1";
+     if (!dir || !ids_arg) {
+         fprintf(stderr,
+             "usage: nq2-infer --dir MODEL_DIR [--packed STREAM BOOK]\n"
+@@ -2158,6 +2542,16 @@ int main(int argc, char **argv)
+         }
+ 
+     int cap = plen + max_new + block + 8;
++    TSeq *t_seqs = NULL;
++    int t_nseq = 0;
++    if (g_teacher_path) {
++        if (teacher_load(g_teacher_path, &t_seqs, &t_nseq) != 0 || t_nseq == 0) {
++            fprintf(stderr, "teacher: cannot read sequences from %s\n", g_teacher_path);
++            return 1;
++        }
++        for (int s = 0; s < t_nseq; s++)
++            if (t_seqs[s].n + block + 8 > cap) cap = t_seqs[s].n + block + 8;
++    }
+     if (validate_projection_shapes() != 0) return 1;
+     if (threads <= 0) threads = cpu_count();
+     pool_init(threads);
+@@ -2194,6 +2588,14 @@ int main(int argc, char **argv)
+         }
+     }
+ 
++    if (g_teacher_path) {
++        int rc = teacher_run(t_seqs, t_nseq, block, guidance, seed, &w);
++        calib_close();
++        pipe_shutdown();
++        pool_shutdown();
++        pipe_report();
++        return rc;
++    }
+     rng_seed(seed);
+     {
+         int *pos = (int *)malloc(sizeof(int) * (plen > block ? plen : block));
+@@ -2279,6 +2681,7 @@ int main(int argc, char **argv)
+                nfe, (unsigned long long)seed);
+     }
+ 
++    calib_close();
+     pipe_shutdown();     /* join first, then report */
+     pool_shutdown();
+     pipe_report();

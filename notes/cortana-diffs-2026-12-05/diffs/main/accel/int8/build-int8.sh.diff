@@ -1,0 +1,14 @@
+diff --git elfie/main/accel/int8/build-int8.sh ours/main/accel/int8/build-int8.sh
+index 8efe135..5decff9 100644
+--- elfie/main/accel/int8/build-int8.sh
++++ ours/main/accel/int8/build-int8.sh
+@@ -1,8 +1,7 @@
+ #!/bin/sh
+-# NTSE int8 lanes - POSIX, gcc or clang.
++# NTSE int8 lanes (research, scratch) - POSIX, gcc or clang.
+ # Run from accel/int8. Builds only into accel/int8/bin. No GPU SDK needed.
+ set -e
+-cd "$(dirname "$0")"
+ CC=${CC:-gcc}
+ FLAGS="-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64"
+ SRC="src/i8_core.c src/i8_sha256.c src/i8_cuda.c src/i8_vulkan.c"
