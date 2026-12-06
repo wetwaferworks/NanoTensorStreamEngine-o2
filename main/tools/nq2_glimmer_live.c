@@ -10,6 +10,8 @@
  *   - fast path: fused U-pack kernels and planned direct reads (see the
  *     block above gemm_multi). --no-fused and --no-direct-io turn them off.
  *     --dump-logits FILE writes the next-token logits after prefill.
+ *   - --kv FILE keeps the attention keys and values between turns, so a
+ *     growing chat only prefills its new tokens (bit-identical result).
  * The original header follows.
  * * nq2_glimmer_infer.c - forward inference for the Muse Glimmer 30B TEXT
  * model, pure C, built for pack-vs-bf16 validation of the NTSE U-packs.
@@ -1050,6 +1052,72 @@ static void embed_positions(prompt_t *P, int t0, int t1) {
     }
 }
 
+/* ================= keeping the KV cache between turns =================
+ * A chat grows by appending turns, so the start of each new prompt is the
+ * whole previous conversation. --kv FILE saves the attention keys and values
+ * after a run and, on the next run, reuses them for the longest shared start
+ * of the token ids, so only the new tokens are prefilled. A key or value at
+ * position j depends only on tokens 0..j, and every position is computed the
+ * same way whether it is prefilled alone or with others, so the result is
+ * bit-identical to prefilling everything again. The file records the pack
+ * generation and bit width and a checksum; any mismatch means a full prefill.
+ * Layout: "NTSEKV1\0", u64 generation, i32 bits, n, layers, kv width,
+ * i32 ids[n], then per layer fp32 keys[n][kv width] and values[n][kv width],
+ * then u64 FNV-1a of everything before it. Written to FILE.tmp, then renamed. */
+static uint64_t kv_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } return h; }
+static int kv_save(const char *path, const model *M, const prompt_t *P) {
+    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb"); if (!f) return -1;
+    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0;
+    int32_t hdr[4] = { M->have_pack ? M->pk.bits : 16, P->n, LAYERS, KVDIM };
+    const char magic[8] = "NTSEKV1";
+    int ok = 1;
+#define KVW(ptr, sz) do { if (fwrite((ptr), 1, (sz), f) != (size_t)(sz)) ok = 0; h = kv_fnv(h, (ptr), (sz)); } while (0)
+    KVW(magic, 8); KVW(&gen, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
+    for (int L = 0; L < LAYERS; L++) { KVW(P->kc[L], (size_t)P->n * KVDIM * sizeof(float)); KVW(P->vc[L], (size_t)P->n * KVDIM * sizeof(float)); }
+#undef KVW
+    if (fwrite(&h, 8, 1, f) != 1) ok = 0;
+    if (fclose(f)) ok = 0;
+    if (!ok) { remove(tmp); return -1; }
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { remove(tmp); return -1; }
+#else
+    if (rename(tmp, path)) { remove(tmp); return -1; }
+#endif
+    return 0;
+}
+/* Returns how many leading positions of P can reuse saved keys and values
+ * (0 if the file is missing, damaged or from another pack), loaded into P. */
+static int kv_load(const char *path, const model *M, prompt_t *P) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    fseek(f, 0, SEEK_END); long long sz = ftello(f); fseek(f, 0, SEEK_SET);
+    if (sz < 32 || sz > ((long long)1 << 31)) { fclose(f); return 0; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return 0; }
+    fclose(f);
+    int reuse = 0;
+    uint64_t gen, h, want = M->have_pack ? M->pk.gen : 0; int32_t hdr[4];
+    memcpy(&gen, buf + 8, 8); memcpy(hdr, buf + 16, sizeof hdr);
+    int n = hdr[1];
+    size_t need = 32 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * (size_t)(n > 0 ? n : 0) * KVDIM * 4 + 8;
+    if (memcmp(buf, "NTSEKV1", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
+        || n < 1 || n > MAXPOS || (size_t)sz != need) goto done;
+    memcpy(&h, buf + need - 8, 8);
+    if (kv_fnv(1469598103934665603ull, buf, need - 8) != h) goto done;
+    const int32_t *ids = (const int32_t *)(buf + 32);
+    while (reuse < n && reuse < P->n && ids[reuse] == P->ids[reuse]) reuse++;
+    if (reuse >= P->n) reuse = P->n - 1;   /* keep one position to produce logits */
+    if (reuse < 0) reuse = 0;
+    const uint8_t *kvp = buf + 32 + (size_t)n * 4;
+    for (int L = 0; L < LAYERS; L++) {
+        memcpy(P->kc[L], kvp, (size_t)reuse * KVDIM * 4); kvp += (size_t)n * KVDIM * 4;
+        memcpy(P->vc[L], kvp, (size_t)reuse * KVDIM * 4); kvp += (size_t)n * KVDIM * 4;
+    }
+done:
+    free(buf);
+    return reuse;
+}
+
 /* ================= reporting helpers ================= */
 static void topk(const float *lg, int k, int *ids, float *vals) {
     for (int i = 0; i < k; i++) { ids[i] = -1; vals[i] = -1e30f; }
@@ -1123,7 +1191,7 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
 
 int main(int argc, char **argv) {
     const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
-    const char *reffile = NULL, *dumpref = NULL, *dumplogits = NULL;
+    const char *reffile = NULL, *dumpref = NULL, *dumplogits = NULL, *kvpath = NULL;
     const char *mode = NULL, *arg = NULL;
     float qk = -1; int rope_i = -1, gate_r = -1, threads = 4;
     for (int i = 1; i < argc; i++) {
@@ -1143,6 +1211,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--lens")) g_lens = 1;
         else if (!strcmp(a, "--rope") && i + 1 < argc) rope_i = !strcmp(argv[++i], "interleaved") ? 1 : 0;
         else if (!strcmp(a, "--gate") && i + 1 < argc) gate_r = !strcmp(argv[++i], "raw") ? 1 : 0;
+        else if (!strcmp(a, "--kv") && i + 1 < argc) kvpath = argv[++i];
         else if (!strcmp(a, "--no-fused")) g_fused = 0;
         else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
         else if (!strcmp(a, "--dump-logits") && i + 1 < argc) dumplogits = argv[++i];
@@ -1246,11 +1315,13 @@ int main(int argc, char **argv) {
         printf("prompt ids (%d):", P.n);
         for (int i = 0; i < P.n; i++) printf(" %d", P.ids[i]);
         printf("\n");
-        P.t0 = 0; P.t1 = P.n;
+        int reuse = kvpath ? kv_load(kvpath, &M, &P) : 0;
+        if (kvpath) printf("kv: reused %d of %d prompt positions from %s\n", reuse, P.n, kvpath);
+        P.t0 = reuse; P.t1 = P.n;
         double ts = now_s();
-        embed_positions(&P, 0, P.n);
+        embed_positions(&P, reuse, P.n);
         if (forward_pass(&M, &P, 1, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
-        printf("prefill: %.1f s for %d positions\n", now_s() - ts, P.n);
+        printf("prefill: %.1f s for %d positions\n", now_s() - ts, P.n - reuse);
         print_top5("next-token", &P, &TK);
         if (dumplogits) { FILE *f = fopen(dumplogits, "wb"); if (!f || fwrite(P.logits, sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "cannot write %s\n", dumplogits); return 1; } fclose(f); }
         if (g_gen > 0) {
@@ -1259,6 +1330,7 @@ int main(int argc, char **argv) {
             int made = P.n - n0; double dg = now_s() - tg;
             printf("decode: %.1f s for %d tokens (%.2f s per token)\n", dg, made, made ? dg / made : 0.0);
         }
+        if (kvpath && kv_save(kvpath, &M, &P)) fprintf(stderr, "kv: could not save %s\n", kvpath);
         prompt_free(&P);
         return 0;
     }
