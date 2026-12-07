@@ -43,7 +43,8 @@ nemo_u8pack *nemo_u8pack_open(const char *path, char *why, size_t whyn);
 void nemo_u8pack_close(nemo_u8pack *p);
 uint64_t nemo_u8pack_gen(const nemo_u8pack *p);   /* the pack's generation (FNV-1a of its bytes) */
 int nemo_u8pack_tensors(const nemo_u8pack *p);
-/* 0 and the matrix's place if the pack holds name, -1 otherwise. */
+/* 0 and the matrix's place if the pack holds name; -1 if the pack does not hold it; -2 if it holds it with a
+ * malformed layout (the caller must refuse that, not fall back). */
 int nemo_u8pack_find(const nemo_u8pack *p, const char *name, nemo_u8mat *out);
 /* Reads the codes (rows x cols_p bytes) and scales (rows x cols_p/128 half floats) into malloc'd buffers.
  * 0 on success, -1 on any read failure. */

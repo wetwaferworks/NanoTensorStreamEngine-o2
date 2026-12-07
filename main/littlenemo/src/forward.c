@@ -53,7 +53,9 @@ static void nmat_free(nmat *w) {
 static int get_mat(const nemo_model *m, const char *name, int rows, int cols, nmat *w) {
     memset(w, 0, sizeof *w);
     nemo_u8mat t;
-    if (m->u8 && nemo_u8pack_find(m->u8, name, &t) == 0) {
+    const int fr = m->u8 ? nemo_u8pack_find(m->u8, name, &t) : -1;
+    if (fr < -1) return -1;   /* in the pack but malformed: refuse, do not quietly run this matrix in bf16 */
+    if (fr == 0) {
         if (t.rows != rows || t.cols != cols) return -1;
         if (nemo_u8pack_fetch(m->u8, &t, &w->codes, &w->scales) != 0) return -1;
         w->cols_p = t.cols_p;

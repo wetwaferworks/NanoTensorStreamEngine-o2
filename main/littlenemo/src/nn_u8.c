@@ -1,4 +1,7 @@
 /* nn_u8.c - see nn_u8.h. MIT License, (c) 2026 Jaydee Wetwork / Wet Wafer Works. */
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64   /* 64-bit off_t on Windows too: pack offsets pass 2 GiB, whatever the build script says */
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "nn_u8.h"
 
@@ -42,6 +45,19 @@ nemo_u8pack *nemo_u8pack_open(const char *path, char *why, size_t whyn) {
         snprintf(why, whyn, "%s: a %d-bit pack; the U8 kernel needs 8 bits", path, p->P.bits);
         free(p->P.t); free(p); return NULL;
     }
+    /* Every tensor must lie inside the file, so a truncated or half-copied pack fails here with a name,
+     * not as a short read in the middle of a token. */
+    FILE *f = fopen(path, "rb");
+    long long sz = -1;
+    if (f) { if (fseeko(f, 0, SEEK_END) == 0) sz = (long long)ftello(f); fclose(f); }
+    if (sz < 0) { snprintf(why, whyn, "%s: cannot size the pack", path); free(p->P.t); free(p); return NULL; }
+    for (uint32_t i = 0; i < p->P.n; i++) {
+        const up_tensor *t = &p->P.t[i];
+        if (t->coff > (uint64_t)sz || t->cbytes > (uint64_t)sz - t->coff || t->soff > (uint64_t)sz || t->sbytes > (uint64_t)sz - t->soff) {
+            snprintf(why, whyn, "%s: tensor %s lies outside the file (truncated pack?)", path, t->name);
+            free(p->P.t); free(p); return NULL;
+        }
+    }
     return p;
 }
 
@@ -59,7 +75,7 @@ int nemo_u8pack_find(const nemo_u8pack *p, const char *name, nemo_u8mat *out) {
     if (!t) return -1;
     /* the stored layout must be exactly rows x (groups x 128) codes and rows x groups scales */
     const uint64_t ng = ((uint64_t)t->cols + UP_G - 1) / UP_G;
-    if (t->ngr != ng || t->cbytes != (uint64_t)t->rows * ng * UP_G || t->sbytes != (uint64_t)t->rows * ng * 2) return -1;
+    if (t->ngr != ng || t->cbytes != (uint64_t)t->rows * ng * UP_G || t->sbytes != (uint64_t)t->rows * ng * 2) return -2;   /* in the pack, but malformed */
     out->rows = (int)t->rows; out->cols = (int)t->cols; out->cols_p = (int)(ng * UP_G);
     out->coff = t->coff; out->soff = t->soff;
     return 0;
