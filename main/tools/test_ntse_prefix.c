@@ -44,6 +44,14 @@ int main(void) {
     { FILE *f = fopen(path, "wb"); fwrite("keep me", 1, 7, f); fclose(f); }
     CHECK(ntse_state_begin(&w, "no-such-dir/x.bin") != 0); CHECK(ntse_state_finish(&w) != 0);
     { char s[8] = {0}; FILE *f = fopen(path, "rb"); CHECK(f && fread(s, 1, 7, f) == 7 && !strcmp(s, "keep me")); if (f) fclose(f); }
+    /* replacing an existing file works (the move overwrites), and an over-long path is refused, not cut short */
+    {
+        ntse_state_writer w2; CHECK(ntse_state_begin(&w2, path) == 0); ntse_state_put(&w2, "NEWDATA!", 8); CHECK(ntse_state_finish(&w2) == 0);
+        ntse_state_reader r2; char m2[8];
+        CHECK(ntse_state_open(&r2, path) == 0 && ntse_state_get(&r2, m2, 8) == 0 && !memcmp(m2, "NEWDATA!", 8) && ntse_state_end(&r2) == 1);
+        char longp[1300]; memset(longp, 'a', sizeof longp - 1); longp[sizeof longp - 1] = 0;
+        ntse_state_writer w3; CHECK(ntse_state_begin(&w3, longp) != 0);
+    }
     remove(path);
     printf(fails ? "ntse_prefix: %d FAILED\n" : "ntse_prefix: all checks passed\n", fails);
     return fails != 0;

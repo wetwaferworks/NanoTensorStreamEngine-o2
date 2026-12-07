@@ -32,6 +32,15 @@
 #include <unistd.h>
 #endif
 
+/* 64-bit file positions (a state file can pass 2 GiB; long is 32 bits on Windows) */
+#ifdef _WIN32
+#define NTSE_FSEEK _fseeki64
+#define NTSE_FTELL _ftelli64
+#else
+#define NTSE_FSEEK fseeko
+#define NTSE_FTELL ftello
+#endif
+
 #define NTSE_FNV_SEED 1469598103934665603ull
 static inline uint64_t ntse_fnv64(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = (const uint8_t *)p;
@@ -54,8 +63,8 @@ static inline int ntse_prefix_match(const int32_t *saved, int n_saved, const int
 typedef struct { FILE *f; uint64_t h; int ok; char path[1100], tmp[1110]; } ntse_state_writer;
 static inline int ntse_state_begin(ntse_state_writer *w, const char *path) {
     memset(w, 0, sizeof *w);
-    snprintf(w->path, sizeof w->path, "%s", path);
-    snprintf(w->tmp, sizeof w->tmp, "%s.tmp", path);
+    if (snprintf(w->path, sizeof w->path, "%s", path) >= (int)sizeof w->path ||
+        snprintf(w->tmp, sizeof w->tmp, "%s.tmp", path) >= (int)sizeof w->tmp) return -1;   /* a cut-off path would write somewhere else */
     w->f = fopen(w->tmp, "wb");
     w->h = NTSE_FNV_SEED; w->ok = w->f != NULL;
     return w->f ? 0 : -1;
@@ -91,7 +100,7 @@ typedef struct { FILE *f; uint64_t h; int ok; long long size, left; } ntse_state
 static inline int ntse_state_open(ntse_state_reader *r, const char *path) {
     memset(r, 0, sizeof *r);
     r->f = fopen(path, "rb"); if (!r->f) return -1;
-    if (fseek(r->f, 0, SEEK_END) || (r->size = (long long)ftell(r->f)) < 8 || fseek(r->f, 0, SEEK_SET)) { fclose(r->f); r->f = NULL; return -1; }
+    if (NTSE_FSEEK(r->f, 0, SEEK_END) || (r->size = (long long)NTSE_FTELL(r->f)) < 8 || NTSE_FSEEK(r->f, 0, SEEK_SET)) { fclose(r->f); r->f = NULL; return -1; }
     r->left = r->size - 8; r->h = NTSE_FNV_SEED; r->ok = 1;
     return 0;
 }

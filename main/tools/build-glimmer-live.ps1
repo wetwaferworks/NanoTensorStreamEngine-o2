@@ -19,19 +19,20 @@ $exe = Join-Path $Out "nq2_glimmer_live.exe"
 $march = if ($env:NTSE_MARCH) { $env:NTSE_MARCH } else { "native" }
 Push-Location $tools
 try {
-    $srcs = @("nq2_glimmer_live.c"); $defs = @(); $inc = @()
-    if (Test-Path ..\accel\src\glimmer_resident.c) { $srcs += "..\accel\src\glimmer_resident.c" }
-    if ((Test-Path ..\accel\src\glimmer_stream.c) -and (Test-Path ..\accel\src\glimmer_stream.h)) { $srcs += "..\accel\src\glimmer_stream.c"; $defs += "-DNQ2_GSTREAM" }
+    $srcs = @("nq2_glimmer_live.c"); $defs = @(); $inc = @(); $tiers = @("CPU engine")
+    if (Test-Path ..\accel\src\glimmer_resident.c) { $srcs += "..\accel\src\glimmer_resident.c"; $tiers += "CUDA resident tail" }
+    if ((Test-Path ..\accel\src\glimmer_stream.c) -and (Test-Path ..\accel\src\glimmer_stream.h)) { $srcs += "..\accel\src\glimmer_stream.c"; $defs += "-DNQ2_GSTREAM"; $tiers += "CUDA stream driver" }
     if ((Test-Path ..\accel\src\glimmer_stream_vk.c) -and (Test-Path ..\accel\src\glimmer_stream_vk.h) -and (Test-Path ..\accel\shaders\glimmer_stream_vk_spv.h) -and (Test-Path ..\accel\third_party\volk\volk.c) -and (Test-Path ..\accel\src\glimmer_stream.h)) {
-        $srcs += "..\accel\src\glimmer_stream_vk.c"; $srcs += "..\accel\third_party\volk\volk.c"; $defs += "-DNQ2_GSTREAM_VK"
+        $srcs += "..\accel\src\glimmer_stream_vk.c"; $srcs += "..\accel\third_party\volk\volk.c"; $defs += "-DNQ2_GSTREAM_VK"; $tiers += "Vulkan stream driver"
         $inc += @("-I", "..\accel\shaders", "-I", "..\accel\third_party\volk", "-I", "..\accel\third_party\Vulkan-Headers\include")
     }
-    if (Test-Path glimmer_reader.c) { $srcs += "glimmer_reader.c"; $defs += "-DNQ2_GREADER" }
+    if (Test-Path glimmer_reader.c) { $srcs += "glimmer_reader.c"; $defs += "-DNQ2_GREADER"; $tiers += "pack reader" }
     $log = Join-Path $env:TEMP "glimmer-live-build.txt"
     $ErrorActionPreference = "Continue"   # gcc warnings arrive on stderr; the exit code decides
     & gcc -O3 "-march=$march" -ffp-contract=off -std=gnu11 -Wall -Wno-misleading-indentation -Wno-format-truncation -I . -I ..\accel\src @inc @defs -o $exe @srcs -lm -lpthread *> $log
     $rc = $LASTEXITCODE
     Get-Content $log
     if ($rc -ne 0) { Write-Host "build failed: nq2_glimmer_live (gcc exit $rc)"; exit 1 }
+    Write-Host ("tiers built in: " + ($tiers -join ", "))
     Write-Host ("built {0}  sha256 {1}" -f $exe, (Get-FileHash $exe -Algorithm SHA256).Hash)
 } finally { Pop-Location }

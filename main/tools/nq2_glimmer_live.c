@@ -99,6 +99,9 @@
  *   nq2_glimmer_infer --ckpt DIR validate [--pack4 F] [--pack6 F] [--pack8 F]
  * switches: --threads N (default 4), --qk-scale F, --rope half|interleaved,
  *           --gate normed|raw
+ * speed-ups, all on by default, each with its off switch (ntse_speed.h): --no-dtc, --no-gpu-stream,
+ *           --no-readahead, --mirror-auto 0, --no-spec, --no-fused, --no-direct-io; sizes: --cpu-chunk-mb N
+ *           (1 to 64, default 16; each thread holds about 4 chunk-sized buffers), --reader-chunk-mb N
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
 #if defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
 #define _FILE_OFFSET_BITS 64   /* 64-bit off_t on MinGW: shard offsets pass 2 GiB */
