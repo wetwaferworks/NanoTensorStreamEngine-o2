@@ -557,8 +557,10 @@ static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
 /* --mirror-auto N (Keyes): instead of a fixed 1-in-8 split, a chunk read goes to the mirror
  * whenever fewer than N mirror reads are in flight, and to the main copy otherwise. The slow
  * drive is kept exactly as busy as it can be and the fast one takes the rest, whatever their
- * speeds are right now (heat, other programs). The bytes are the same, so no result changes. */
-static int g_mirror_auto = 0;
+ * speeds are right now (heat, other programs). The bytes are the same, so no result changes.
+ * On by default at 3 (measured Dec 6, 11:28 PM ET: 8.79 vs 9.49 s per token against the fixed
+ * 1-in-8 split, identical hashes); --mirror-share N goes back to the fixed split, --mirror-auto 0 too. */
+static int g_mirror_auto = 3;
 static atomic_int g_dev1_live;
 static atomic_llong g_dev_bytes[2];   /* --io-prof: chunk bytes read from the main copy and the mirror */
 /* same size, and the same first and last MiB (the caller hashes whole files) */
@@ -1917,7 +1919,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-fused")) g_fused = 0;
         else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
         else if (!strcmp(a, "--mirror") && i + 1 < argc) mirror = argv[++i];
-        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) g_mirror_share = atoi(argv[++i]);
+        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) { g_mirror_share = atoi(argv[++i]); g_mirror_auto = 0; }
         else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
