@@ -1622,9 +1622,14 @@ static void add_text(const gtok *T, int id, char *buf, int *nb, size_t cap) {
 }
 /* greedy-generate g_gen tokens for a single prompt whose prefill is done;
  * P->n is the current length, logits hold the next-token distribution. */
+/* --dump-steps FILE: the next-token distribution after every kept token, in order
+ * (VOCAB floats each), so two runs can be compared bit for bit step by step. */
+static FILE *g_dump_steps = NULL;
+static void dump_step(const float *lg) { if (g_dump_steps) fwrite(lg, sizeof(float), VOCAB, g_dump_steps); }
 static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl) {
     char buf[1024]; int nb = 0;
     buf[0] = 0;
+    const int n_start = P->n;
     for (int s = 0; s < g_gen;) {
         int nx = argmax(P->logits);
         /* stop tokens: <|end_of_text|> 200001, <|eom|> 200007, <|eot|> 200008 */
@@ -1649,10 +1654,12 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
         if (bad) { fprintf(stderr, "forward failed: %s\n", why); return; }
         add_text(T, nx, buf, &nb, sizeof buf); s++;
         P->n = base + 1;
+        if (nd == 0) dump_step(P->logits);
         if (nd > 0) {
             /* g_spec_logits[i] is the next-token distribution after position base+i */
             int acc = 0;
             while (acc < nd && argmax(g_spec_logits[acc]) == d[acc] && !is_stop(d[acc])) acc++;
+            for (int i = 0; i <= acc; i++) dump_step(g_spec_logits[i]);
             for (int i = 0; i < acc; i++) add_text(T, d[i], buf, &nb, sizeof buf);
             s += acc; P->n = base + 1 + acc;
             memcpy(P->logits, g_spec_logits[acc], VOCAB * sizeof(float));
@@ -1661,6 +1668,9 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
         g_spec_passes++;
     }
     printf("  generated text: \"%s\"\n", buf);
+    printf("  generated ids:");
+    for (int i = n_start; i < P->n; i++) printf(" %d", P->ids[i]);
+    printf("\n");
     if (g_spec > 0) printf("  drafts: %lld proposed, %lld kept, %lld weight sweeps\n", g_spec_tried, g_spec_taken, g_spec_passes);
 }
 
@@ -1697,6 +1707,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
         else if (!strcmp(a, "--stream")) g_stream = 1;
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
+        else if (!strcmp(a, "--dump-steps") && i + 1 < argc) {
+            g_dump_steps = fopen(argv[++i], "wb");
+            if (!g_dump_steps) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }
+        }
         else if (!strcmp(a, "--spec") && i + 1 < argc) g_spec = atoi(argv[++i]);
         else if (!strcmp(a, "--no-spec")) g_spec = 0;
         else if (!strcmp(a, "--kv-seal") && i + 1 < argc) g_kv_seal = atoi(argv[++i]);
