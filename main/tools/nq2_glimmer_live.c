@@ -285,7 +285,7 @@ static void rr_of(const void *ut, const uint8_t **c, const uint16_t **s) {
 }
 /* drafted-token checking (see generate) and the sealed-block KV file */
 #define SPEC_MAX 8
-static int g_spec = 0;               /* --spec K: draft up to K tokens from the chat itself (off until proven bit-identical); --no-spec = 0 */
+static int g_spec = 4;               /* --spec K: draft up to K tokens from the chat itself (proven bit-identical Dec 6); --no-spec = 0 */
 static int g_all_logits = 0;         /* forward_pass: logits for every processed position */
 static float *g_spec_logits[SPEC_MAX + 1];
 static long long g_spec_tried = 0, g_spec_taken = 0, g_spec_passes = 0;
