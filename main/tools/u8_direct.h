@@ -93,4 +93,44 @@ static inline void u8d_dot(int use_avx2, const uint8_t *codes, const uint16_t *s
     (void)use_avx2;
     u8d_dot_c(codes, scales, cols, xs, nv, out);
 }
+/* One vector, four rows at once. With one vector each row's sum is a single chain of
+ * dependent multiply-adds, so the core waits on the multiply-add latency; four rows give
+ * it four independent chains. Each row still runs exactly u8d_dot's operations in
+ * u8d_dot's order, so every row's result is the same bits as a one-row call.
+ * Row i's codes start at codes + i * cstride and its scales at scales + i * sstride. */
+#ifdef UF_X86
+__attribute__((target("avx2,fma")))
+static void u8d_dot4r_avx2(const uint8_t *codes, size_t cstride, const uint16_t *scales, size_t sstride, int cols, const float *x, float *out) {
+    int NG = cols / UP_G;
+    const uint8_t *c0 = codes, *c1 = codes + cstride, *c2 = codes + 2 * cstride, *c3 = codes + 3 * cstride;
+    const uint16_t *s0 = scales, *s1 = scales + sstride, *s2 = scales + 2 * sstride, *s3 = scales + 3 * sstride;
+    __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
+    for (int g = 0; g < NG; g++) {
+        __m256 p0 = _mm256_setzero_ps(), p1 = p0, p2 = p0, p3 = p0;
+        size_t o = (size_t)g * UP_G;
+        for (int k = 0; k < UP_G; k += 8) {
+            __m256 xv = _mm256_loadu_ps(x + o + k);
+            p0 = _mm256_fmadd_ps(u8d_load8(c0 + o + k), xv, p0);
+            p1 = _mm256_fmadd_ps(u8d_load8(c1 + o + k), xv, p1);
+            p2 = _mm256_fmadd_ps(u8d_load8(c2 + o + k), xv, p2);
+            p3 = _mm256_fmadd_ps(u8d_load8(c3 + o + k), xv, p3);
+        }
+        a0 = _mm256_fmadd_ps(_mm256_set1_ps(up_h2f(s0[g])), p0, a0);
+        a1 = _mm256_fmadd_ps(_mm256_set1_ps(up_h2f(s1[g])), p1, a1);
+        a2 = _mm256_fmadd_ps(_mm256_set1_ps(up_h2f(s2[g])), p2, a2);
+        a3 = _mm256_fmadd_ps(_mm256_set1_ps(up_h2f(s3[g])), p3, a3);
+    }
+    float t[8];
+    _mm256_storeu_ps(t, a0); out[0] = uf_hsum8(t);
+    _mm256_storeu_ps(t, a1); out[1] = uf_hsum8(t);
+    _mm256_storeu_ps(t, a2); out[2] = uf_hsum8(t);
+    _mm256_storeu_ps(t, a3); out[3] = uf_hsum8(t);
+}
+#endif
+static inline void u8d_dot4r(int use_avx2, const uint8_t *codes, size_t cstride, const uint16_t *scales, size_t sstride, int cols, const float *x, float *out) {
+#ifdef UF_X86
+    if (use_avx2) { u8d_dot4r_avx2(codes, cstride, scales, sstride, cols, x, out); return; }
+#endif
+    for (int i = 0; i < 4; i++) u8d_dot(use_avx2, codes + i * cstride, scales + i * sstride, cols, &x, 1, out + i);
+}
 #endif

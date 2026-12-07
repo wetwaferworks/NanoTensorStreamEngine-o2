@@ -1,5 +1,5 @@
 /* test_u8_direct.c - u8d_dot (codes read in place) must equal uf_unpack_row + uf_dot
- * bit for bit, on the AVX2 and portable paths, for 1 to 8 vectors, on random rows and
+ * bit for bit (and u8d_dot4r, four rows at once, row by row), on the AVX2 and portable paths, for 1 to 8 vectors, on random rows and
  * on edge values (codes 0, 1, 128, 255; scales 0, subnormal, large; activations with
  * mixed signs and magnitudes). No pack needed.
  * Build: gcc -O3 -march=native -std=gnu11 -I . -o test_u8_direct.exe test_u8_direct.c -lm
@@ -31,6 +31,21 @@ int main(void) {
                 if (memcmp(a, b, nv * 4)) { if (fails < 5) printf("MISMATCH cols %d trial %d nv %d avx %d: %.9g vs %.9g\n", cols, trial, nv, pa, a[0], b[0]); fails++; }
             }
         }
+        /* four rows at once, one vector: each row must equal its one-row call */
+        uint8_t *cd4 = malloc((size_t)cols * 4); uint16_t *sc4 = malloc((size_t)NG * 8);
+        for (int trial = 0; trial < 100; trial++) {
+            for (int k = 0; k < cols * 4; k++) cd4[k] = (uint8_t)rnd();
+            for (int g = 0; g < NG * 4; g++) sc4[g] = (uint16_t)(rnd() & 0x3fff);
+            for (int k = 0; k < cols; k++) xs[0][k] = frnd();
+            for (int pa = 0; pa <= avx; pa++) {
+                float a[4], b[4];
+                for (int i = 0; i < 4; i++) { uf_unpack_row(cd4 + (size_t)i * cols, sc4 + (size_t)i * NG, cols, 8, q, sd); uf_dot(pa, q, sd, cols, (const float *const *)xs, 1, a + i); }
+                u8d_dot4r(pa, cd4, (size_t)cols, sc4, (size_t)NG, cols, xs[0], b);
+                checked += 4;
+                if (memcmp(a, b, 16)) { if (fails < 5) printf("MISMATCH 4-row cols %d trial %d avx %d\n", cols, trial, pa); fails++; }
+            }
+        }
+        free(cd4); free(sc4);
         for (int v = 0; v < 8; v++) free(xs[v]);
         free(cd); free(sc); free(q); free(sd);
     }

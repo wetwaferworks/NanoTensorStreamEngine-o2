@@ -627,7 +627,12 @@ static void fp_read_sync(int fd, uint8_t *buf, uint64_t off, uint64_t sz, uint64
 static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, const uint8_t *sbuf, int8_t *q, float *sd, float *out) {
     const wmat *W = J->mats[c->m].W; float **ys = J->mats[c->m].ys;
     int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits), sb = (size_t)ng * 2;
-    for (int i = 0; i < c->n; i++) {
+    int i = 0;
+    if (g_dtc && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
+        for (; i + 4 <= c->n; i += 4)
+            u8d_dot4r(g_avx2, cb + c->cdelta + (size_t)i * rb, rb, (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb), (size_t)ng,
+                      W->cols, J->xs[0], ys[0] + c->r0 + i);
+    for (; i < c->n; i++) {
         const uint8_t *cp = cb + c->cdelta + (size_t)i * rb;
         const uint16_t *sp = (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb);
         if (g_dtc && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, cp, sp, W->cols, (const float *const *)J->xs, J->nv, out);
@@ -762,7 +767,11 @@ static void *rr_worker(void *arg) {
         const wmat *W = J->mats[m].W; float **ys = J->mats[m].ys;
         int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits);
         int r0 = (b - J->bfirst[m]) * RR_BLK, r1 = r0 + RR_BLK < W->rows ? r0 + RR_BLK : W->rows;
-        for (int r = r0; r < r1; r++) {
+        int r = r0;
+        if (g_dtc && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
+            for (; r + 4 <= r1; r += 4)
+                u8d_dot4r(g_avx2, W->ramc + (size_t)r * rb, rb, W->rams + (size_t)r * ng, (size_t)ng, W->cols, J->xs[0], ys[0] + r);
+        for (; r < r1; r++) {
             if (g_dtc && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, (const float *const *)J->xs, J->nv, out);
             else { uf_unpack_row(W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
             for (int v = 0; v < J->nv; v++) ys[v][r] = out[v];
