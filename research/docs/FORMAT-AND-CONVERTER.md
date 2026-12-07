@@ -178,7 +178,7 @@ stream header up to the flags word and then follow their own layout, with no
 
 | flags | Family | Tags | Specification |
 |---|---|---|---|
-| 8 | uniform U-series | U4, U6, U8 | [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md#21-the-format) |
+| 8 | uniform U-series | U4, U6, U8, U12 | [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md#21-the-format); the 12-bit width and its Radix-16 Split DTC lane in [UDEC-FORMAT.md](UDEC-FORMAT.md#8-the-integer-sibling-u12-and-the-radix-16-split) |
 | 16 | plus-one family | S5, S7, S9c (base code plus one signed correction bit) and the uniform controls U5, U7, U9 | [PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#3-byte-layout-and-container) |
 | 32 | UDEC decimal family | UDEC8, UDEC12, UDEC16 | [UDEC-FORMAT.md](UDEC-FORMAT.md) |
 
