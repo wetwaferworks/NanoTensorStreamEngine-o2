@@ -5,7 +5,12 @@
  * argmax decoding, the same discipline the PCHIE battery scores.
  *
  *   nemo-engine <checkpoint_dir> <tokenizer.json>
- *               [--layers N] [--max-pos N] [--max-new N]
+ *               [--layers N] [--max-pos N] [--max-new N] [--state FILE]
+ *
+ * --state FILE keeps the conversation between runs: the Mamba and attention state is
+ * saved to FILE after every turn and restored at start, so a restart continues where
+ * it left off (state.h). A file made under other weights or settings, or a damaged
+ * one, is ignored and the conversation starts fresh. Messages about it go to stderr.
  *
  * --layers truncates the stack (plumbing tests only, not a model
  * output). Chat-template wrapping arrives with tokenizer_config.json;
@@ -33,6 +38,7 @@
 #include "forward.h"
 #include "loader.h"
 #include "nn.h"
+#include "state.h"
 #include "tokenizer.h"
 
 #if defined(_WIN32)
@@ -301,7 +307,24 @@ typedef struct {
     uint64_t head_bytes; /* lm_head.weight: in bytes_tok, but the
                           * hidden-only commit never reads it */
     char *pending_cmd; /* command read while generating (STOP handled) */
+    const char *state_path; /* --state FILE, or NULL */
+    uint64_t state_fp;      /* what the saved state is tied to */
+    int *hist;              /* every token committed to the model, in order */
+    int nhist, hist_cap;
 } engine;
+
+static void hist_push(engine *e, int id) {
+    if (e->hist && e->nhist < e->hist_cap) e->hist[e->nhist++] = id;
+}
+/* After a turn: write the state, if --state is on and the ids and the model's positions agree. */
+static void state_save_turn(engine *e) {
+    if (!e->state_path || !e->hist || e->nhist < 1 || e->model->n_pos != e->nhist) return;
+    double t0 = now_ms();
+    if (nemo_state_save(e->state_path, e->model, e->state_fp, e->hist, e->nhist) == 0)
+        fprintf(stderr, "nemo-engine: state saved, %d positions, %.0f ms\n", e->nhist, now_ms() - t0);
+    else
+        fprintf(stderr, "nemo-engine: state could not be saved to %s\n", e->state_path);
+}
 
 /* Returns 1 if a command line was waiting on stdin (it is consumed
  * into e->pending_cmd; the caller checks for STOP). */
@@ -375,6 +398,7 @@ static void run_turn(engine *e, const char *prompt_text) {
             /* A failed turn never leaves state behind: reset before
              * the next prompt, and say so (PROTOCOL.md). */
             nemo_model_reset(e->model);
+            e->nhist = 0;
             printf("ERROR forward pass failed during prompt; state "
                    "reset\n");
             fflush(stdout);
@@ -382,6 +406,7 @@ static void run_turn(engine *e, const char *prompt_text) {
             free(hidden);
             return;
         }
+        hist_push(e, ids[i]);
     }
     splitter sp;
     memset(&sp, 0, sizeof sp);
@@ -429,6 +454,7 @@ static void run_turn(engine *e, const char *prompt_text) {
         if (generated < e->max_new) {
             if (nemo_model_step(e->model, next, logits) != 0) {
                 nemo_model_reset(e->model);
+                e->nhist = 0;
                 printf("ERROR forward pass failed during generation; "
                        "state reset\n");
                 fflush(stdout);
@@ -436,10 +462,12 @@ static void run_turn(engine *e, const char *prompt_text) {
                 free(hidden);
                 return;
             }
+            hist_push(e, next);
             last_committed = 1;
         } else {
             if (nemo_model_step_hidden(e->model, next, hidden) != 0) {
                 nemo_model_reset(e->model);
+                e->nhist = 0;
                 printf("ERROR forward pass failed committing the "
                        "final token; state reset\n");
                 fflush(stdout);
@@ -447,6 +475,7 @@ static void run_turn(engine *e, const char *prompt_text) {
                 free(hidden);
                 return;
             }
+            hist_push(e, next);
             last_committed = 1;
             capped_commit = 1;
         }
@@ -496,6 +525,7 @@ static void run_turn(engine *e, const char *prompt_text) {
                      / (gen_ms / 1000.0) / 1e9
                : 0.0,
            peak_kb() / 1024.0);
+    state_save_turn(e);
     printf("DONE\n");
     fflush(stdout);
     free(logits);
@@ -509,13 +539,14 @@ int main(int argc, char **argv) {
                 "usage: nemo-engine <checkpoint_dir> <tokenizer.json> "
                 "[--layers N] [--max-pos N] [--max-new N] "
                 "[--mode minimum|medium|max|ultra] [--threads N] "
-                "[--simd] [--serve PORT [--serve-any] | --serve-stdio]\n");
+                "[--simd] [--state FILE] [--serve PORT [--serve-any] | --serve-stdio]\n");
         return 2;
     }
     int layers = 0, max_pos = 4096, max_new = 256;
     const char *mode = "max";
     int threads = 0; /* 0 = take the mode's count */
     int simd = 0;
+    const char *state_path = NULL;
     int serve_port = 0;
     int serve_any = 0; /* --serve binds loopback unless asked otherwise */
     for (int i = 3; i < argc; i++) {
@@ -547,6 +578,8 @@ int main(int argc, char **argv) {
             mode = argv[++i];
         else if (i + 1 < argc && !strcmp(argv[i], "--threads"))
             threads = atoi(argv[++i]);
+        else if (i + 1 < argc && !strcmp(argv[i], "--state"))
+            state_path = argv[++i];
         else {
             fprintf(stderr, "nemo-engine: unknown option %s\n", argv[i]);
             return 2;
@@ -679,6 +712,17 @@ int main(int argc, char **argv) {
     if (e.eos_id < 0) e.eos_id = 12; /* arch study: EOS 12 */
     e.bytes_tok = bytes_per_token(&cp, model.layer_limit);
     e.head_bytes = tensor_bytes(&cp, "lm_head.weight");
+    if (state_path) {
+        e.state_path = state_path;
+        e.state_fp = nemo_state_fingerprint(&cp, layers, (uint32_t)nemo_simd_active());
+        e.hist_cap = max_pos;
+        e.hist = (int *)malloc((size_t)max_pos * sizeof(int));
+        if (!e.hist) { fprintf(stderr, "nemo-engine: out of memory\n"); return 1; }
+        char why[96];
+        e.nhist = nemo_state_load(state_path, &model, e.state_fp, NULL, 0, e.hist, e.hist_cap, why, sizeof why);
+        if (e.nhist > 0) fprintf(stderr, "nemo-engine: resumed %d positions from %s\n", e.nhist, state_path);
+        else fprintf(stderr, "nemo-engine: starting fresh (%s: %s)\n", state_path, why);
+    }
     printf("READY nemo-engine 2 model=Nemotron-Nano-9B-v2 weights=raw "
            "layers=%d cores=%d threads=%d mode=%s simd=%d\n",
            model.layer_limit, cores, model.nthreads,
@@ -703,6 +747,7 @@ int main(int argc, char **argv) {
             run_turn(&e, text);
         } else if (!strncmp(line, "RESET", 5)) {
             nemo_model_reset(&model);
+            e.nhist = 0;
         } else if (!strncmp(line, "STOP", 4)) {
             /* no generation running: nothing to stop */
         } else if (!strncmp(line, "QUIT", 4)) {
@@ -715,6 +760,7 @@ int main(int argc, char **argv) {
         cap = 0;
     }
     free(line);
+    free(e.hist);
     nemo_model_free(&model);
     nemo_tokenizer_free(tk);
     nemo_checkpoint_close(&cp);

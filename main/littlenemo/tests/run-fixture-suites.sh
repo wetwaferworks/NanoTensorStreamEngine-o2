@@ -25,6 +25,7 @@ done
 bin/test_hostile i32 "$FX/hostile/i32" || failed=1
 bin/test_coherence "$FX/partial" "$FX/dtype" || failed=1
 bin/test_prefill "$CKPT" || failed=1
+bin/test_state "$CKPT" || failed=1
 
 if [ "$failed" = 1 ]; then echo "fixture suites: FAILURES"; exit 1; fi
 echo "fixture suites: ALL PASS"

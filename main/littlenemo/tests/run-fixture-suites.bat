@@ -1,6 +1,6 @@
 @echo off
 rem Runs the Little Nemo suites that need crafted or partial checkpoints:
-rem test_hostile, test_coherence and test_prefill.
+rem test_hostile, test_coherence, test_prefill and test_state.
 rem
 rem   run-fixture-suites.bat <checkpoint_dir> [fixture_dir]
 rem
@@ -31,6 +31,9 @@ bin\test_coherence.exe "%FX%\partial" "%FX%\dtype"
 if errorlevel 1 set FAILED=1
 
 bin\test_prefill.exe "%CKPT%"
+if errorlevel 1 set FAILED=1
+
+bin\test_state.exe "%CKPT%"
 if errorlevel 1 set FAILED=1
 
 if "%FAILED%"=="1" (echo fixture suites: FAILURES & exit /b 1)
