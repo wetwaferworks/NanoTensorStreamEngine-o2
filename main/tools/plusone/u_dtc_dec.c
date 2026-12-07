@@ -37,7 +37,7 @@
 static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
 typedef struct { int bits, hmax, NP, NC, C; const int *places; const float *x; float *TF, *TP; } tctx;
 typedef struct { int bits, hmax, step, NP, NC, C, NG, lane, nb; const uint8_t *cd; const uint16_t *sc; const float *sg; const uint8_t *dg; const float *TF[NV], *TP[NV]; float *Y[NV]; } actx;
-typedef struct { int bits, C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; } rctx;
+typedef struct { int bits, C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
 /* tables: TF per activation (full), TP per activation (digit places, (k * NP + p) * 10 + d) */
 static void tjob(void *p, long lo, long hi) {
     tctx *t = p;
@@ -66,7 +66,7 @@ static void ajob(void *p, long lo, long hi) {
     }
 }
 static void rjob(void *p, long lo, long hi) {
-    rctx *X = p; int C = X->C, NG = X->NG, GB = ud_gbytes(X->bits); float *w = malloc((size_t)C * 4); if (!w) return;
+    rctx *X = p; int C = X->C, NG = X->NG, GB = ud_gbytes(X->bits); float *w = malloc((size_t)C * 4); if (!w) { X->oom = 1; return; }
     for (long r = lo; r < hi; r++) {
         ud_decode_row(X->cd + (size_t)r * NG * GB, X->sc + (size_t)r * NG, C, X->bits, w);
         for (int v = 0; v < NV; v++) { double a = 0; float d = 0; const float *x = X->X[v]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];
@@ -79,6 +79,7 @@ static double rel64(const float *a, const double *r, size_t n) { double e = 0, d
 static double relf(const float *a, const float *b, size_t n) { double e = 0, d = 0; for (size_t i = 0; i < n; i++) { double t = (double)a[i] - b[i]; e += t * t; d += (double)b[i] * b[i]; } return sqrt(e / (d > 0 ? d : 1)); }
 static uint64_t g_rs;   /* same activation generator as pk_dtc: seeded by the tensor name */
 static float frand(void) { uint64_t z = (g_rs += 0x9e3779b97f4a7c15ull); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull; z = (z ^ (z >> 27)) * 0x94d049bb133111ebull; z ^= z >> 31; return (float)((z >> 11) * (1.0 / 9007199254740992.0)) * 2.f - 1.f; }
+static void *xm(size_t n) { void *p = malloc(n); if (!p) { fprintf(stderr, "out of memory\n"); exit(1); } return p; }   /* harness allocations: fail loudly, never dereference NULL */
 int main(int argc, char **argv) {
     const char *pkp = NULL; int nt = 4, only = -1, maxt = 1 << 30;
     for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--pack") && i + 1 < argc) pkp = argv[++i]; else if (!strcmp(argv[i], "--threads") && i + 1 < argc) nt = atoi(argv[++i]);
@@ -106,8 +107,9 @@ int main(int argc, char **argv) {
         if (ud_read_tensor(&P, T, &cd, &sc)) { fprintf(stderr, "%s: read failed\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
         float *xs[NV]; double *y64[NV]; float *yd[NV]; g_rs = up_fnv(UP_FNV0, T->name, strlen(T->name));
         rctx RC = {bits, C, NG, cd, sc, {0}, {0}, {0}};
-        for (int v = 0; v < NV; v++) { xs[v] = malloc((size_t)C * 4); for (int k = 0; k < C; k++) xs[v][k] = frand(); y64[v] = malloc((size_t)R * 8); yd[v] = malloc((size_t)R * 4); RC.X[v] = xs[v]; RC.Y64[v] = y64[v]; RC.YD[v] = yd[v]; }
+        for (int v = 0; v < NV; v++) { xs[v] = xm((size_t)C * 4); for (int k = 0; k < C; k++) xs[v][k] = frand(); y64[v] = xm((size_t)R * 8); yd[v] = xm((size_t)R * 4); RC.X[v] = xs[v]; RC.Y64[v] = y64[v]; RC.YD[v] = yd[v]; }
         pk_parallel(nt, R, rjob, &RC);
+        if (RC.oom) { fprintf(stderr, "%s: out of memory in the reference pass\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
         int ok = 1; char line[1024]; int lp = snprintf(line, sizeof line, "%3u %-44s %6dx%-6d", i, T->name, R, C);
         for (int L = 0; L < 2; L++) {   /* L 0 = full, L 1 = Split DTC */
             float *TFv[NV], *TPv[NV], *y1[NV], *yb[NV]; int skipped = 0;
@@ -118,7 +120,7 @@ int main(int argc, char **argv) {
                 lp += snprintf(line + lp, sizeof line - lp, "  %s lane skipped (table too large)", L ? "Split DTC" : "full");
                 continue;
             }
-            for (int v = 0; v < NV; v++) { y1[v] = malloc((size_t)R * 4); yb[v] = malloc((size_t)R * 4); }
+            for (int v = 0; v < NV; v++) { y1[v] = xm((size_t)R * 4); yb[v] = xm((size_t)R * 4); }
             actx A = {bits, hmax, step, NP, NC, C, NG, L, 1, cd, sc, lsg, ldg, {0}, {0}, {0}};
             for (int v = 0; v < NV; v++) {
                 double t1 = now_s(); tctx tc = {bits, hmax, NP, NC, C, places, xs[v], TFv[v], TPv[v]}; pk_parallel(nt, C, tjob, &tc);
@@ -146,5 +148,6 @@ int main(int argc, char **argv) {
         else printf("  lane %-9s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)%s\n",
                     L ? "Split DTC" : "full", L ? NE : NC, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt, lskip[L] ? " (skipped on some tensors: table too large)" : "");
     }
-    free(lsg); free(ldg); ud_close(&P); return npass == nrun ? 0 : 1;
+    if (nrun == 0) fprintf(stderr, "u_dtc_dec: no tensors ran; refusing a vacuous pass\n");
+    free(lsg); free(ldg); ud_close(&P); return nrun > 0 && npass == nrun ? 0 : 1;
 }

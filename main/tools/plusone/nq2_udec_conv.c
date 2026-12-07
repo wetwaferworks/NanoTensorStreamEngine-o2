@@ -205,6 +205,7 @@ int main(int argc, char **argv) {
 #define NPUSH(nm_, cls_) do { \
             const nemo_tensor_info *ti = nemo_find(&cp, nm_); \
             if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", nm_); return 1; } \
+            if (ti->ndim < 1 || ti->shape[ti->ndim - 1] < 1 || ti->shape[ti->ndim - 1] > 2147483647ull || ti->count % ti->shape[ti->ndim - 1] || ti->count / ti->shape[ti->ndim - 1] > 2147483647ull) { fprintf(stderr, "%s has an unusable shape\n", nm_); return 1; } \
             PUSH(nm_, cls_, ti); T[n - 1].cols = (int)ti->shape[ti->ndim - 1]; T[n - 1].rows = (int)(ti->count / (uint64_t)T[n - 1].cols); } while (0)
         for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
             char tn[160]; snprintf(tn, sizeof tn, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(t, j)); NPUSH(tn, cls_of(leaf_of(t, j))); } }
@@ -217,7 +218,7 @@ int main(int argc, char **argv) {
         if (up_open(&SP, frompack, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
         have_sp = 1;
         snprintf(src_desc, sizeof src_desc, "uniform pack %s (U%d, flags 8)", frompack, SP.bits);
-        for (uint32_t i = 0; i < SP.n; i++) { PUSH(SP.t[i].name, 0, NULL); T[n - 1].rows = (int)SP.t[i].rows; T[n - 1].cols = (int)SP.t[i].cols; }
+        for (uint32_t i = 0; i < SP.n; i++) { if (SP.t[i].rows > 2147483647u || SP.t[i].cols > 2147483647u) { fprintf(stderr, "%s: shape too large to convert\n", SP.t[i].name); return 1; } PUSH(SP.t[i].name, 0, NULL); T[n - 1].rows = (int)SP.t[i].rows; T[n - 1].cols = (int)SP.t[i].cols; }
         nfull = n;
         if (n > maxt) { n = maxt; printf("subset: converting the first %d of %d tensors (--max-tensors)\n", n, nfull); }
     }

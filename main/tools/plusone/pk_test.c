@@ -186,7 +186,7 @@ static FILE *xopen(const char *p, const char *m) { for (int i = 0; i < 200; i++)
 #else
 static FILE *xopen(const char *p, const char *m) { FILE *f = fopen(p, m); if (!f) { fprintf(stderr, "cannot open %s\n", p); exit(3); } return f; }
 #endif
-static void copyf(const char *a, const char *b, long trunc) { FILE *f = xopen(a, "rb"), *g = xopen(b, "wb"); long n = fsz(a); if (trunc >= 0) n = trunc; char *buf = malloc(n); fread(buf, 1, n, f); fwrite(buf, 1, n, g); fclose(f); fclose(g); free(buf); }
+static void copyf(const char *a, const char *b, long trunc) { FILE *f = xopen(a, "rb"), *g = xopen(b, "wb"); long n = fsz(a); if (trunc >= 0) n = trunc; char *buf = malloc(n); if (!buf) { fclose(f); fclose(g); return; } size_t got = fread(buf, 1, n, f); fwrite(buf, 1, got, g); fclose(f); fclose(g); free(buf); }
 static void poke(const char *p, long off, const void *v, int n) { FILE *f = xopen(p, "rb+"); fseek(f, off, SEEK_SET); fwrite(v, 1, n, f); fclose(f); }
 static void peek(const char *p, long off, void *v, int n) { FILE *f = xopen(p, "rb"); fseek(f, off, SEEK_SET); fread(v, 1, n, f); fclose(f); }
 static void t_container(void) {
