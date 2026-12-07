@@ -1140,6 +1140,16 @@ static int gs_engine_setup(model *M, const char *pack) {
     if (gs_setup(&g_gs, &M->pk, pack, g_gs_slots, g_gpu_mb, g_gs_canary, why, sizeof why)) {
         g_gs = NULL; printf("gpu-stream: not used (%s); resident lane as usual\n", why); return -1;
     }
+    /* DTC Lane 1 on the stream path: Seven's k_u8dot_h_t / k_u8dot_hv_t repeat the Lane 1 step
+     * (part += x * level, rounded separately). Set once per run, before the first sweep, then the
+     * self-test checks that lane; a failure is handled like a failed gs_setup. */
+    if (g_dtc) {
+        if (gs_set_dtc(g_gs, 1) || gs_selftest(g_gs, 0, why, sizeof why)) {
+            printf("gpu-stream: not used (DTC Lane 1 self-test failed: %s); resident lane as usual\n", why);
+            gs_close(g_gs); g_gs = NULL; return -1;
+        }
+        printf("gpu-stream: DTC Lane 1 on the GPU (self-test passed)\n");
+    }
     printf("gpu-stream: %s\n", gs_describe(g_gs));
     return 0;
 }
@@ -1153,7 +1163,13 @@ static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv
     }
     if (gs_sweep(g_gs, g, nm, (const float *const *)xs, nv)) { fprintf(stderr, "gpu-stream: dot products failed on %s\n", mats[0].W->name); exit(1); }
 }
-#endif/* The RAM tier: whole layers just below the GPU's, while they fit the budget. */
+#endif/* The stream reader's counters after the run (re-syncs should be near zero). */
+static void gs_print_stats(void) {
+#ifdef NQ2_GSTREAM
+    if (g_gs) { char b[512]; gs_reader_stats(g_gs, b, sizeof b); printf("gpu-stream reader: %s\n", b); }
+#endif
+}
+/* The RAM tier: whole layers just below the GPU's, while they fit the budget. */
 static void rr_setup(model *M) {
     if (!M->have_pack || g_ram_mb == 0 || !g_fused) { printf("ram tier: off\n"); return; }
     long long avail = -1;
@@ -2012,19 +2028,13 @@ int main(int argc, char **argv) {
 #endif
         if (!gs_on) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
-        /* No mixing: until a GPU kernel repeats the Lane 1 sequence, a run whose GPU does any
-         * U8 dot products (the resident tail or --gpu-stream) keeps every matrix on the
-         * multiply-add sequence, so its result does not depend on what fits in VRAM. */
-        {
-            int gpu_mv = 0;
-#ifdef NQ2_GSTREAM
-            if (g_gs) gpu_mv = 1;
-#endif
-            if (g_gr && g_ngrmap > 0) gpu_mv = 1;
-            if (g_dtc && gpu_mv) {
-                printf("dtc: off for this run (the GPU computes some dot products and has no Lane 1 kernel yet; use --no-gpu for DTC)\n");
-                g_dtc = 0;
-            }
+        /* No mixing: a run never uses two sequences in one forward pass. --gpu-stream repeats
+         * Lane 1 on the GPU (set and self-tested in gs_engine_setup). The resident tail's k_u8dot
+         * (glimmer_resident.c) has no Lane 1 kernel yet, so when it does any U8 dot products the
+         * whole run keeps the multiply-add sequence, and its result does not depend on VRAM. */
+        if (g_dtc && g_gr && g_ngrmap > 0) {
+            printf("dtc: off for this run (the resident GPU tail has no Lane 1 kernel yet; use --gpu-stream or --no-gpu for DTC)\n");
+            g_dtc = 0;
         }
 #ifdef NQ2_GSTREAM
         if (g_gs) for (int i = 0; i < g_nrrmap; i++) {   /* failure is fine: the copy then goes through the pinned ring */
@@ -2090,7 +2100,7 @@ int main(int argc, char **argv) {
             int n0 = P.n; prof_reset(); double tg = now_s();
             generate(&M, &P, &TK, why, sizeof why);
             int made = P.n - n0; double dg = now_s() - tg;
-            printf("decode: %.1f s for %d tokens (%.2f s per token)\n", dg, made, made ? dg / made : 0.0); prof_print(made, dg);
+            printf("decode: %.1f s for %d tokens (%.2f s per token)\n", dg, made, made ? dg / made : 0.0); prof_print(made, dg); gs_print_stats();
         }
         if (kvpath && kv_save_any(kvpath, &M, &P)) fprintf(stderr, "kv: could not save %s\n", kvpath);
         prompt_free(&P);
@@ -2139,7 +2149,7 @@ int main(int argc, char **argv) {
                 int n0 = P.n; prof_reset(); double tg = now_s();
                 generate(&M, &P, &TK, why, sizeof why);
                 int made = P.n - n0; double dg = now_s() - tg;
-                printf("decode: %.1f s for %d tokens (%.2f s per token)\n", dg, made, made ? dg / made : 0.0); prof_print(made, dg);
+                printf("decode: %.1f s for %d tokens (%.2f s per token)\n", dg, made, made ? dg / made : 0.0); prof_print(made, dg); gs_print_stats();
             }
             if (kvpath && kv_save_any(kvpath, &M, &P)) fprintf(stderr, "kv: could not save %s\n", kvpath);
             S = P; have = 1;
