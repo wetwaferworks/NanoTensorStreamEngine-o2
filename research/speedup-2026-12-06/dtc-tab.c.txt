@@ -1,0 +1,26 @@
+/* Lane 1 tables for one sweep: vector v's table at g_tab + v * cols * 256, built by the
+ * worker threads over disjoint activation ranges (no shared writes). */
+typedef struct { const float **xs; int nv, cols, t, nt; } tab_job;
+static void *tab_worker(void *a) {
+    tab_job *J = (tab_job *)a; int per = (J->cols + J->nt - 1) / J->nt, k0 = J->t * per, k1 = k0 + per < J->cols ? k0 + per : J->cols;
+    if (k0 < k1) for (int v = 0; v < J->nv; v++) u8t_build(J->xs[v], k0, k1, g_tab + (size_t)v * u8t_floats(J->cols));
+    return NULL;
+}
+static void tab_build(const float **xs, int nv, int cols) {
+    size_t need = (size_t)nv * u8t_floats(cols);
+    if (need > g_tab_cap) { free(g_tab); g_tab = (float *)malloc(need * sizeof(float)); g_tab_cap = g_tab ? need : 0;
+        if (!g_tab) { fprintf(stderr, "dtc: out of memory for %zu MB of tables\n", (need * 4) >> 20); exit(1); } }
+    if (nv > g_tabv_cap) { free(g_tabv); g_tabv = (const float **)malloc((size_t)nv * sizeof(float *)); g_tabv_cap = nv; }
+    for (int v = 0; v < nv; v++) g_tabv[v] = g_tab + (size_t)v * u8t_floats(cols);
+    int nt = g_threads < FP_MAXT ? g_threads : FP_MAXT; if (nt < 1) nt = 1;
+    tab_job J[FP_MAXT]; pthread_t th[FP_MAXT];
+    for (int i = 0; i < nt; i++) { J[i].xs = xs; J[i].nv = nv; J[i].cols = cols; J[i].t = i; J[i].nt = nt; }
+    for (int i = 1; i < nt; i++) pthread_create(&th[i], NULL, tab_worker, &J[i]);
+    tab_worker(&J[0]);
+    for (int i = 1; i < nt; i++) pthread_join(th[i], NULL);
+}
+static int dtc_sweep_ok(const fp_mat *mats, int nm) {
+    if (!g_dtc || nm < 1 || nm > 8) return 0;
+    for (int m = 0; m < nm; m++) if (!mats[m].W->ut || !u8t_ok(mats[m].W->bits, mats[m].W->cols) || mats[m].W->cols != mats[0].W->cols) return 0;
+    return 1;
+}

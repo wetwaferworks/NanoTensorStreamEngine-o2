@@ -9,7 +9,9 @@
  *   - generation also stops on <|eom|> (end of message), not only <|eot|>.
  *   - fast path: fused U-pack kernels and planned direct reads (see the
  *     block above gemm_multi). --no-fused and --no-direct-io turn them off.
- *     --dtc reads U8 codes in place (u8_direct.h, same bits); --no-dtc unpacks first.
+ *     --dtc / --no-dtc: Dense Tensor Compute, Lane 1, the full table (u8_dtc.h); --no-dtc keeps the
+ *     per-weight multiply-add path and its hash. --codes-in-place reads U8 codes in place on that
+ *     path (u8_direct.h, same bits as unpacking first).
  *     --gpu-stream [--gpu-stream-slots N] [--gpu-stream-canary]: Seven's streaming GPU driver
  *     (off by default; compiled in only when accel/src/glimmer_stream.c exists).
  *     --dump-logits FILE writes the next-token logits after prefill.
@@ -481,9 +483,18 @@ static void gemm_orig(const wmat *W, const float **xs, float **ys, int nv) {
 #include "u8_direct.h"
 #include <stdatomic.h>
 static int g_fused = 1;
-/* --no-dtc: U8 rows are unpacked into a scratch buffer first (uf_unpack_row + uf_dot) instead of
- * being read in place (u8_direct.h). Same bits either way; see test_u8_direct.c. */
+/* --codes-in-place: on the multiply-add path, U8 rows are read in place (u8_direct.h) instead of
+ * being unpacked into a scratch buffer first (uf_unpack_row + uf_dot). Same bits either way;
+ * see test_u8_direct.c. */
+static int g_inplace = 0;
+#include "u8_dtc.h"
+/* --dtc: Dense Tensor Compute, Lane 1 (u8_dtc.h). Tables are built once per sweep per input
+ * vector, before the sweep, and every CPU row of the sweep is lookups and adds. */
 static int g_dtc = 0;
+static float *g_tab = NULL; static size_t g_tab_cap = 0;     /* floats */
+static const float **g_tabv = NULL; static int g_tabv_cap = 0;
+static int g_tab_live = 0;                                   /* tables of this sweep are ready */
+#define DTC_TAB_MAX ((size_t)1 << 28)                        /* floats: 1 GiB of tables at most; more vectors are split */
 static int g_direct = 1;
 static int g_avx2 = 0;
 #define FP_MAXT 64
@@ -642,14 +653,15 @@ static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, co
     const wmat *W = J->mats[c->m].W; float **ys = J->mats[c->m].ys;
     int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits), sb = (size_t)ng * 2;
     int i = 0;
-    if (g_dtc && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
+    if (g_inplace && !g_tab_live && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
         for (; i + 4 <= c->n; i += 4)
             u8d_dot4r(g_avx2, cb + c->cdelta + (size_t)i * rb, rb, (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb), (size_t)ng,
                       W->cols, J->xs[0], ys[0] + c->r0 + i);
     for (; i < c->n; i++) {
         const uint8_t *cp = cb + c->cdelta + (size_t)i * rb;
         const uint16_t *sp = (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb);
-        if (g_dtc && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, cp, sp, W->cols, (const float *const *)J->xs, J->nv, out);
+        if (g_tab_live && u8t_ok(W->bits, W->cols)) u8t_row(g_avx2, cp, sp, W->cols, g_tabv, J->nv, out);
+        else if (g_inplace && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, cp, sp, W->cols, (const float *const *)J->xs, J->nv, out);
         else { uf_unpack_row(cp, sp, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
         for (int v = 0; v < J->nv; v++) ys[v][c->r0 + i] = out[v];
     }
@@ -782,11 +794,12 @@ static void *rr_worker(void *arg) {
         int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits);
         int r0 = (b - J->bfirst[m]) * RR_BLK, r1 = r0 + RR_BLK < W->rows ? r0 + RR_BLK : W->rows;
         int r = r0;
-        if (g_dtc && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
+        if (g_inplace && !g_tab_live && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
             for (; r + 4 <= r1; r += 4)
                 u8d_dot4r(g_avx2, W->ramc + (size_t)r * rb, rb, W->rams + (size_t)r * ng, (size_t)ng, W->cols, J->xs[0], ys[0] + r);
         for (; r < r1; r++) {
-            if (g_dtc && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, (const float *const *)J->xs, J->nv, out);
+            if (g_tab_live && u8t_ok(W->bits, W->cols)) u8t_row(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, g_tabv, J->nv, out);
+            else if (g_inplace && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, (const float *const *)J->xs, J->nv, out);
             else { uf_unpack_row(W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
             for (int v = 0; v < J->nv; v++) ys[v][r] = out[v];
         }
@@ -833,6 +846,32 @@ static void fp_lookahead_from_tier(const fp_mat *mats, const fp_mat *next, int n
  * name the sweep that comes after this one (or NULL): once the workers are
  * running, the main thread requests each worker's first chunk of that next
  * sweep, so the disk keeps working across the wait at the end of a sweep. */
+/* Lane 1 tables for one sweep: vector v's table at g_tab + v * cols * 256, built by the
+ * worker threads over disjoint activation ranges (no shared writes). */
+typedef struct { const float **xs; int nv, cols, t, nt; } tab_job;
+static void *tab_worker(void *a) {
+    tab_job *J = (tab_job *)a; int per = (J->cols + J->nt - 1) / J->nt, k0 = J->t * per, k1 = k0 + per < J->cols ? k0 + per : J->cols;
+    if (k0 < k1) for (int v = 0; v < J->nv; v++) u8t_build(J->xs[v], k0, k1, g_tab + (size_t)v * u8t_floats(J->cols));
+    return NULL;
+}
+static void tab_build(const float **xs, int nv, int cols) {
+    size_t need = (size_t)nv * u8t_floats(cols);
+    if (need > g_tab_cap) { free(g_tab); g_tab = (float *)malloc(need * sizeof(float)); g_tab_cap = g_tab ? need : 0;
+        if (!g_tab) { fprintf(stderr, "dtc: out of memory for %zu MB of tables\n", (need * 4) >> 20); exit(1); } }
+    if (nv > g_tabv_cap) { free(g_tabv); g_tabv = (const float **)malloc((size_t)nv * sizeof(float *)); g_tabv_cap = nv; }
+    for (int v = 0; v < nv; v++) g_tabv[v] = g_tab + (size_t)v * u8t_floats(cols);
+    int nt = g_threads < FP_MAXT ? g_threads : FP_MAXT; if (nt < 1) nt = 1;
+    tab_job J[FP_MAXT]; pthread_t th[FP_MAXT];
+    for (int i = 0; i < nt; i++) { J[i].xs = xs; J[i].nv = nv; J[i].cols = cols; J[i].t = i; J[i].nt = nt; }
+    for (int i = 1; i < nt; i++) pthread_create(&th[i], NULL, tab_worker, &J[i]);
+    tab_worker(&J[0]);
+    for (int i = 1; i < nt; i++) pthread_join(th[i], NULL);
+}
+static int dtc_sweep_ok(const fp_mat *mats, int nm) {
+    if (!g_dtc || nm < 1 || nm > 8) return 0;
+    for (int m = 0; m < nm; m++) if (!mats[m].W->ut || !u8t_ok(mats[m].W->bits, mats[m].W->cols) || mats[m].W->cols != mats[0].W->cols) return 0;
+    return 1;
+}
 #ifdef NQ2_GSTREAM
 static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
 #endif
@@ -849,6 +888,21 @@ static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv
         return;
     }
     if (!fp_all_usable(mats, nm) || nm > 8) { for (int m = 0; m < nm; m++) gemm_orig(mats[m].W, xs, mats[m].ys, nv); return; }
+    if (dtc_sweep_ok(mats, nm) && !g_tab_live) {
+        int cols = mats[0].W->cols, per = (int)(DTC_TAB_MAX / u8t_floats(cols)); if (per < 1) per = 1;
+        if (nv > per) {   /* tables for all vectors would not fit: the same sweep once per group of vectors */
+            for (int v0 = 0; v0 < nv; v0 += per) {
+                fp_mat sub[8]; int n = nv - v0 < per ? nv - v0 : per;
+                for (int m = 0; m < nm; m++) { sub[m].W = mats[m].W; sub[m].ys = mats[m].ys ? mats[m].ys + v0 : NULL; }
+                gemm_multi_next(sub, nm, xs + v0, n, v0 + n >= nv ? next : NULL, v0 + n >= nv ? nnext : 0);
+            }
+            return;
+        }
+        tab_build(xs, nv, cols); g_tab_live = 1;
+        gemm_multi_next(mats, nm, xs, nv, next, nnext);
+        g_tab_live = 0;
+        return;
+    }
     if (rr_all(mats, nm)) { fp_lookahead_from_tier(mats, next, nnext); rr_gemm(mats, nm, xs, nv); return; }
     fp_init_all();
     int direct = 0;
@@ -1789,6 +1843,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
         else if (!strcmp(a, "--dtc")) g_dtc = 1;
         else if (!strcmp(a, "--no-dtc")) g_dtc = 0;
+        else if (!strcmp(a, "--codes-in-place")) g_inplace = 1;
         else if (!strcmp(a, "--gpu-stream")) g_gpu_stream = 1;
         else if (!strcmp(a, "--gpu-stream-slots") && i + 1 < argc) g_gs_slots = atoi(argv[++i]);
         else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = 1;

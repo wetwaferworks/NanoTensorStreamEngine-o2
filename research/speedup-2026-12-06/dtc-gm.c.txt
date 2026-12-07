@@ -1,0 +1,15 @@
+    if (dtc_sweep_ok(mats, nm) && !g_tab_live) {
+        int cols = mats[0].W->cols, per = (int)(DTC_TAB_MAX / u8t_floats(cols)); if (per < 1) per = 1;
+        if (nv > per) {   /* tables for all vectors would not fit: the same sweep once per group of vectors */
+            for (int v0 = 0; v0 < nv; v0 += per) {
+                fp_mat sub[8]; int n = nv - v0 < per ? nv - v0 : per;
+                for (int m = 0; m < nm; m++) { sub[m].W = mats[m].W; sub[m].ys = mats[m].ys ? mats[m].ys + v0 : NULL; }
+                gemm_multi_next(sub, nm, xs + v0, n, v0 + n >= nv ? next : NULL, v0 + n >= nv ? nnext : 0);
+            }
+            return;
+        }
+        tab_build(xs, nv, cols); g_tab_live = 1;
+        gemm_multi_next(mats, nm, xs, nv, next, nnext);
+        g_tab_live = 0;
+        return;
+    }

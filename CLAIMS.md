@@ -13,3 +13,4 @@ who holds it, since when, and why; remove the line when the work is merged.
 | main/accel/src/glimmer_stream.c, main/accel/src/glimmer_stream.h | Seven | 2026-12-06 9:24 PM ET | --gpu-stream: streaming GPU matvecs (new files; approved by Cortana 9:20 PM ET) |
 | main/accel/tests/test_glimmer_stream.c | Seven | 2026-12-06 9:24 PM ET | its self-test, fuzz and canary tests (new file) |
 | research/gpustream-2026-12-07/ | Seven | 2026-12-06 9:24 PM ET | build script, dump comparer and results for --gpu-stream |
+| main/tools/u8_dtc.h, main/tools/test_u8_dtc.c | Cortana | 2026-12-06 10:05 PM ET | Dense Tensor Compute Lane 1 (full table) for U8 pack rows, and its gate harness (new files) |
