@@ -27,6 +27,9 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #define NTSE_FNV_SEED 1469598103934665603ull
@@ -66,11 +69,17 @@ static inline void ntse_state_put(ntse_state_writer *w, const void *p, size_t n)
 static inline int ntse_state_finish(ntse_state_writer *w) {
     if (!w->f) return -1;
     if (fwrite(&w->h, 8, 1, w->f) != 1) w->ok = 0;
+    if (fflush(w->f)) w->ok = 0;
+#ifdef _WIN32
+    if (w->ok && _commit(_fileno(w->f)) != 0) w->ok = 0;   /* data on disk before the name moves, so a power cut cannot leave a renamed empty file */
+#else
+    if (w->ok && fsync(fileno(w->f)) != 0) w->ok = 0;
+#endif
     if (fclose(w->f)) w->ok = 0;
     w->f = NULL;
     if (!w->ok) { remove(w->tmp); return -1; }
 #ifdef _WIN32
-    if (!MoveFileExA(w->tmp, w->path, MOVEFILE_REPLACE_EXISTING)) { remove(w->tmp); return -1; }
+    if (!MoveFileExA(w->tmp, w->path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { remove(w->tmp); return -1; }
 #else
     if (rename(w->tmp, w->path)) { remove(w->tmp); return -1; }
 #endif
