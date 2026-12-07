@@ -151,7 +151,8 @@ if (-not $SkipExtras) {
             Push-Location $pc
             try { & gcc -std=c11 -O2 -ffp-contract=off -fno-fast-math -Iinclude -Isrc/ternary -D__USE_MINGW_ANSI_STDIO=1 "tests\$t.c" tests\test_util.c $lib -static -lm -lpthread -lshell32 -lbcrypt -o $o 2>&1 | Out-Null } finally { Pop-Location }
             if ($LASTEXITCODE -ne 0) { Add-Result $item "extra suite $t" 'FAIL' 'build failed'; continue }
-            $r = Invoke-Proc -Name $t -Exe $o -ArgString '' -Dir (Join-Path $script:Work "runs\item2\$t") -TimeoutMin 10 -Cwd $pc
+            # These suites take no CLI args. Do not pass -ArgString '' : Start-Process rejects a null or empty ArgumentList.
+            $r = Invoke-Proc -Name $t -Exe $o -Dir (Join-Path $script:Work "runs\item2\$t") -TimeoutMin 10 -Cwd $pc
             Add-Result $item "extra suite $t" $(if ($r.Status -eq 'ran') { 'PASS' } else { 'FAIL' }) "status $($r.Status), exit $($r.Exit)"
         }
     }

@@ -5,7 +5,7 @@
 #       A run only counts if its backend engaged (status lines checked) and did not drop to the CPU or turn DTC off.
 #   6b  SEGA-4: --spec 4 on G01 and on the repeating prompt, CPU vs CUDA vs Vulkan --gpu-stream, both modes, 8 threads;
 #       also --spec 4 vs --no-spec on the CPU (speculation must not move the bytes).
-#   6c  canaries (must DIFFER) and the GPU self-tests / cross test (test_glimmer_stream, test_glimmer_stream_vk, test_gs_cross_vk).
+#   6c  canaries (GPU not used / fallback, and dump hash matches the CPU hash for that mode) and the GPU self-tests / cross test (test_glimmer_stream, test_glimmer_stream_vk, test_gs_cross_vk).
 param([int[]]$Threads = @(1, 4, 8), [string[]]$Backends = @('resident', 'cuda', 'vk'), [string[]]$Modes = @('dtc', 'no-dtc'), [int]$Gen = 16,
       [bool]$Spec = $true, [bool]$Canary = $true, [bool]$SelfTest = $true, [string]$Exe = '', [switch]$Go, [switch]$DataConfirmedFree)
 . "$PSScriptRoot\common.ps1"
@@ -78,12 +78,20 @@ if ($Spec) {
 if ($Canary) {
     $ref = Get-CpuRef 'no-dtc' 8 $script:Ids $Gen '' @('--no-spec')
     foreach ($b in @('cuda', 'vk')) {
+        # Canary must make the stream self-test fail so the engine falls back to CPU. Assert that
+        # fallback (GPU not used) and a dump hash that matches the CPU --no-dtc hash. Do not
+        # require the dumps to DIFFER: after a correct fallback they match the CPU.
         $x = Invoke-Engine -Name "canary-$b" -Extra ($bf[$b] + @('--gpu-stream-canary', '--no-dtc', '--no-spec')) -Exe $exe -Dir (Join-Path $script:Work "runs\item6\canary-$b") -Threads 8 -Gen $Gen -TimeoutMin 150
-        if ($x.Status -eq 'DRYRUN') { Add-Result $item "6c canary $b" 'DRYRUN' 'must DIFFER'; continue }
+        if ($x.Status -eq 'DRYRUN') { Add-Result $item "6c canary $b" 'DRYRUN' 'GPU not used (fallback) and dump hash matches CPU --no-dtc'; continue }
         if ($x.Status -ne 'ran' -or $ref.Status -ne 'ran') { Add-Result $item "6c canary $b" 'SKIPPED' "$($x.Status) $($x.Why)"; continue }
         $s = & $script:CompareDumps -A (Join-Path $ref.Dir 'steps.bin') -B (Join-Path $x.Dir 'steps.bin')
-        $cl = (Get-Content $x.Out | Select-String 'canary' | ForEach-Object { $_.Line.Trim() } | Select-Object -First 2) -join ' | '
-        Add-Result $item "6c canary $b (must DIFFER)" $(if ($s -like 'DIFFER*') { 'PASS' } else { 'FAIL' }) "$s; $cl"
+        $o = ((Get-Content $x.Out -Raw -ErrorAction SilentlyContinue) + (Get-Content $x.Err -Raw -ErrorAction SilentlyContinue))
+        if ($null -eq $o) { $o = '' }
+        $unused = if ($b -eq 'cuda') { $o -match 'CUDA not used' } else { $o -match 'Vulkan not used' }
+        $hashOk = ($s -like 'MATCH*') -and ($x.StepsHash -eq $ref.StepsHash)
+        $fb = if ($unused) { 'GPU not used (fallback)' } else { 'GPU was used (no fallback line)' }
+        $hs = if ($hashOk) { "steps $s CPU hash $($ref.StepsHash)" } else { "steps $s hash $($x.StepsHash) vs CPU $($ref.StepsHash)" }
+        Add-Result $item "6c canary $b (fallback + CPU match)" $(if ($unused -and $hashOk) { 'PASS' } else { 'FAIL' }) "$fb; $hs"
     }
     Add-Result $item '6c compare-dumps byte-flip canary' $(if ((& $script:CompareDumps -SelfTest) -like '*PASS*') { 'PASS' } else { 'FAIL' }) ''
 }

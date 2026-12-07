@@ -84,7 +84,9 @@ function Invoke-Proc {
     Set-Content $script:Marker ("seven DTC battery {0} started {1} ET; deleted when done" -f $Name, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
     $t0 = Get-Date; $status = 'ok'
     try {
-        $sp = @{ FilePath = $Exe; ArgumentList = $ArgString; NoNewWindow = $true; PassThru = $true; RedirectStandardOutput = $r.Out; RedirectStandardError = $r.Err }
+        $sp = @{ FilePath = $Exe; NoNewWindow = $true; PassThru = $true; RedirectStandardOutput = $r.Out; RedirectStandardError = $r.Err }
+        # Start-Process rejects a null or empty ArgumentList; omit the key when there are no args.
+        if ($ArgString) { $sp.ArgumentList = $ArgString }
         if ($Cwd) { $sp.WorkingDirectory = $Cwd }
         $p = Start-Process @sp
         $null = $p.Handle
