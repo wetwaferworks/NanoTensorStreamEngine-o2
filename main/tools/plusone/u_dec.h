@@ -103,9 +103,10 @@ static inline void udec_decode_row(const uint8_t *codes, const uint16_t *scales,
     int NG = (cols + UP_G - 1) / UP_G;
     for (int gi = 0; gi < NG; gi++) {
         float sd = scales[gi] ? up_h2f(scales[gi]) : 0.f;
+        float gm = sd / 10.f;   /* the step folds into the group multiplier: one divide per group, not per weight */
         const uint8_t *gp = codes + (size_t)gi * UP_G;
         int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
-        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = (((int)gp[k] - UDEC_TMAX) / 10.f) * sd;
+        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = ((int)gp[k] - UDEC_TMAX) * gm;
     }
 }
 
@@ -137,9 +138,10 @@ static inline void udec12_decode_row(const uint8_t *codes, const uint16_t *scale
     int NG = (cols + UP_G - 1) / UP_G;
     for (int gi = 0; gi < NG; gi++) {
         float sd = scales[gi] ? up_h2f(scales[gi]) : 0.f;
+        float gm = sd / 100.f;   /* the step folds into the group multiplier: one divide per group, not per weight */
         const uint8_t *gp = codes + (size_t)gi * 192;
         int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
-        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = (((int)udec12_get(gp, k) - UDEC12_HMAX) / 100.f) * sd;
+        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = ((int)udec12_get(gp, k) - UDEC12_HMAX) * gm;
     }
 }
 
@@ -170,9 +172,10 @@ static inline void udec16_decode_row(const uint8_t *codes, const uint16_t *scale
     int NG = (cols + UP_G - 1) / UP_G;
     for (int gi = 0; gi < NG; gi++) {
         float sd = scales[gi] ? up_h2f(scales[gi]) : 0.f;
+        float gm = sd / 100.f;   /* the step folds into the group multiplier: one divide per group, not per weight */
         const uint8_t *gp = codes + (size_t)gi * 256;
         int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
-        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = (((int)udec16_get(gp, k) - UDEC16_HMAX) / 100.f) * sd;
+        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = ((int)udec16_get(gp, k) - UDEC16_HMAX) * gm;
     }
 }
 
