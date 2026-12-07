@@ -1984,7 +1984,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-fused")) g_fused = 0;
         else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
         else if (!strcmp(a, "--mirror") && i + 1 < argc) mirror = argv[++i];
-        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) { g_mirror_share = atoi(argv[++i]); g_mirror_auto = 0; }
+        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) { g_mirror_share = atoi(argv[++i]); g_mirror_auto = 0; g_rd_mirror_auto = 0; }
         else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
