@@ -1,7 +1,9 @@
 # Makefile for the plus-one pack tools (pure C), in this folder.
 #
 # Build:   make            (compiles the tools into ../../../build/plusone/)
-# Test:    make check      (builds, then runs u_conv_test and pk_test)
+# Test:    make check      (builds, then runs u_conv_test, the UDEC battery
+#                          (u_dec_test + pk_check + u_dtc_dec on synthetic
+#                          UDEC packs), and pk_test)
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -36,10 +38,11 @@ LIB      := $(OBJ)/forward.o $(OBJ)/attn.o $(OBJ)/mamba.o $(OBJ)/nn.o $(OBJ)/nn_
 
 TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_glimmer $(OUT)/pk_mconv \
             $(OUT)/pk_dtc $(OUT)/pk_mk $(OUT)/pk_check $(OUT)/u_dtc_sgn $(OUT)/mk_u \
-            $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test
+            $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test \
+            $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test
 
 all: $(TOOLS)
-	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv and the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer) in $(OUT)"
+	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer) and the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) in $(OUT)"
 
 $(OBJ):
 	mkdir -p $(OBJ)
@@ -95,13 +98,27 @@ $(OUT)/u_kmax: u_kmax.c
 $(OUT)/pk_test: pk_test.c
 	$(CC) $(FLAGS) -DPK_WITH_UPACK -o $@ pk_test.c -lm -pthread
 
+$(OUT)/nq2_udec_conv: nq2_udec_conv.c $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_udec_conv.c $(LIB) -lm -pthread
+
+$(OUT)/u_dtc_dec: u_dtc_dec.c
+	$(CC) $(FLAGS) -o $@ u_dtc_dec.c -lm -pthread
+
+$(OUT)/u_dec_test: u_dec_test.c
+	$(CC) $(FLAGS) -o $@ u_dec_test.c -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
 check: all
 	$(OUT)/u_conv_test
 	mkdir -p $(OUT)/check-tmp
+	$(OUT)/u_dec_test no-weights $(OUT)/check-tmp/udec-test
+	$(OUT)/pk_check $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2
+	$(OUT)/u_dtc_dec --pack $(OUT)/check-tmp/udec-test.udec12.nq2
+	$(OUT)/u_dtc_dec --pack $(OUT)/check-tmp/udec-test.udec16.nq2
 	$(OUT)/pk_test $(OUT)/check-tmp
+	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2
 	rmdir $(OUT)/check-tmp
 
 clean:
