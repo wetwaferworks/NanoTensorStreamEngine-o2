@@ -1,0 +1,2 @@
+softfloat model: 30000000 cases; fmaf 0 differ, add 0 differ, code-fmaf 0 differ; 2300778 fmaf results denormal
+(TheWorkstation, 2026-12-06 about 10:05 PM ET; gcc 16.2 -O2 -march=native -ffp-contract=off, CPU fmaf compiled to vfmadd132ss; same result with libm fmaf at -O2 without -march)

@@ -1,0 +1,156 @@
+// glimmer_stream_vk.comp - the Vulkan matvec for --gpu-stream-vk.
+//
+// Bits: every (row, vector) sum repeats plusone/u_fused.h's uf_dot_c exactly:
+// 8 lanes, part[j] = fmaf((float)(code-128), x[k+j], part[j]) for k = 0..120
+// step 8 inside each 128-wide group, acc[j] = fmaf(scale_g, part[j], acc[j]),
+// then ((a0+a4)+(a2+a6))+((a1+a5)+(a3+a7)).
+//
+// How: there is no float arithmetic in this shader at all. Every value is
+// carried as its IEEE-754 binary32 bit pattern in a uint, and the two
+// operations the CPU uses (fused multiply-add and add) are done in integer
+// arithmetic with one correct round-to-nearest-even at the end, exactly as
+// the CPU's fmaf and addss do with FTZ and DAZ off. So driver float modes
+// (contraction, rounding mode, denormal flushing) cannot touch the result;
+// the build script checks the SPIR-V has no OpTypeFloat. Denormals in and
+// out are exact. NaN results are a quiet NaN (class, not payload, is what
+// the CPU guarantees). No atomics, no subgroup operations; every output is
+// written by exactly one invocation.
+//
+// MODE 0: the dot product. MODE 1: the fp16 table (all 65,536 patterns).
+// CANARY 1: the reduction tree swapped (test only; the self-test must fail).
+// Implementation: Seven. Order and kernel lineage: Cortana's k_u8dot (3718e9a).
+#version 450
+#extension GL_ARB_gpu_shader_int64 : require
+layout(local_size_x = 256) in;
+layout(constant_id = 0) const uint MODE = 0u;
+layout(constant_id = 1) const uint CANARY = 0u;
+layout(std430, set = 0, binding = 0) readonly buffer WB { uint w[]; };
+layout(std430, set = 0, binding = 1) readonly buffer XB { uint xb[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer YB { uint yb[]; };
+layout(push_constant) uniform PC { uint coff_w; uint soff_w; uint rows; uint cols; uint nv; uint y_off; } pc;
+shared uint lane_acc[256];
+
+// cls: 0 zero, 1 finite nonzero, 2 inf, 3 NaN; value = (-1)^s * m * 2^e
+struct F { uint cls; uint s; uint64_t m; int e; };
+
+int msb64(uint64_t v) { uint hi = uint(v >> 32); return hi != 0u ? 32 + findMSB(hi) : findMSB(uint(v)); }
+
+F dec(uint b) {
+    F f; f.s = b >> 31; uint E = (b >> 23) & 255u, M = b & 0x7FFFFFu;
+    if (E == 255u) { f.cls = M != 0u ? 3u : 2u; f.m = 0ul; f.e = 0; }
+    else if (E == 0u) { f.cls = M != 0u ? 1u : 0u; f.m = uint64_t(M); f.e = -149; }
+    else { f.cls = 1u; f.m = uint64_t(M | 0x800000u); f.e = int(E) - 150; }
+    return f;
+}
+
+// round (-1)^s * m * 2^e (m != 0) to binary32, nearest-even, with gradual underflow
+uint rpack(uint s, uint64_t m, int e) {
+    int p = msb64(m), E = e + p;
+    if (E > 127) return (s << 31) | 0x7F800000u;
+    int sh = p - 23 + max(0, -126 - E);
+    uint q;
+    if (sh <= 0) q = uint(m << uint(-sh));
+    else if (sh > p + 1) return s << 31;
+    else if (sh == 64) q = m > (1ul << 63) ? 1u : 0u;
+    else {
+        uint64_t qq = m >> uint(sh), rem = m & ((1ul << uint(sh)) - 1ul), hf = 1ul << uint(sh - 1);
+        if (rem > hf || (rem == hf && (qq & 1ul) != 0ul)) qq += 1ul;
+        q = uint(qq);
+    }
+    uint bits = E >= -126 ? (uint(E + 126) << 23) + q : q;
+    if (bits >= 0x7F800000u) bits = 0x7F800000u;
+    return (s << 31) | bits;
+}
+
+// exact sum of two finite nonzero terms (m up to 48 bits), rounded once.
+// Both are normalised to bit 62; the smaller is shifted with a sticky bit
+// jammed into bit 0, which keeps the rounding exact (at least 38 bits of
+// guard below binary32 precision, and the larger term's low bits are zero).
+uint addfin(uint s1, uint64_t m1, int e1, uint s2, uint64_t m2, int e2) {
+    int n1 = 62 - msb64(m1), n2 = 62 - msb64(m2);
+    m1 <<= uint(n1); e1 -= n1; m2 <<= uint(n2); e2 -= n2;
+    if (e1 < e2 || (e1 == e2 && m1 < m2)) {
+        uint ts = s1; s1 = s2; s2 = ts; uint64_t tm = m1; m1 = m2; m2 = tm; int te = e1; e1 = e2; e2 = te;
+    }
+    int d = e1 - e2; uint64_t t;
+    if (d >= 63) t = 1ul;
+    else if (d == 0) t = m2;
+    else { t = m2 >> uint(d); if ((m2 & ((1ul << uint(d)) - 1ul)) != 0ul) t |= 1ul; }
+    uint64_t S;
+    if (s1 == s2) S = m1 + t;
+    else { S = m1 - t; if (S == 0ul) return 0u; }
+    return rpack(s1, S, e1);
+}
+
+// fmaf(a, b, c) on bit patterns
+uint fmab(F a, F b, uint cb) {
+    F c = dec(cb);
+    if (a.cls == 3u || b.cls == 3u || c.cls == 3u) return 0x7FC00000u;
+    uint sp = a.s ^ b.s;
+    bool pinf = a.cls == 2u || b.cls == 2u;
+    if (pinf && (a.cls == 0u || b.cls == 0u)) return 0x7FC00000u;
+    if (pinf) { if (c.cls == 2u && c.s != sp) return 0x7FC00000u; return (sp << 31) | 0x7F800000u; }
+    if (c.cls == 2u) return cb;
+    if (a.cls == 0u || b.cls == 0u) { if (c.cls == 0u) return (sp & c.s) << 31; return cb; }
+    uint64_t mp = a.m * b.m; int ep = a.e + b.e;
+    if (c.cls == 0u) return rpack(sp, mp, ep);
+    return addfin(sp, mp, ep, c.s, c.m, c.e);
+}
+// a + b on bit patterns
+uint faddb(uint ab, uint bb) {
+    F a = dec(ab), b = dec(bb);
+    if (a.cls == 3u || b.cls == 3u) return 0x7FC00000u;
+    if (a.cls == 2u) { if (b.cls == 2u && b.s != a.s) return 0x7FC00000u; return ab; }
+    if (b.cls == 2u) return bb;
+    if (a.cls == 0u) { if (b.cls == 0u) return (a.s & b.s) << 31; return bb; }
+    if (b.cls == 0u) return ab;
+    return addfin(a.s, a.m, a.e, b.s, b.m, b.e);
+}
+// exact integer copy of up_h2f
+uint h2f(uint h) {
+    uint s = (h & 0x8000u) << 16, e = (h >> 10) & 31u, m = h & 1023u;
+    if (e == 0u) {
+        if (m == 0u) return s;
+        int p = findMSB(m);
+        return s | (uint(p + 103) << 23) | ((m << uint(23 - p)) & 0x7FFFFFu);
+    }
+    if (e == 31u) return s | 0x7F800000u | (m << 13);
+    return s | ((e + 112u) << 23) | (m << 13);
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x, lid = gl_LocalInvocationID.x;
+    if (MODE == 1u) { if (gid < 65536u) yb[pc.y_off + gid] = h2f(gid); return; }
+    uint r = gid >> 3, j = gid & 7u, NG = pc.cols >> 7;
+    bool live = r < pc.rows;
+    uint rr = live ? r : 0u;
+    uint cbase = pc.coff_w * 4u + rr * pc.cols;   // byte index of the row
+    uint sbase = pc.soff_w * 2u + rr * NG;        // fp16 index of the row's scales
+    for (uint v = 0u; v < pc.nv; v++) {
+        uint xo = v * pc.cols, acc = 0u;
+        if (live) {
+            for (uint g = 0u; g < NG; g++) {
+                uint part = 0u;
+                for (uint k = 0u; k < 128u; k += 8u) {
+                    uint i = cbase + g * 128u + k + j;
+                    int code = int((w[i >> 2] >> ((i & 3u) * 8u)) & 255u) - 128;
+                    F a; a.cls = code == 0 ? 0u : 1u; a.s = code < 0 ? 1u : 0u; a.m = uint64_t(uint(abs(code))); a.e = 0;
+                    part = fmab(a, dec(xb[xo + g * 128u + k + j]), part);
+                }
+                uint hi = sbase + g, hw = (w[hi >> 1] >> ((hi & 1u) * 16u)) & 0xFFFFu;
+                acc = fmab(dec(h2f(hw)), dec(part), acc);
+            }
+        }
+        lane_acc[lid] = acc;
+        barrier();
+        if (live && j == 0u) {
+            uint a0 = lane_acc[lid], a1 = lane_acc[lid + 1u], a2 = lane_acc[lid + 2u], a3 = lane_acc[lid + 3u];
+            uint a4 = lane_acc[lid + 4u], a5 = lane_acc[lid + 5u], a6 = lane_acc[lid + 6u], a7 = lane_acc[lid + 7u];
+            uint t;
+            if (CANARY != 0u) t = faddb(faddb(faddb(a0, a1), faddb(a2, a3)), faddb(faddb(a4, a5), faddb(a6, a7)));
+            else t = faddb(faddb(faddb(a0, a4), faddb(a2, a6)), faddb(faddb(a1, a5), faddb(a3, a7)));
+            yb[pc.y_off + v * pc.rows + r] = t;
+        }
+        barrier();
+    }
+}

@@ -1,0 +1,67 @@
+/* glimmer_stream_vk.h - --gpu-stream-vk: the Vulkan twin of glimmer_stream.h,
+ * for every GPU with Vulkan 1.2 and 64-bit shader integers. Same plan: lm_head
+ * and then whole layers from the last one down stay resident in VRAM; the
+ * rest stream from the pack (or the RAM tier) through a host-visible staging
+ * ring into device slots, one sweep per slot, on a transfer queue when the
+ * device has a second queue, while the compute queue works on the previous
+ * sweep. Hand-off is timeline semaphores on the GPU side and C11 atomics on
+ * per-slot states on the host side. No mutexes.
+ *
+ * Bits: the shader (accel/shaders/glimmer_stream_vk.comp) has no float
+ * arithmetic at all. It keeps every value as its binary32 bit pattern and
+ * does the CPU's fmaf and add in integer arithmetic with one correct
+ * round-to-nearest-even, denormals kept, so it repeats plusone/u_fused.h's
+ * uf_dot_c order and bits on any driver, whatever its float modes (no
+ * contraction, rounding-mode or denormal-flush question can arise; the
+ * build checks the SPIR-V declares no float type). NaN results compare by
+ * class. The start-up self-test (fp16 table, edge shapes, a denormal stress
+ * matrix and a real chunk through the async path) refuses on one differing
+ * value, and the engine keeps its existing path (the C fallback).
+ *
+ * Nothing links against Vulkan: vulkan-1.dll / libvulkan.so.1 is loaded at
+ * run time through volk (zeux/volk, MIT). Threads: the engine's main thread
+ * makes every gsv_* call; one interim reader thread (Keyes's I/O lane
+ * replaces it) reads the pack into the ring and submits the copies.
+ *
+ * Direction: JD (CUDA first, then Vulkan for all GPUs). Builds on the CUDA
+ * driver (glimmer_stream.c) and Cortana's k_u8dot order (3718e9a) on Elfie's
+ * engine and pack format. Implementation: Seven. */
+#ifndef GLIMMER_STREAM_VK_H
+#define GLIMMER_STREAM_VK_H
+#include <stddef.h>
+#include <stdint.h>
+#include "glimmer_stream.h"   /* gs_mat: the same matrix description as the CUDA driver */
+
+typedef struct gsv_ctx gsv_ctx;
+
+/* As gs_setup. Device: the first discrete GPU that qualifies (else the first
+ * that qualifies), or NTSE_VK_DEVICE=<index>. vram_mb < 0: the device-local
+ * heap's free budget less 448 MiB. canary != 0: the self-test runs the
+ * swapped-tree pipeline and must fail (test only). Returns 0 and *out, or
+ * -1 with why filled and *out NULL (the caller keeps its existing path). */
+int gsv_setup(gsv_ctx **out, const void *pk, const char *pack_path, int nslots, long long vram_mb, int canary,
+              char *why, size_t wl);
+void gsv_close(gsv_ctx *s);
+
+/* RAM-tier buffers: accepted and ignored (returns -1; the copy goes through
+ * the staging ring, which is correct, only a memcpy slower). */
+int gsv_host_register(gsv_ctx *s, void *p, size_t n);
+
+/* As gs_sweep: 0, -1 on a Vulkan or read error, -2 when the sweep does not
+ * fit a slot or the input buffers (the engine keeps its own path for it). */
+int gsv_sweep(gsv_ctx *s, const gs_mat *mats, int nm, const float *const *xs, int nv);
+
+/* As gs_selftest, plus a denormal stress matrix. Returns mismatches (0 =
+ * pass) or -1 on an error; why gets a one-line report. */
+int gsv_selftest(gsv_ctx *s, int canary, char *why, size_t wl);
+
+const char *gsv_describe(const gsv_ctx *s);
+
+/* ---- test hooks (test_glimmer_stream_vk.c only) ---- */
+int gsv_test_gemv_host(gsv_ctx *s, const uint8_t *codes, const uint16_t *sc, int rows, int cols,
+                       const float *const *xs, int nv, float *const *ys, int canary);
+int gsv_test_roundtrip(gsv_ctx *s, const gs_mat *m, size_t chunk_bytes, uint8_t *codes_out, uint16_t *sc_out);
+void gsv_test_counters(const gsv_ctx *s, long long *sweeps, long long *hits, long long *resident);
+/* 1 when copies run on their own queue (reader thread), 0 when inline. */
+int gsv_test_threaded(const gsv_ctx *s);
+#endif
