@@ -512,9 +512,13 @@ static int g_fused = 1;
  * see test_u8_direct.c. */
 static int g_inplace = 0;
 #include "u8_dtc.h"
-/* --dtc: Dense Tensor Compute, Lane 1 (u8_dtc.h). Tables are built once per sweep per input
- * vector, before the sweep, and every CPU row of the sweep is lookups and adds. */
-static int g_dtc = 0;
+#include "u8_dtc_free.h"
+/* --dtc / --no-dtc: Dense Tensor Compute, Lane 1: every weight adds its own rounded product,
+ * part + (x * level), with no fma; the weights are never expanded. The CPU path is table-free
+ * (u8_dtc_free.h: widen the code, take 128 off, convert, multiply, add). --dtc-table keeps the
+ * table version (u8_dtc.h): tables are built once per sweep per input vector and every CPU row
+ * of the sweep is lookups and adds. Both give the same bits; the table was measured 17x slower. */
+static int g_dtc = 0, g_dtc_table = 0;
 static float *g_tab = NULL; static size_t g_tab_cap = 0;     /* floats */
 static const float **g_tabv = NULL; static int g_tabv_cap = 0;
 static int g_tab_live = 0;                                   /* tables of this sweep are ready */
@@ -705,7 +709,11 @@ static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, co
     const wmat *W = J->mats[c->m].W; float **ys = J->mats[c->m].ys;
     int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits), sb = (size_t)ng * 2;
     int i = 0;
-    if (g_inplace && !g_tab_live && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
+    if (g_dtc && !g_dtc_table && J->nv == 1 && u8f_ok(W->bits, W->cols))   /* Lane 1, four rows at once, same bits per row */
+        for (; i + 4 <= c->n; i += 4)
+            u8f_dot4r(g_avx2, cb + c->cdelta + (size_t)i * rb, rb, (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb), (size_t)ng,
+                      W->cols, J->xs[0], ys[0] + c->r0 + i);
+    else if (g_inplace && !g_tab_live && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
         for (; i + 4 <= c->n; i += 4)
             u8d_dot4r(g_avx2, cb + c->cdelta + (size_t)i * rb, rb, (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb), (size_t)ng,
                       W->cols, J->xs[0], ys[0] + c->r0 + i);
@@ -713,6 +721,7 @@ static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, co
         const uint8_t *cp = cb + c->cdelta + (size_t)i * rb;
         const uint16_t *sp = (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb);
         if (g_tab_live && u8t_ok(W->bits, W->cols)) u8t_row(g_avx2, cp, sp, W->cols, g_tabv, J->nv, out);
+        else if (g_dtc && !g_dtc_table && u8f_ok(W->bits, W->cols)) u8f_dot(g_avx2, cp, sp, W->cols, (const float *const *)J->xs, J->nv, out);
         else if (g_inplace && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, cp, sp, W->cols, (const float *const *)J->xs, J->nv, out);
         else { uf_unpack_row(cp, sp, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
         for (int v = 0; v < J->nv; v++) ys[v][c->r0 + i] = out[v];
@@ -846,11 +855,15 @@ static void *rr_worker(void *arg) {
         int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits);
         int r0 = (b - J->bfirst[m]) * RR_BLK, r1 = r0 + RR_BLK < W->rows ? r0 + RR_BLK : W->rows;
         int r = r0;
-        if (g_inplace && !g_tab_live && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
+        if (g_dtc && !g_dtc_table && J->nv == 1 && u8f_ok(W->bits, W->cols))   /* Lane 1, four rows at once */
+            for (; r + 4 <= r1; r += 4)
+                u8f_dot4r(g_avx2, W->ramc + (size_t)r * rb, rb, W->rams + (size_t)r * ng, (size_t)ng, W->cols, J->xs[0], ys[0] + r);
+        else if (g_inplace && !g_tab_live && J->nv == 1 && u8d_ok(W->bits, W->cols))   /* four rows at once, same bits per row */
             for (; r + 4 <= r1; r += 4)
                 u8d_dot4r(g_avx2, W->ramc + (size_t)r * rb, rb, W->rams + (size_t)r * ng, (size_t)ng, W->cols, J->xs[0], ys[0] + r);
         for (; r < r1; r++) {
             if (g_tab_live && u8t_ok(W->bits, W->cols)) u8t_row(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, g_tabv, J->nv, out);
+            else if (g_dtc && !g_dtc_table && u8f_ok(W->bits, W->cols)) u8f_dot(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, (const float *const *)J->xs, J->nv, out);
             else if (g_inplace && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, (const float *const *)J->xs, J->nv, out);
             else { uf_unpack_row(W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
             for (int v = 0; v < J->nv; v++) ys[v][r] = out[v];
@@ -920,7 +933,7 @@ static void tab_build(const float **xs, int nv, int cols) {
     for (int i = 1; i < nt; i++) pthread_join(th[i], NULL);
 }
 static int dtc_sweep_ok(const fp_mat *mats, int nm) {
-    if (!g_dtc || nm < 1 || nm > 8) return 0;
+    if (!g_dtc || !g_dtc_table || nm < 1 || nm > 8) return 0;
     for (int m = 0; m < nm; m++) if (!mats[m].W->ut || !u8t_ok(mats[m].W->bits, mats[m].W->cols) || mats[m].W->cols != mats[0].W->cols) return 0;
     return 1;
 }
@@ -1978,6 +1991,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
         else if (!strcmp(a, "--dtc")) g_dtc = 1;
         else if (!strcmp(a, "--no-dtc")) g_dtc = 0;
+        else if (!strcmp(a, "--dtc-table")) { g_dtc = 1; g_dtc_table = 1; }
         else if (!strcmp(a, "--codes-in-place")) g_inplace = 1;
         else if (!strcmp(a, "--gpu-stream")) g_gpu_stream = 1;
         else if (!strcmp(a, "--gpu-stream-slots") && i + 1 < argc) g_gs_slots = atoi(argv[++i]);
@@ -2097,16 +2111,14 @@ int main(int argc, char **argv) {
         if (!gs_on) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
         /* No mixing: a run never uses two sequences in one forward pass. --gpu-stream repeats
-         * Lane 1 on the GPU (set and self-tested in gs_engine_setup). The resident tail's k_u8dot
-         * (glimmer_resident.c) has no Lane 1 kernel yet, so when it does any U8 dot products the
-         * whole run keeps the multiply-add sequence, and its result does not depend on VRAM. */
-        if (g_dtc && g_gr && g_ngrmap > 0) {
-            printf("dtc: off for this run (the resident GPU tail has no Lane 1 kernel yet; use --gpu-stream or --no-gpu for DTC)\n");
+         * Lane 1 on the GPU (set and self-tested in gs_engine_setup), and so does the resident
+         * tail's k_u8dot_t (glimmer_resident.c), switched here once, before the first sweep. */
+        if (g_dtc && g_gr && gr_set_dtc(g_gr, 1)) {
+            printf("dtc: off for this run (the resident GPU tail could not switch to Lane 1)\n");
             g_dtc = 0;
-        }
-#ifdef NQ2_GSTREAM_VK
+        }#ifdef NQ2_GSTREAM_VK
         /* The Vulkan shader repeats the fma order only (no Lane 1): never mix it with DTC. */
-        if (g_dtc && g_gsv) { printf("dtc: off for this run (the Vulkan stream driver has no Lane 1 kernel; use --gpu-stream-backend cuda or --no-gpu for DTC)\n"); g_dtc = 0; }
+        if (g_dtc && g_gsv) { printf("dtc: off for this run (the Vulkan stream driver has no Lane 1 shader yet, so it keeps the fused sequence; --gpu-stream-backend cuda or --no-gpu run DTC)\n"); g_dtc = 0; }
         if (g_gsv) for (int i = 0; i < g_nrrmap; i++) {   /* returns -1 (ignored): the copy goes through the staging ring */
             const up_tensor *u = (const up_tensor *)g_rrmap_ut[i]; size_t ng = u->cols / UP_G;
             gsv_host_register(g_gsv, (void *)g_rrmap_c[i], (size_t)u->rows * ng * up_gbytes(M.pk.bits));
