@@ -26,11 +26,11 @@ if ($LASTEXITCODE) { throw 'generate' }
 # Little Nemo objects, compiled into accel/obj so the official engine build is untouched.
 gcc @F '-mavx2' '-c' '-o' 'accel\obj\ln_nn_simd.o' 'littlenemo\src\nn_simd.c'
 if ($LASTEXITCODE) { throw 'nn_simd.c' }
-foreach ($name in @('attn','forward','json','loader','mamba','nn','pool','tokenizer')) {
+foreach ($name in @('attn','forward','json','loader','mamba','nn','nn_u8','pool','tokenizer')) {
     gcc @F '-c' '-o' "accel\obj\ln_$name.o" "littlenemo\src\$name.c"
     if ($LASTEXITCODE) { throw "$name.c" }
 }
-$ln = @('attn','forward','json','loader','mamba','nn','nn_simd','pool','tokenizer') | ForEach-Object { "accel\obj\ln_$_.o" }
+$ln = @('attn','forward','json','loader','mamba','nn','nn_simd','nn_u8','pool','tokenizer') | ForEach-Object { "accel\obj\ln_$_.o" }
 
 gcc @F '-Ilittlenemo\src' '-c' '-o' 'accel\obj\nemo_gpu.o' 'accel\nemo_gpu.c'
 if ($LASTEXITCODE) { throw 'nemo_gpu.c' }

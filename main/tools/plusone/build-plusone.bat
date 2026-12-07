@@ -25,10 +25,10 @@ gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\o
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\loader.o" "%LN%\loader.c" || (echo build failed: loader & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\json.o" "%LN%\json.c" || (echo build failed: json & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\pool.o" "%LN%\pool.c" || (echo build failed: pool & exit /b 1)
-gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\tokenizer.o" "%OUT%\obj\nn_u8.o" "%LN%\tokenizer.c" || (echo build failed: tokenizer & exit /b 1)
+gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\tokenizer.o" "%LN%\tokenizer.c" || (echo build failed: tokenizer & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\nn.o" "%LN%\nn.c" || (echo build failed: nn & exit /b 1)
 gcc -O2 -std=c99 -mavx2 -D_POSIX_C_SOURCE=200809L -c -o "%OUT%\obj\nn_simd.o" "%LN%\nn_simd.c" || (echo build failed: nn_simd & exit /b 1)
-set LIB="%OUT%\obj\forward.o" "%OUT%\obj\attn.o" "%OUT%\obj\mamba.o" "%OUT%\obj\nn.o" "%OUT%\obj\nn_simd.o" "%OUT%\obj\loader.o" "%OUT%\obj\json.o" "%OUT%\obj\pool.o" "%OUT%\obj\tokenizer.o"
+set LIB="%OUT%\obj\forward.o" "%OUT%\obj\attn.o" "%OUT%\obj\mamba.o" "%OUT%\obj\nn.o" "%OUT%\obj\nn_simd.o" "%OUT%\obj\loader.o" "%OUT%\obj\json.o" "%OUT%\obj\pool.o" "%OUT%\obj\tokenizer.o" "%OUT%\obj\nn_u8.o"
 gcc %FLAGS% -I"%LN%" -o "%OUT%\nq2_plusone.exe" "%SRC%nq2_plusone.c" %LIB% -lm || (echo build failed: nq2_plusone & exit /b 1)
 gcc %FLAGS% -I"%LN%" -o "%OUT%\pk_diag.exe" "%SRC%pk_diag.c" %LIB% -lm || (echo build failed: pk_diag & exit /b 1)
 gcc %FLAGS% -I"%LN%" -o "%OUT%\nq2_uconv.exe" "%SRC%nq2_uconv.c" %LIB% -lm || (echo build failed: nq2_uconv & exit /b 1)

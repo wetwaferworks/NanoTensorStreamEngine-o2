@@ -27,10 +27,10 @@ $gen = Join-Path $obj 'engine_gui_cuda.c'
 & $python @pythonArgs accel\mk_engine_gui_cuda.py littlenemo\src\engine_gui.c $gen; cc 'generate'
 
 gcc @F '-mavx2' '-c' '-o' "$obj\ln_nn_simd.o" 'littlenemo\src\nn_simd.c'; cc 'nn_simd.c'
-foreach ($name in @('attn','forward','json','loader','mamba','nn','pool','tokenizer')) {
+foreach ($name in @('attn','forward','json','loader','mamba','nn','nn_u8','pool','tokenizer')) {
     gcc @F '-c' '-o' "$obj\ln_$name.o" "littlenemo\src\$name.c"; cc "$name.c"
 }
-$ln = @('attn','forward','json','loader','mamba','nn','nn_simd','pool','tokenizer') | ForEach-Object { "$obj\ln_$_.o" }
+$ln = @('attn','forward','json','loader','mamba','nn','nn_simd','nn_u8','pool','tokenizer') | ForEach-Object { "$obj\ln_$_.o" }
 $testln = $ln | Where-Object { $_ -notmatch 'tokenizer' }
 
 gcc @F '-mavx2' '-mfma' '-Ilittlenemo\src' '-c' '-o' "$obj\nemo_gpu.o" 'accel\nemo_gpu.c'; cc 'nemo_gpu.c'
