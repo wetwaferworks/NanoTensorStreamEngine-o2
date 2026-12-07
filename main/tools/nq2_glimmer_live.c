@@ -249,7 +249,26 @@ typedef struct {
     const up_tensor *ut;       /* pack tensor or NULL */
     int pfd;                   /* pack file fd */
     int bits;
+    int gpu;                   /* handle of a GPU-resident copy, or -1 */
 } wmat;
+
+/* ---- GPU-resident matrices (accel/src/glimmer_resident.c) ----
+ * The pack is 28 GB and this machine has a 4 GB GPU, so the GPU cannot hold
+ * the model. It can hold lm_head and a few whole layers. Those are read from
+ * disk once, at start, and every later sweep over them runs on the GPU with
+ * the same bits as the C kernel, so each token reads that much less from
+ * disk. --no-gpu keeps every matrix on the C path. */
+#include "glimmer_resident.h"
+static gr_ctx *g_gr = NULL;
+static int g_gpu = 1;
+static long long g_gpu_mb = -1;      /* --gpu-mb N: VRAM to use; default: all free less 448 MB */
+#define GRMAP_MAX 160
+static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; static int g_ngrmap = 0;
+static int gr_handle_of(const void *ut) {
+    for (int i = 0; i < g_ngrmap; i++) if (g_grmap_ut[i] == ut) return g_grmap_h[i];
+    return -1;
+}
+
 
 typedef struct {
     const wmat *W;
@@ -320,12 +339,12 @@ typedef struct {
 static int wmat_open(model *M, wmat *W, const char *name, int rows, int cols, char *why, size_t wl) {
     memset(W, 0, sizeof *W);
     snprintf(W->name, sizeof W->name, "%s", name);
-    W->rows = rows; W->cols = cols; W->fd = -1; W->pfd = -1;
+    W->rows = rows; W->cols = cols; W->fd = -1; W->pfd = -1; W->gpu = -1;
     if (M->have_pack) {
         const up_tensor *ut = up_find(&M->pk, name);
         if (ut) {
             if ((int)ut->rows != rows || (int)ut->cols != cols) { snprintf(why, wl, "pack tensor %s shape %ux%u, expected %dx%d", name, ut->rows, ut->cols, rows, cols); return -1; }
-            W->ut = ut; W->bits = M->pk.bits; W->pfd = M->pkfd;
+            W->ut = ut; W->bits = M->pk.bits; W->pfd = M->pkfd; W->gpu = gr_handle_of(ut);
             M->n_packed++;
             return 0;
         }
@@ -619,11 +638,24 @@ static void *fp_worker(void *arg) {
     for (int m = 0; m < nm; m++) if (!fp_usable(mats[m].W) || mats[m].W->pfd != mats[0].W->pfd) return 0;
     return 1;
 }
+/* every matrix of this sweep has a GPU-resident copy */
+static int gr_all(const fp_mat *mats, int nm) {
+    if (!g_gr || !mats || nm < 1) return 0;
+    for (int m = 0; m < nm; m++) if (mats[m].W->gpu < 0) return 0;
+    return 1;
+}
 /* y_m = W_m x for several matrices that share the same inputs. next/nnext
  * name the sweep that comes after this one (or NULL): once the workers are
  * running, the main thread requests each worker's first chunk of that next
  * sweep, so the disk keeps working across the wait at the end of a sweep. */
 static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv, const fp_mat *next, int nnext) {
+    if (gr_all(mats, nm)) {
+        for (int m = 0; m < nm; m++)
+            if (mats[m].ys && gr_gemv(g_gr, mats[m].W->gpu, xs, nv, mats[m].ys)) {
+                fprintf(stderr, "gpu: dot products failed on %s\n", mats[m].W->name); exit(1);
+            }
+        return;
+    }
     if (!fp_all_usable(mats, nm) || nm > 8) { for (int m = 0; m < nm; m++) gemm_orig(mats[m].W, xs, mats[m].ys, nv); return; }
     fp_init_all();
     int direct = 0;
@@ -631,6 +663,7 @@ static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv
     direct = g_direct && g_dio != INVALID_HANDLE_VALUE && mats[0].W->pfd == g_dio_pfd;
 #endif
     if (!direct || nnext > 8 || !fp_all_usable(next, nnext) || next[0].W->pfd != mats[0].W->pfd) { next = NULL; nnext = 0; }
+    if (next && gr_all(next, nnext)) { next = NULL; nnext = 0; }   /* that sweep reads nothing from disk */
     int la = 2 + (int)(g_sweep & 1u), la_next = 2 + (int)((g_sweep + 1u) & 1u);
     g_sweep++;
     int nt = fp_nthreads(fp_total(mats, nm));
@@ -723,6 +756,65 @@ static int layer_open(model *M, int L, layer_w *W, char *why, size_t wl) {
     snprintf(nm, sizeof nm, "%s%d.mlp.up_proj.weight", pre, L);         if (wmat_open(M, &W->mu, nm, INTER, HID, why, wl)) return -1;
     snprintf(nm, sizeof nm, "%s%d.mlp.down_proj.weight", pre, L);       if (wmat_open(M, &W->md, nm, HID, INTER, why, wl)) return -1;
     return 0;
+}
+
+/* Copy one pack tensor to the GPU (U8 only). 0 = resident. */
+static size_t gr_need(const up_tensor *ut) { return (size_t)ut->rows * ut->cols + (size_t)ut->rows * (ut->cols / UP_G) * 4; }
+static int gr_put(model *M, const char *name) {
+    const up_tensor *ut = up_find(&M->pk, name);
+    if (!ut || M->pk.bits != 8 || ut->cols % UP_G || g_ngrmap >= GRMAP_MAX) return -1;
+    int h = gr_alloc(g_gr, (int)ut->rows, (int)ut->cols);
+    if (h < 0) return -1;
+    size_t ng = ut->cols / UP_G; int step = (int)(((size_t)32 << 20) / ut->cols); if (step < 1) step = 1;
+    uint8_t *cb = (uint8_t *)malloc((size_t)step * ut->cols);
+    uint16_t *sb = (uint16_t *)malloc((size_t)step * ng * 2);
+    float *sf = (float *)malloc((size_t)step * ng * 4);
+    int ok = cb && sb && sf;
+    for (int r0 = 0; ok && r0 < (int)ut->rows; r0 += step) {
+        int n = (int)ut->rows - r0 < step ? (int)ut->rows - r0 : step;
+        size_t cl = (size_t)n * ut->cols, sl = (size_t)n * ng * 2;
+        if (pread(M->pkfd, cb, cl, (off_t)(ut->coff + (uint64_t)r0 * ut->cols)) != (ssize_t)cl ||
+            pread(M->pkfd, sb, sl, (off_t)(ut->soff + (uint64_t)r0 * ng * 2)) != (ssize_t)sl) { ok = 0; break; }
+        for (size_t i = 0; i < (size_t)n * ng; i++) sf[i] = up_h2f(sb[i]);
+        if (gr_upload(g_gr, h, r0, n, cb, sf)) ok = 0;
+    }
+    free(cb); free(sb); free(sf);
+    if (!ok) return -2;
+    g_grmap_ut[g_ngrmap] = ut; g_grmap_h[g_ngrmap] = h; g_ngrmap++;
+    return 0;
+}
+static const char *const LAYER_MATS[8] = { "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+                                           "self_attn.gate_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj" };
+/* lm_head first (the biggest single matrix, read every token), then whole
+ * layers from the last one down, while they fit. */
+static void gr_setup(model *M) {
+    if (!g_gpu) { printf("gpu: off (--no-gpu); every matrix on the C path\n"); return; }
+    if (!M->have_pack || M->pk.bits != 8) { printf("gpu: not used (the resident lane takes U8 packs only)\n"); return; }
+    char why[480]; double t0 = now_s();
+    if (gr_open(&g_gr, why, sizeof why)) { g_gr = NULL; printf("gpu: not used (%s); every matrix on the C path\n", why); return; }
+    size_t fr = gr_free_bytes(g_gr), keep = (size_t)448 << 20;
+    size_t budget = g_gpu_mb >= 0 ? (size_t)g_gpu_mb << 20 : (fr > keep ? fr - keep : 0);
+    size_t used = 0; int lm = 0, layers = 0, first = LAYERS;
+    const up_tensor *t = up_find(&M->pk, "lm_head.weight");
+    if (t && used + gr_need(t) <= budget && gr_put(M, "lm_head.weight") == 0) { used += gr_need(t); lm = 1; }
+    char nm[160];
+    for (int L = LAYERS - 1; L >= 0; L--) {
+        size_t lb = 0; int okL = 1;
+        for (int k = 0; k < 8; k++) {
+            snprintf(nm, sizeof nm, "model.language_model.layers.%d.%s.weight", L, LAYER_MATS[k]);
+            const up_tensor *u = up_find(&M->pk, nm); if (!u) { okL = 0; break; } lb += gr_need(u);
+        }
+        if (!okL || used + lb > budget) break;
+        for (int k = 0; k < 8 && okL; k++) {
+            snprintf(nm, sizeof nm, "model.language_model.layers.%d.%s.weight", L, LAYER_MATS[k]);
+            if (gr_put(M, nm)) okL = 0;
+        }
+        if (!okL) break;              /* a part-resident layer is still correct: its sweeps stay on the C path */
+        used += lb; layers++; first = L;
+    }
+    printf("gpu: %s, %.2f GB of weights resident (lm_head %s, %d whole layers%s%d-%d), %.1f s to load; %.2f GB VRAM was free\n",
+           gr_device(g_gr), used / 1e9, lm ? "yes" : "no", layers, layers ? ", layers " : "", layers ? first : 0,
+           layers ? LAYERS - 1 : 0, now_s() - t0, fr / 1e9);
 }
 
 /* ================= prompt state ================= */
@@ -1214,6 +1306,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--kv") && i + 1 < argc) kvpath = argv[++i];
         else if (!strcmp(a, "--no-fused")) g_fused = 0;
         else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
+        else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
+        else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--dump-logits") && i + 1 < argc) dumplogits = argv[++i];
         else if (!mode) mode = a;
         else if (!arg) arg = a;
@@ -1272,6 +1366,7 @@ int main(int argc, char **argv) {
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
            pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
+    if (strcmp(mode, "validate")) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
 
     if (!strcmp(mode, "debug")) {
         /* fixed probe pair: identical except one context token, same last token */
