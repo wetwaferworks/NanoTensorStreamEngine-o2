@@ -45,10 +45,11 @@ Answers to the three questions in the brief:
    `acc[j] = fmaf(sd_g, part[j], acc[j])`, a single fused multiply-add with one rounding (not a multiply
    then an add). The scale is never applied inside the group.
 
-So the only difference from the multiply-add path (`uf_dot`, `--no-dtc`) is the inner step:
+Compared with `--no-dtc`, which is the fused path (`uf_unpack_row` + `uf_dot`: unscaled levels, the scale applied once per group by `acc = fma(sd, part, acc)`, the sequence b50649d's k_u8dot matches exactly), the only difference is the inner step:
 `part[j] = fmaf((float)q, x[k], part[j])` (one rounding) becomes `part[j] = part[j] + round(x[k] * q)`
 (two roundings). Everything around it, including the lanes, the per-group fused scale step and the final
-tree, is the same.
+tree, is the same. The per-weight-scaled paths are something else: `--no-fused` (decode each weight with its
+scale, then a plain dot) and u_dtc_sgn's dense control.
 
 ## Several vectors
 
@@ -60,6 +61,9 @@ thread, so the thread count never changes a result.
 ## Not in this lane
 
 The sign-sum variant (Lane 2) and Geometry A (Lane 3) are off by JD's rulings. GPU-resident sweeps in the
-engine still use the multiply-add kernel (k_u8dot) until a GPU kernel repeats this sequence.
+engine use the fused kernel (k_u8dot). So that a run never mixes the two sequences, the engine turns DTC off
+with one line (`dtc: off for this run ...`) whenever the GPU does any U8 dot products (the resident tail
+or `--gpu-stream`); `--no-gpu` runs DTC on every matrix. Lane 1 covers U8 only; U6 and U4 packs take the
+fused path.
 
 Direction by JD; DTC is JD's idea; lanes and parity harness by Elfie (`plusone/u_dtc_sgn.c`); engine lane by Cortana.
