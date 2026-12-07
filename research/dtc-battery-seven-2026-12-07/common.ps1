@@ -16,7 +16,11 @@ $script:EvictFile = 'D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-sup
 $script:Ids = '200000,200022,15651,200023,4662,583,262,3437,24,24649,39770,9686,26,37081,310,1085,4243,17705,26,200008,200022,1556,200023,51,157074,24,103973,26,2403,583,650,6961,43,200008,200022,140680,328,76976,200023'
 # Expected hashes and probe identities live in expected-hashes.ps1 (one place to update after the -ffp-contract=off rebuild).
 . "$PSScriptRoot\expected-hashes.ps1"
-$script:Marker  = 'D:\scratch\GPU-BUSY-seven-dtcbattery.txt'
+$script:Marker  = 'D:\scratch\GPU-BUSY-seven.txt'
+$script:WaitMaxMin = 360
+$script:MinAvailMB = 1536   # RAM floor: a job is stopped below this (Available MBytes)   # how long a job waits for other GPU-BUSY markers / engine processes before it is SKIPPED
+# Repeating prompt for --spec 4 (drafts get proposed): bitid/rep-spec.txt, 26 ids, 12 generated tokens
+$script:RepIds = '200000,3926,517,768,38,1085,1472,2729,3544,5305,24,1085,1472,2729,3544,5305,24,1085,1472,2729,3544,5305,24,1085,1472,2729'
 $script:SeqDoc  = Join-Path $script:Repo 'research\speedup-2026-12-06\DTC-LANE1-SEQUENCE.md'   # Cortana publishes the exact Lane 1 sequence here
 $script:Gcc     = 'C:\msys64\ucrt64\bin'
 $script:DryRun  = $true
@@ -56,7 +60,7 @@ function Test-GameRunning { @(Get-Process -ErrorAction SilentlyContinue | Where-
 
 # Waits (up to $MaxMin) until no other GPU-BUSY* marker and no other engine process exists. Returns $null when free, else a reason.
 function Wait-MachineFree {
-    param([int]$MaxMin = 20)
+    param([int]$MaxMin = $script:WaitMaxMin)
     $t0 = Get-Date
     while ($true) {
         $other = @(Get-ChildItem 'D:\scratch\GPU-BUSY*' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $script:Marker })
@@ -88,7 +92,7 @@ function Invoke-Proc {
         while (-not $p.HasExited) {
             Start-Sleep 3
             try { $av = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue } catch { $av = 99999 }
-            if ($av -lt 1536) { $status = "ABORTED_RAM_$av"; Stop-Process -Id $p.Id -Force; break }
+            if ($av -lt $script:MinAvailMB) { $status = "ABORTED_RAM_$av"; Stop-Process -Id $p.Id -Force; break }
             if (Test-GameRunning) { $status = 'ABORTED_GAME'; Stop-Process -Id $p.Id -Force; break }
             if (((Get-Date) - $t0).TotalMinutes -gt $TimeoutMin) { $status = 'TIMEOUT'; Stop-Process -Id $p.Id -Force; break }
         }
@@ -131,7 +135,7 @@ function Invoke-Engine {
     if ($r.Status -eq 'DRYRUN') { return $r }
     $r | Add-Member -NotePropertyName PrefillHash -NotePropertyValue (Get-Hash16 (Join-Path $Dir 'prefill.bin')) -Force
     $r | Add-Member -NotePropertyName StepsHash   -NotePropertyValue (Get-Hash16 (Join-Path $Dir 'steps.bin')) -Force
-    $o = if (Test-Path $r.Out) { Get-Content $r.Out -Raw } else { '' }
+    $o = if (Test-Path $r.Out) { Get-Content $r.Out -Raw } else { '' }; if ($null -eq $o) { $o = '' }
     $m = [regex]::Match($o, 'prefill: ([\d.]+) s for (\d+) positions'); if ($m.Success) { $r | Add-Member PrefillS ([double]$m.Groups[1].Value) -Force; $r | Add-Member PrefillPos ([int]$m.Groups[2].Value) -Force }
     $m = [regex]::Match($o, 'decode: ([\d.]+) s for (\d+) tokens \(([\d.]+) s per token\)'); if ($m.Success) { $r | Add-Member DecodeS ([double]$m.Groups[1].Value) -Force; $r | Add-Member DecodeTok ([int]$m.Groups[2].Value) -Force; $r | Add-Member SPerTok ([double]$m.Groups[3].Value) -Force }
     $m = [regex]::Match($o, 'generated ids:([^\r\n]*)'); if ($m.Success) { $r | Add-Member GenIds ($m.Groups[1].Value.Trim()) -Force }

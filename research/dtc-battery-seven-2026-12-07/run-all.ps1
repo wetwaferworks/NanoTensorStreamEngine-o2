@@ -13,9 +13,9 @@ $plan = @(
     [pscustomobject]@{ Item = 1; What = 'per-tensor lanes vs fp64 and u_dtc_sgn (sample of 39 tensors per width)'; EstMin = '30-80 (ESTIMATE; -Full: 2-4 h per width)' }
     [pscustomobject]@{ Item = 2; What = 'first-token 5/5 U4/U6/U8, --no-dtc and --dtc, child-pack suites'; EstMin = '35-70 (ESTIMATE; bf16 reference pass once, 10-25)' }
     [pscustomobject]@{ Item = 3; What = 'batch invariance: kernel synthetic, spec vs no-spec, 30+9 prefill'; EstMin = '10-15 (ESTIMATE)' }
-    [pscustomobject]@{ Item = 4; What = 'thread invariance 1/4/8/12 engine runs, --gen 4'; EstMin = '12-18 (ESTIMATE)' }
+    [pscustomobject]@{ Item = 4; What = 'CPU thread invariance 1/4/8/12, --dtc and --no-dtc, --gen 16, vs expected'; EstMin = '30-50 (ESTIMATE)' }
     [pscustomobject]@{ Item = 5; What = 'speed: U8 no-dtc vs dtc, cold + warm (U6/U4 with -Widths)'; EstMin = '10 (ESTIMATE; U8/U6/U4: ~30)' }
-    [pscustomobject]@{ Item = 6; What = 'GPU vs CPU --dump-steps (+canary, +self-test with flags)'; EstMin = '6-16 (ESTIMATE)' }
+    [pscustomobject]@{ Item = 6; What = 'resident/CUDA/Vulkan x dtc/no-dtc x 1/4/8 vs CPU, SEGA-4 --spec 4, canaries, self-tests'; EstMin = '50-90 (ESTIMATE)' }
     [pscustomobject]@{ Item = 7; What = '--no-dtc reproduces the old hashes'; EstMin = '4-6 (ESTIMATE; measured anchor run was 115 s wall)' }
 )
 '--- plan ({0}) ---' -f $(if ($Go) { 'RUN' } else { 'DRY RUN' }) | Write-Host

@@ -33,6 +33,7 @@ elseif ($n.Status -ne 'ran') { Add-Result $item '7a --no-dtc equals the CPU anch
 elseif (-not $anchorsReady) { Add-Result $item '7a --no-dtc equals the CPU anchors' 'PENDING' "measured prefill $($n.PrefillHash) steps $($n.StepsHash); post-change anchors TBD ($pre). Put the measured values in expected-hashes.ps1; do not guess." }
 else { Add-Result $item '7a --no-dtc equals the CPU anchors' $(if ($n.PrefillHash -eq $anchorP -and $n.StepsHash -eq $anchorS) { 'PASS' } else { 'FAIL' }) "prefill $($n.PrefillHash) (anchor $anchorP), steps $($n.StepsHash) (anchor $anchorS); $pre" }
 $d = Invoke-Engine -Name 'dtc' -Extra @('--no-gpu', '--dtc', '--no-spec') -Exe $exe -Dir (Join-Path $script:Work 'runs\item7\dtc') -Gen $Gen
+if ($d.Status -eq 'ran') { Add-Result $item '7d CPU --dtc equals the Lane 1 expected hashes' $(if ($d.PrefillHash -eq $script:Lane1Prefill -and $d.StepsHash -eq $script:Lane1Steps) { 'PASS' } else { 'FAIL' }) "prefill $($d.PrefillHash) (expect $($script:Lane1Prefill)), steps $($d.StepsHash) (expect $($script:Lane1Steps)), ids $($d.GenIds)" }
 if ($d.Status -eq 'ran' -and $n.Status -eq 'ran') { Add-Result $item '7c --dtc vs --no-dtc (expected to differ)' 'INFO' "dtc steps $($d.StepsHash) vs no-dtc $($n.StepsHash); same generated ids: $($d.GenIds -eq $n.GenIds)" }
 if ($IncludeFusedOff) {
     $o = Invoke-Engine -Name 'no-fused' -Extra @('--no-gpu', '--no-fused', '--no-dtc', '--no-spec') -Exe $exe -Dir (Join-Path $script:Work 'runs\item7\no-fused') -Gen $Gen

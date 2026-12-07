@@ -7,7 +7,7 @@
 #      plus its own gates 3 and 4 (batch, 1/4/8/12 threads).
 # Default is a stride sample of the 418 tensors (shapes repeat per layer); -Full sweeps every tensor (hours).
 param([int[]]$Widths = @(8, 6, 4), [int]$Stride = 11, [switch]$Full, [int[]]$Tensors, [int]$Threads = 4,
-      [switch]$Rebuild, [switch]$Go, [switch]$DataConfirmedFree)
+      [bool]$Rebuild = $true, [switch]$Go, [switch]$DataConfirmedFree)
 . "$PSScriptRoot\common.ps1"
 Initialize-Battery -Go:$Go -DataConfirmedFree:$DataConfirmedFree
 $item = '1'
@@ -17,7 +17,7 @@ $sgn = Join-Path $script:Repo 'build\plusone\u_dtc_sgn.exe'
 $t8  = Join-Path $script:Repo 'build\glimmer-live\test_u8_dtc.exe'
 if ($Rebuild) {   # out-of-tree rebuilds with the repo's own flags (plusone Makefile FLAGS; test_u8_dtc header)
     $sgn = Build-Tool -Source 'plusone\u_dtc_sgn.c' -OutName 'u_dtc_sgn.exe' -Flags @('-O2','-std=gnu11','-ffp-contract=off','-D_FILE_OFFSET_BITS=64','-I','plusone')
-    $t8  = Build-Tool -Source 'test_u8_dtc.c' -OutName 'test_u8_dtc.exe' -Flags @('-O3','-march=native','-std=gnu11','-I','.','-I','plusone')
+    $t8  = Build-Tool -Source 'test_u8_dtc.c' -OutName 'test_u8_dtc.exe' -Flags @('-O3','-march=native','-ffp-contract=off','-std=gnu11','-I','.','-I','plusone')
 }
 function Parse-Sgn([string]$text) {
     $res = [regex]::Match($text, 'RESULT U(\d+): (\d+)/(\d+) PASS')
