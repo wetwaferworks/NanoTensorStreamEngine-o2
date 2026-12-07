@@ -1,0 +1,19 @@
+canary in gsv_setup: FIRES, setup refused, engine would fall back (self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 18311 of 36072 differ, denormal stress 2684 of 5184 differ (per shape 11170/3524/1274/1957/386/2684; first 200x6656 row 0 vec 1: gpu cce00e30 c cce00e2f), real chunk 563 of 1024 differ)
+gpu-stream-vk: NVIDIA GeForce RTX 3050 Ti Laptop GPU (Vulkan 1.4, NVIDIA 621.47), copies on a transfer queue (reader thread), lm_head resident, 1 whole layers resident (51-51), 2 slots x 270.5 MB, ring 256 MB host-visible, 2.46 GB VRAM used of 3.52 GB free (budget); self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, denormal stress 5184 outputs equal (33 denormal), real chunk 1024 outputs equal (async path)
+canary in gsv_selftest: FIRES (21558 mismatches) self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 18311 of 36072 differ, denormal stress 2684 of 5184 differ (per shape 11170/3524/1274/1957/386/2684; first 200x6656 row 0 vec 1: gpu cce00e30 c cce00e2f), real chunk 563 of 1024 differ
+self-test again (normal tree): self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, denormal stress 5184 outputs equal (33 denormal), real chunk 1024 outputs equal (async path)
+lm_head: 0 of 404096 differ
+real sweeps (layers 0, 1 streamed; 2 RAM tier; 51 resident if it fit; lm_head): 2386560 outputs, 0 differ, 71 sweeps, 35 prefetch hits, 33 resident matrix calls; hash 88e8615c4392bd45
+fuzz: 1000 cases (seed 20261206), 1336803 outputs, 0 differ, 371668 NaN-class pairs (both NaN); hash 51f7209e77b6a70a
+denormal stress: 512 x 4096, 8 vectors, 4096 outputs, 0 differ, 5 CPU outputs denormal; CPU with FTZ+DAZ differs in 4096 outputs (the case depends on denormals); hash 1a8c1faebb431808
+slot assembly: 24 cases, 0 differ (copies on their own queue)
+Lane 1 self-test: self-test PASS [DTC Lane 1]: fp16 65536 of 65536 equal, edge 36072 outputs equal, denormal stress 5184 outputs equal (33 denormal), real chunk 1024 outputs equal (async path)
+Lane 1 canary (swapped tree) in gsv_selftest: FIRES (21652 mismatches)
+Lane 1 real sweeps (all 8 matrices of layers 0 and 51, nv 1 and 3): 495616 outputs, 0 differ from u8t_row_c/u8t_row; hash 6aa761e599fd01af
+Lane 1 lm_head: 0 of 404096 differ from u8t_row; hash 0df4a0379b3e9060
+Lane 1 fuzz: 250 cases, 359684 outputs, 0 differ from u8t_row_c/u8t_row, 98252 NaN-class pairs; hash 32555289a86b7885
+Lane 1 canary (Lane 1 vs old kernels, same inputs): 813309 of 1259396 outputs differ (sweeps 391250, lm_head 318867, fuzz 103192) -> DIFFER, as they must
+Lane 1 canary (Lane 1 checker on the old kernels' outputs): 29533 rejected (q_proj sweeps 25822, first 16 fuzz cases 3711) -> CAUGHT, the check sees a wrong summation order
+Lane 1 section: PASS
+PASS: 0 failing checks
+# exit , 145 s, BelowNormal, 2026-12-07 01:53 ET

@@ -21,7 +21,20 @@ and DTC Lane 1 is the default on CPU, CUDA and Vulkan. Lane 1 sequence: Cortana 
 
 ## Results
 - softfloat_check (CPU, BelowNormal): see softfloat-check-run-lane1.txt. PASS.
-- GPU runs: test-run-lane1.txt and test-run-cross.txt (filled in by the run).
+- softfloat_check: 30M fuzz (mul 0 differ, Lane 1 step 0 differ, hash 53f7c43d124a451c); edge table 572 values, 327,184 pairs, 0 differ (hash
+  1d834ecde68a8d94); every denormal x for 6 levels, 100,663,296 products, 0 differ; all 256 levels strided, 268,632,320, 0 differ; every x bit pattern
+  for levels -127 and 3, 8,589,934,592 products, 0 differ.
+- test_glimmer_stream_vk (3c458eb build, 2026-12-07 1:51 AM ET, BelowNormal, 145 s; test-run-lane1.txt): PASS, 0 failing checks. Old mode unchanged:
+  sweeps 88e8615c4392bd45, fuzz 51f7209e77b6a70a, denormal 1a8c1faebb431808, lm_head 0 differ. Lane 1: self-test PASS, swapped-tree canary FIRES
+  (21,652), sweeps 495,616 outputs 0 differ (hash 6aa761e599fd01af), lm_head 0 of 404,096 (hash 0df4a0379b3e9060), fuzz 250 cases 359,684 outputs
+  0 differ (hash 32555289a86b7885), Lane 1 vs old DIFFER (813,309 of 1,259,396), checker rejects old outputs (29,533).
+- test_gs_cross_vk (c8964fe code, 1:54 AM ET, 32 s; test-run-cross.txt): CUDA vs Vulkan on the same inputs, 0 values differ in either lane.
+  Lane 0 sweeps cuda e46897327985ce27 = vk e46897327985ce27; Lane 1 sweeps cuda f8da35bc6d9397a2 = vk f8da35bc6d9397a2; fuzz 202,105 outputs
+  per lane 0 differ (fuzz hashes differ only by NaN payload: CUDA 0x7FFFFFFF, Vulkan 0x7FC00000).
+  The CUDA test's own 37767b00f2f329f2 cannot be compared with the Vulkan test's 6aa761e599fd01af: different input streams and groupings.
+- After the review fixes (c8964fe), 2:00-2:02 AM ET: test-run-lane1-after-review.txt and test-run-cuda-after-review.txt, both PASS with every hash
+  unchanged (Vulkan as above; CUDA 88e8615c4392bd45, 83a75198768573fe, 37767b00f2f329f2, a872ca5454d25461, dd27bd4d0b366a1f). CUDA reader
+  re-syncs over the whole test: 10 before, 5 after (L2).
 
 ## Hook notes for Cortana (your files; I did not edit them)
 1. Where the gsv_ctx is created and gsv_setup has passed (its start-up self-test runs the old mode): if DTC is on for the run, call gsv_set_dtc(g_gsv, 1)

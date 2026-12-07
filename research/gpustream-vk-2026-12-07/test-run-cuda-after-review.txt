@@ -1,0 +1,18 @@
+canary in gs_setup: FIRES, setup refused, engine would fall back (self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 897 of 36072 differ (first 37x128 row 5 vec 3: gpu c49df84a c c49df846), real chunk 563 of 1024 differ)
+gpu-stream: NVIDIA GeForce RTX 3050 Ti Laptop GPU, lm_head resident, 1 whole layers resident (51-51), 2 slots x 270.5 MB, ring 256 MB pinned, 2.46 GB VRAM used of 3.46 GB free; self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path); reader: glimmer_reader, 16 MiB reads, 4 main + 2 mirror in flight, mirror none
+canary in gs_selftest: FIRES (1460 mismatches) self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 897 of 36072 differ (first 37x128 row 5 vec 3: gpu c49df84a c c49df846), real chunk 563 of 1024 differ
+self-test again (normal tree): self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path)
+lm_head: 0 of 404096 differ
+real sweeps (layers 0, 1 streamed; 2 RAM tier; 51 resident if it fit; lm_head): 2386560 outputs, 0 differ, 71 sweeps, 38 prefetch hits, 33 resident matrix calls; hash 88e8615c4392bd45
+fuzz: 40 cases (seed 20261206), 18530 outputs, 0 differ, 11354 NaN-class pairs (both NaN); hash 83a75198768573fe
+slot assembly: 0 cases, 0 differ
+Lane 1 self-test: self-test PASS [DTC Lane 1]: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path)
+Lane 1 canary (swapped tree) in gs_selftest: FIRES (1544 mismatches)
+Lane 1 real sweeps (layers 0 and 51, nv 1 and 3): 495616 outputs, 0 differ from u8t_row_c/u8t_row; hash 37767b00f2f329f2
+Lane 1 lm_head: 0 of 404096 differ from u8t_row; hash a872ca5454d25461
+Lane 1 fuzz: 40 cases, 9661 outputs, 0 differ from u8t_row_c/u8t_row, 4367 NaN-class pairs; hash dd27bd4d0b366a1f
+Lane 1 canary (Lane 1 vs old kernels, same inputs): 708644 of 909373 outputs differ (sweeps 391824, lm_head 314233, fuzz 2587) -> DIFFER, as they must
+Lane 1 section: PASS
+reader: 5987.4 MB from the pack, 0.0 MB from the mirror, 510 reads, 5 re-syncs
+PASS: 0 failing checks
+# exit 0, 28 s, BelowNormal, 2026-12-07 02:02 ET
