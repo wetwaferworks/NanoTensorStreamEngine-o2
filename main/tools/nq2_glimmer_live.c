@@ -1530,9 +1530,16 @@ done:
 static int kv_save_any(const char *path, const model *M, const prompt_t *P) {
     return g_kv_seal ? kv_save_sealed(path, M, P, g_kv_seal) : kv_save(path, M, P);
 }
+/* The exact file first. A sealed (lossy) file is used only when --kv-seal asks for it;
+ * otherwise it is refused, with a line saying so, and the prompt is prefilled in full. */
 static int kv_load_any(const char *path, const model *M, prompt_t *P) {
     int r = kv_load(path, M, P);
-    return r ? r : kv_load_sealed(path, M, P);
+    if (r || g_kv_seal) return r ? r : kv_load_sealed(path, M, P);
+    FILE *f = fopen(path, "rb");
+    char magic[8] = {0};
+    if (f) { if (fread(magic, 1, 8, f) != 8) memset(magic, 0, 8); fclose(f); }
+    if (!memcmp(magic, "NTSEKV2", 8)) printf("kv: %s is a sealed (lossy) file and --kv-seal is off; not used, full prefill\n", path);
+    return 0;
 }
 
 /* ================= reporting helpers ================= */
