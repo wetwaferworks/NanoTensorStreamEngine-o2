@@ -115,6 +115,7 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include "win_pread.h"     /* pread() and binary-mode open() on Windows */
+#include "ntse_prefix.h"    /* checksum, atomic file replace and prefix matching for the saved conversation */
 #include "ntse_speed.h"     /* the speed-up defaults and their off switches, shared by every NTSE engine */
 #endif
 #include <pthread.h>
@@ -1699,7 +1700,7 @@ static void embed_positions(prompt_t *P, int t0, int t1) {
  * Layout: "NTSEKV3\0", u64 generation, u64 math fingerprint (kv_math_fp), i32 bits, n, layers, kv width,
  * i32 ids[n], then per layer fp32 keys[n][kv width] and values[n][kv width],
  * then u64 FNV-1a of everything before it. Written to FILE.tmp, then renamed. */
-static uint64_t kv_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } return h; }
+#define kv_fnv ntse_fnv64   /* the shared checksum (ntse_prefix.h) */
 /* The math the keys and values were computed under: --qk-scale, --rope, --gate,
  * --embed-scale, --no-fused, and every norm gain read from the checkpoint. Saved in
  * the KV header (since NTSEKV3/NTSEKV4); a file made under other math is not reused. */
@@ -1712,25 +1713,14 @@ static uint64_t kv_math_fp(const model *M) {
     return kv_fnv(h, M->n_final, HID * sizeof(float));
 }
 static int kv_save(const char *path, const model *M, const prompt_t *P) {
-    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb"); if (!f) return -1;
-    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0, fp = kv_math_fp(M);
+    ntse_state_writer w; if (ntse_state_begin(&w, path)) return -1;
+    uint64_t gen = M->have_pack ? M->pk.gen : 0, fp = kv_math_fp(M);
     int32_t hdr[4] = { M->have_pack ? M->pk.bits : 16, P->n, LAYERS, KVDIM };
     const char magic[8] = "NTSEKV3";
-    int ok = 1;
-#define KVW(ptr, sz) do { if (fwrite((ptr), 1, (sz), f) != (size_t)(sz)) ok = 0; h = kv_fnv(h, (ptr), (sz)); } while (0)
-    KVW(magic, 8); KVW(&gen, 8); KVW(&fp, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
-    for (int L = 0; L < LAYERS; L++) { KVW(P->kc[L], (size_t)P->n * KVDIM * sizeof(float)); KVW(P->vc[L], (size_t)P->n * KVDIM * sizeof(float)); }
-#undef KVW
-    if (fwrite(&h, 8, 1, f) != 1) ok = 0;
-    if (fclose(f)) ok = 0;
-    if (!ok) { remove(tmp); return -1; }
-#ifdef _WIN32
-    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { remove(tmp); return -1; }
-#else
-    if (rename(tmp, path)) { remove(tmp); return -1; }
-#endif
-    return 0;
+    ntse_state_put(&w, magic, 8); ntse_state_put(&w, &gen, 8); ntse_state_put(&w, &fp, 8); ntse_state_put(&w, hdr, sizeof hdr);
+    ntse_state_put(&w, P->ids, (size_t)P->n * sizeof(int32_t));
+    for (int L = 0; L < LAYERS; L++) { ntse_state_put(&w, P->kc[L], (size_t)P->n * KVDIM * sizeof(float)); ntse_state_put(&w, P->vc[L], (size_t)P->n * KVDIM * sizeof(float)); }
+    return ntse_state_finish(&w);   /* checksum, then FILE.tmp renamed over FILE */
 }
 /* Returns how many leading positions of P can reuse saved keys and values
  * (0 if the file is missing, damaged or from another pack), loaded into P. */
@@ -1754,9 +1744,7 @@ static int kv_load(const char *path, const model *M, prompt_t *P) {
     ids = (int32_t *)malloc((size_t)n * 4); lay = (uint8_t *)malloc(lb);
     if (!ids || !lay || fread(ids, 4, (size_t)n, f) != (size_t)n) goto done;
     h = kv_fnv(kv_fnv(1469598103934665603ull, head, 40), ids, (size_t)n * 4);
-    while (reuse < n && reuse < P->n && ids[reuse] == P->ids[reuse]) reuse++;
-    if (reuse >= P->n) reuse = P->n - 1;   /* keep one position to produce logits */
-    if (reuse < 0) reuse = 0;
+    reuse = ntse_prefix_match(ids, n, P->ids, P->n, NTSE_PREFIX_TRUNCATE);   /* keeps one position to produce logits */
     for (int L = 0; L < LAYERS; L++)
         for (int w = 0; w < 2; w++) {
             if (fread(lay, 1, lb, f) != lb) { reuse = 0; goto done; }
@@ -1781,14 +1769,13 @@ done:
  * it is off by default; without it the file is the exact NTSEKV1 format. */
 #define KVS_B 16
 static int kv_save_sealed(const char *path, const model *M, const prompt_t *P, int bits) {
-    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb"); if (!f) return -1;
-    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0, fp = kv_math_fp(M);
+    ntse_state_writer sw; if (ntse_state_begin(&sw, path)) return -1;
+    uint64_t gen = M->have_pack ? M->pk.gen : 0, fp = kv_math_fp(M);
     int32_t hdr[5] = { M->have_pack ? M->pk.bits : 16, P->n, LAYERS, KVDIM, bits };
     const char magic[8] = "NTSEKV4";
-    int ok = 1, qmax = bits == 4 ? 7 : 127, nb = P->n / KVS_B;
+    int qmax = bits == 4 ? 7 : 127, nb = P->n / KVS_B;
     float mean[KVDIM], sc[KVDIM]; int8_t code[KVS_B * KVDIM];
-#define KVW(ptr, sz) do { if (fwrite((ptr), 1, (sz), f) != (size_t)(sz)) ok = 0; h = kv_fnv(h, (ptr), (sz)); } while (0)
+#define KVW(ptr, sz) ntse_state_put(&sw, (ptr), (sz))
     KVW(magic, 8); KVW(&gen, 8); KVW(&fp, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
     for (int L = 0; L < LAYERS; L++)
         for (int w = 0; w < 2; w++) {
@@ -1815,15 +1802,7 @@ static int kv_save_sealed(const char *path, const model *M, const prompt_t *P, i
             KVW(src + (size_t)nb * KVS_B * KVDIM, (size_t)(P->n - nb * KVS_B) * KVDIM * sizeof(float));
         }
 #undef KVW
-    if (fwrite(&h, 8, 1, f) != 1) ok = 0;
-    if (fclose(f)) ok = 0;
-    if (!ok) { remove(tmp); return -1; }
-#ifdef _WIN32
-    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { remove(tmp); return -1; }
-#else
-    if (rename(tmp, path)) { remove(tmp); return -1; }
-#endif
-    return 0;
+    return ntse_state_finish(&sw);
 }
 static int kv_load_sealed(const char *path, const model *M, prompt_t *P) {
     FILE *f = fopen(path, "rb"); if (!f) return 0;
@@ -1843,9 +1822,7 @@ static int kv_load_sealed(const char *path, const model *M, prompt_t *P) {
     memcpy(&h, buf + need - 8, 8);
     if (kv_fnv(1469598103934665603ull, buf, need - 8) != h) goto done;
     const int32_t *ids = (const int32_t *)(buf + 44);
-    while (reuse < n && reuse < P->n && ids[reuse] == P->ids[reuse]) reuse++;
-    if (reuse >= P->n) reuse = P->n - 1;
-    if (reuse < 0) reuse = 0;
+    reuse = ntse_prefix_match(ids, n, P->ids, P->n, NTSE_PREFIX_TRUNCATE);
     const uint8_t *p = buf + 44 + (size_t)n * 4;
     for (int L = 0; L < LAYERS; L++)
         for (int w = 0; w < 2; w++) {
