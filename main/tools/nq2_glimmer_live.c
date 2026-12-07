@@ -115,6 +115,7 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include "win_pread.h"     /* pread() and binary-mode open() on Windows */
+#include "ntse_speed.h"     /* the speed-up defaults and their off switches, shared by every NTSE engine */
 #endif
 #include <pthread.h>
 
@@ -287,8 +288,8 @@ static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; stati
  * NQ2_GSTREAM); otherwise the engine prints why and uses the resident lane and the CPU path.
  * Any failure in setup or the self-test closes the driver and falls back to the resident
  * lane (gr_setup) as today. */
-static int g_gpu_stream = 1, g_gs_slots = 2, g_gs_canary = 0, g_gsv_canary = 0;
-static int g_no_readahead = 0;  /* --no-readahead: off; default is on after gs_setup / gsv_setup */
+static int g_gpu_stream = NTSE_DEFAULT_GPU_STREAM, g_gs_slots = 2, g_gs_canary = 0, g_gsv_canary = 0;
+static int g_no_readahead = !NTSE_DEFAULT_READAHEAD;  /* --no-readahead: off; default is on after gs_setup / gsv_setup */
 enum { GSB_AUTO = 0, GSB_CUDA = 1, GSB_VK = 2 };
 static int g_gs_backend = GSB_AUTO;   /* --gpu-stream-backend */
 #if defined(NQ2_GSTREAM) || defined(NQ2_GSTREAM_VK)
@@ -306,9 +307,9 @@ static gsv_ctx *g_gsv = NULL;
  * run ahead across tokens into the driver's pinned ring. Compiled in when build-live.ps1
  * finds the file (it defines NQ2_GREADER). --mirror-auto N (shared with the CPU sweeps): a
  * read goes to the mirror whenever fewer than N of its reads are in flight (the reader's
- * default is 2); --reader-qd N: reads in flight on the main copy; --reader-chunk-mb N: read
+ * default is now 3, the depth Keyes measured on Dec 7); --reader-qd N: reads in flight on the main copy; --reader-chunk-mb N: read
  * size. Which drive a byte comes from never changes a result. */
-static int g_rd_mirror_auto = 2, g_rd_qd = 4, g_rd_chunk_mb = 16;
+static int g_rd_mirror_auto = NTSE_DEFAULT_MIRROR_AUTO, g_rd_qd = NTSE_DEFAULT_READER_QD, g_rd_chunk_mb = NTSE_DEFAULT_READER_CHUNK_MB;
 #ifdef NQ2_GREADER
 #include "glimmer_reader.h"
 #endif
@@ -331,7 +332,7 @@ static void rr_of(const void *ut, const uint8_t **c, const uint16_t **s) {
 }
 /* drafted-token checking (see generate) and the sealed-block KV file */
 #define SPEC_MAX 8
-static int g_spec = 4;               /* --spec K: draft up to K tokens from the chat itself (proven bit-identical Dec 6); --no-spec = 0 */
+static int g_spec = NTSE_DEFAULT_SPEC_K;               /* --spec K: draft up to K tokens from the chat itself (proven bit-identical Dec 6); --no-spec = 0 */
 static int g_all_logits = 0;         /* forward_pass: logits for every processed position */
 static float *g_spec_logits[SPEC_MAX + 1];
 static long long g_spec_tried = 0, g_spec_taken = 0, g_spec_passes = 0;
@@ -511,7 +512,7 @@ static void gemm_orig(const wmat *W, const float **xs, float **ys, int nv) {
 #include "plusone/u_fused.h"
 #include "u8_direct.h"
 #include <stdatomic.h>
-static int g_fused = 1;
+static int g_fused = NTSE_DEFAULT_FUSED;
 /* --codes-in-place: on the multiply-add path, U8 rows are read in place (u8_direct.h) instead of
  * being unpacked into a scratch buffer first (uf_unpack_row + uf_dot). Same bits either way;
  * see test_u8_direct.c. */
@@ -523,13 +524,13 @@ static int g_inplace = 0;
  * (u8_dtc_free.h: widen the code, take 128 off, convert, multiply, add). --dtc-table keeps the
  * table version (u8_dtc.h): tables are built once per sweep per input vector and every CPU row
  * of the sweep is lookups and adds. Both give the same bits; the table was measured 17x slower. */
-static int g_dtc = 1, g_dtc_table = 0;   /* on by default (U8 packs); --no-dtc turns it off */
+static int g_dtc = NTSE_DEFAULT_DTC, g_dtc_table = 0;   /* on by default (U8 packs); --no-dtc turns it off */
 static int g_gs_lane1_failed = 0;   /* a stream driver's Lane 1 self-test failed on this device (review M3) */
 static float *g_tab = NULL; static size_t g_tab_cap = 0;     /* floats */
 static const float **g_tabv = NULL; static int g_tabv_cap = 0;
 static int g_tab_live = 0;                                   /* tables of this sweep are ready */
 #define DTC_TAB_MAX ((size_t)1 << 28)                        /* floats: 1 GiB of tables at most; more vectors are split */
-static int g_direct = 1;
+static int g_direct = NTSE_DEFAULT_DIRECT_IO;
 static int g_avx2 = 0;
 #define FP_MAXT 64
 #ifndef FP_CHUNK_BYTES
@@ -583,7 +584,7 @@ static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
  * speeds are right now (heat, other programs). The bytes are the same, so no result changes.
  * On by default at 3 (measured Dec 6, 11:28 PM ET: 8.79 vs 9.49 s per token against the fixed
  * 1-in-8 split, identical hashes); --mirror-share N goes back to the fixed split, --mirror-auto 0 too. */
-static int g_mirror_auto = 3;
+static int g_mirror_auto = NTSE_DEFAULT_MIRROR_AUTO;
 static atomic_int g_dev1_live;
 static atomic_llong g_dev_bytes[2];   /* --io-prof: chunk bytes read from the main copy and the mirror */
 /* same size, and the same first and last MiB (the caller hashes whole files) */
@@ -2135,6 +2136,14 @@ int main(int argc, char **argv) {
 #else
     int direct_on = 0;
 #endif
+    {   /* what this run will use, in the shared one-line form (see ntse_speed.h) */
+        ntse_speed_settings ss; ntse_speed_defaults(&ss);
+        ss.dtc = g_dtc; ss.readahead = !g_no_readahead; ss.mirror_auto = g_mirror_auto;
+        ss.reader_chunk_mb = g_rd_chunk_mb; ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = g_direct;
+        ss.stream = (!g_gpu_stream || !g_gpu) ? "off" : g_gs_backend == GSB_CUDA ? "cuda" : g_gs_backend == GSB_VK ? "vk" : "auto";
+        ss.kv = kvpath;
+        ntse_speed_print(stdout, &ss);
+    }
     printf("fast path: kernel %s, reads %s\n",
            !g_fused ? "original decode-then-dot" : g_avx2 ? "fused AVX2" : "fused portable C",
            !g_fused ? "original 4 MB pread blocks" : direct_on ? "direct, two in flight per thread" : "pread, one at a time per thread");
