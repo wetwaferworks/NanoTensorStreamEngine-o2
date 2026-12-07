@@ -1,0 +1,2 @@
+waiting for other GPU-BUSY markers since 07:23:45 ET
+GAVE UP at 07:53:02 ET: GPU still held by GPU-BUSY-cortana.txt
