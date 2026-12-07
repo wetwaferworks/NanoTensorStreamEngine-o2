@@ -142,6 +142,57 @@ int main(void) {
             free(codes); free(sc); free(x); free(y); free(y1);
         }
     }
+    /* a half-group cut that is not a multiple of 8 (so one lane has fewer real columns than the others) */
+    {
+        const int cuts[2] = { 133, 201 };   /* 128+5 and 128+73; neither cut is a multiple of 8 */
+        for (int w = 0; w < 2; w++) {
+            int cols = cuts[w], cp = nemo_u8_padded_cols(cols), ng = cp / NEMO_U8_GROUP, rows2 = 6;
+            uint8_t *codes = (uint8_t *)malloc((size_t)rows2 * cp); uint16_t *sc = (uint16_t *)malloc((size_t)rows2 * ng * 2);
+            float *x = (float *)calloc((size_t)cp, sizeof(float)), *y = (float *)malloc(rows2 * sizeof(float)), *y1 = (float *)malloc(rows2 * sizeof(float));
+            for (int r = 0; r < rows2; r++)
+                for (int i = 0; i < cp; i++) codes[(size_t)r * cp + i] = i < cols ? (uint8_t)(rnd() & 255) : 128;
+            for (size_t i = 0; i < (size_t)rows2 * ng; i++) sc[i] = half_of(0.001f + (float)(rnd() & 255) * 1e-5f);
+            for (int i = 0; i < cols; i++) x[i] = ((float)(int)(rnd() & 65535) - 32768.0f) / 8192.0f;
+            char what[160]; int ok_c = 1, ok_avx = 1;
+            nemo_linear_u8_rows(0, codes, sc, cp, x, y, 0, rows2);
+            if (nemo_u8_have_avx2()) nemo_linear_u8_rows(1, codes, sc, cp, x, y1, 0, rows2);
+            for (int r = 0; r < rows2; r++) {
+                float want = ref_lane1(codes + (size_t)r * cp, sc + (size_t)r * ng, cols, x);
+                if (!same_bits(y[r], want)) ok_c = 0;
+                if (nemo_u8_have_avx2() && !same_bits(y1[r], want)) ok_avx = 0;
+            }
+            snprintf(what, sizeof what, "width %5d (cut not a multiple of 8): portable kernel matches the scalar reference", cols);
+            CHECK(ok_c, what);
+            if (nemo_u8_have_avx2()) { snprintf(what, sizeof what, "width %5d (cut not a multiple of 8): AVX2 kernel matches the scalar reference", cols); CHECK(ok_avx, what); }
+            free(codes); free(sc); free(x); free(y); free(y1);
+        }
+    }
+    /* zero and subnormal scales: the row must still match the reference (zero scale zeroes that group) */
+    {
+        int cols = 256, ng = 2, rows2 = 4;
+        uint8_t *codes = (uint8_t *)malloc((size_t)rows2 * cols); uint16_t *sc = (uint16_t *)malloc((size_t)rows2 * ng * 2);
+        float *x = (float *)malloc((size_t)cols * sizeof(float)), *y = (float *)malloc(rows2 * sizeof(float)), *y1 = (float *)malloc(rows2 * sizeof(float));
+        for (int r = 0; r < rows2; r++)
+            for (int i = 0; i < cols; i++) codes[(size_t)r * cols + i] = (uint8_t)(rnd() & 255);
+        for (int i = 0; i < cols; i++) x[i] = ((float)(int)(rnd() & 65535) - 32768.0f) / 8192.0f;
+        /* row 0: both groups normal; row 1: first group scale 0; row 2: first group a subnormal, second zero;
+         * row 3: both groups the smallest positive subnormal (0x0001) */
+        sc[0] = half_of(0.01f); sc[1] = half_of(0.02f);
+        sc[2] = 0;              sc[3] = half_of(0.02f);
+        sc[4] = 0x0001;         sc[5] = 0;
+        sc[6] = 0x0001;         sc[7] = 0x0001;
+        int ok_c = 1, ok_avx = 1;
+        nemo_linear_u8_rows(0, codes, sc, cols, x, y, 0, rows2);
+        if (nemo_u8_have_avx2()) nemo_linear_u8_rows(1, codes, sc, cols, x, y1, 0, rows2);
+        for (int r = 0; r < rows2; r++) {
+            float want = ref_lane1(codes + (size_t)r * cols, sc + (size_t)r * ng, cols, x);
+            if (!same_bits(y[r], want)) ok_c = 0;
+            if (nemo_u8_have_avx2() && !same_bits(y1[r], want)) ok_avx = 0;
+        }
+        CHECK(ok_c, "zero and subnormal scales: portable kernel matches the scalar reference");
+        if (nemo_u8_have_avx2()) CHECK(ok_avx, "zero and subnormal scales: AVX2 kernel matches the scalar reference");
+        free(codes); free(sc); free(x); free(y); free(y1);
+    }
     /* a width that is not whole groups is refused: NaN, never a silently short sum */
     {
         uint8_t c[200]; uint16_t s[2] = { 0x3C00, 0x3C00 }; float x[200], y[1] = { 0.0f };
