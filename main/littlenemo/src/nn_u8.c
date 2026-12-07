@@ -1,6 +1,8 @@
 /* nn_u8.c - see nn_u8.h. MIT License, (c) 2026 Jaydee Wetwork / Wet Wafer Works. */
 #include "nn_u8.h"
 
+#include <math.h>
+
 #include "../../tools/u8_dtc_free.h"
 
 int nemo_u8_padded_cols(int cols) { return (cols + NEMO_U8_GROUP - 1) / NEMO_U8_GROUP * NEMO_U8_GROUP; }
@@ -9,6 +11,10 @@ int nemo_u8_have_avx2(void) { return uf_have_avx2(); }
 
 void nemo_linear_u8_rows(int use_avx2, const uint8_t *codes, const uint16_t *scales, int cols_padded,
                          const float *x, float *y, int r0, int r1) {
+    if (cols_padded <= 0 || cols_padded % NEMO_U8_GROUP) {   /* never a silently short sum */
+        for (int r = r0; r < r1; r++) y[r] = (float)NAN;
+        return;
+    }
     const size_t ng = (size_t)cols_padded / NEMO_U8_GROUP;
     const float *xs[1] = { x };
     int r = r0;
