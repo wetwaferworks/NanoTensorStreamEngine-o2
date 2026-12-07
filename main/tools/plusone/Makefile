@@ -3,7 +3,8 @@
 # Build:   make            (compiles the tools into ../../../build/plusone/)
 # Test:    make check      (builds, then runs u_conv_test, the UDEC battery
 #                          (u_dec_test + pk_check + u_dtc_dec on synthetic
-#                          UDEC packs), and pk_test)
+#                          UDEC packs), the U12 battery (u12_test + pk_check
+#                          + u_dtc_r16 on a synthetic U12 pack), and pk_test)
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -39,10 +40,10 @@ LIB      := $(OBJ)/forward.o $(OBJ)/attn.o $(OBJ)/mamba.o $(OBJ)/nn.o $(OBJ)/nn_
 TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_glimmer $(OUT)/pk_mconv \
             $(OUT)/pk_dtc $(OUT)/pk_mk $(OUT)/pk_check $(OUT)/u_dtc_sgn $(OUT)/mk_u \
             $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test \
-            $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test
+            $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test $(OUT)/u_dtc_r16 $(OUT)/u12_test
 
 all: $(TOOLS)
-	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer) and the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) in $(OUT)"
+	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
 
 $(OBJ):
 	mkdir -p $(OBJ)
@@ -107,6 +108,12 @@ $(OUT)/u_dtc_dec: u_dtc_dec.c
 $(OUT)/u_dec_test: u_dec_test.c
 	$(CC) $(FLAGS) -o $@ u_dec_test.c -lm -pthread
 
+$(OUT)/u_dtc_r16: u_dtc_r16.c
+	$(CC) $(FLAGS) -o $@ u_dtc_r16.c -lm -pthread
+
+$(OUT)/u12_test: u12_test.c
+	$(CC) $(FLAGS) -o $@ u12_test.c -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
@@ -117,8 +124,11 @@ check: all
 	$(OUT)/pk_check $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2
 	$(OUT)/u_dtc_dec --pack $(OUT)/check-tmp/udec-test.udec12.nq2
 	$(OUT)/u_dtc_dec --pack $(OUT)/check-tmp/udec-test.udec16.nq2
+	$(OUT)/u12_test $(OUT)/check-tmp/u12-test
+	$(OUT)/pk_check $(OUT)/check-tmp/u12-test.u12.nq2
+	$(OUT)/u_dtc_r16 --pack $(OUT)/check-tmp/u12-test.u12.nq2
 	$(OUT)/pk_test $(OUT)/check-tmp
-	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2
+	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2
 	rmdir $(OUT)/check-tmp
 
 clean:
