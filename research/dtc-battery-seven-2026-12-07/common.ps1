@@ -14,9 +14,8 @@ $script:Mirror = 'D:\models\muse-glimmer-30b-nanotensor\glimmer30b-u8.nq2'
 $script:EvictFile = 'D:\models\nemotron-3.5-super-vl-nanotensor\nemotron-3.5-super-vl.nq2'   # read once (not written) to push the pack out of the file cache for a cold run
 # G01 prompt (39 ids): the one every Tensor Pets bit-identity run uses (measure-dtc.ps1, Keyes's run-one.ps1)
 $script:Ids = '200000,200022,15651,200023,4662,583,262,3437,24,24649,39770,9686,26,37081,310,1085,4243,17705,26,200008,200022,1556,200023,51,157074,24,103973,26,2403,583,650,6961,43,200008,200022,140680,328,76976,200023'
-# Old-path anchors: runs-2026-12-06\bitid\summary.txt, the CPU run (fused AVX2, U8, 8 threads, --gen 16, no GPU), before any DTC lane
-$script:AnchorPrefill = '0D8200663606D3F8'
-$script:AnchorSteps   = 'E496442B417193DD'
+# Expected hashes and probe identities live in expected-hashes.ps1 (one place to update after the -ffp-contract=off rebuild).
+. "$PSScriptRoot\expected-hashes.ps1"
 $script:Marker  = 'D:\scratch\GPU-BUSY-seven-dtcbattery.txt'
 $script:SeqDoc  = Join-Path $script:Repo 'research\speedup-2026-12-06\DTC-LANE1-SEQUENCE.md'   # Cortana publishes the exact Lane 1 sequence here
 $script:Gcc     = 'C:\msys64\ucrt64\bin'
@@ -43,6 +42,15 @@ function Add-Result {
 }
 
 function Get-Hash16 { param([string]$Path) if (Test-Path $Path) { (Get-FileHash $Path -Algorithm SHA256).Hash.Substring(0, 16) } else { '-' } }
+
+function Test-PostChangeAnchorsReady {
+    return [bool]($script:AnchorPrefill -and $script:AnchorPrefill -ne 'TBD' -and $script:AnchorSteps -and $script:AnchorSteps -ne 'TBD')
+}
+function Test-PostChangeCosineReady {
+    if (-not $script:ExpectMeanCos) { return $false }
+    $c = $script:ExpectMeanCos[8]
+    return [bool]($c -and $c -ne 'TBD')
+}
 
 function Test-GameRunning { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(Minecraft.*|javaw)$' }).Count -gt 0 }
 
