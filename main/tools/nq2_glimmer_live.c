@@ -9,8 +9,10 @@
  *   - generation also stops on <|eom|> (end of message), not only <|eot|>.
  *   - fast path: fused U-pack kernels and planned direct reads (see the
  *     block above gemm_multi). --no-fused and --no-direct-io turn them off.
- *     --dtc / --no-dtc: Dense Tensor Compute, Lane 1, the full table (u8_dtc.h); --no-dtc keeps the
- *     per-weight multiply-add path and its hash. --codes-in-place reads U8 codes in place on that
+ *     --dtc / --no-dtc: Dense Tensor Compute, Lane 1, on by default for U8 packs (U4 and U6 take the fused
+ *     path as before): every weight adds its own rounded product, on the CPU (u8_dtc_free.h), the resident
+ *     GPU tail, and the CUDA and Vulkan stream drivers, same bits everywhere. --no-dtc keeps the fused
+ *     path and its older hash. --dtc-table is the table version (u8_dtc.h). --codes-in-place reads U8 codes in place on that
  *     path (u8_direct.h, same bits as unpacking first).
  *     --gpu-stream [--gpu-stream-slots N] [--gpu-stream-canary]: Seven's streaming GPU driver
  *     (off by default; compiled in only when accel/src/glimmer_stream.c exists).
@@ -18,7 +20,7 @@
  *     tries CUDA, then Vulkan (accel/src/glimmer_stream_vk.c, any Vulkan 1.2 GPU; NTSE_VK_DEVICE=N
  *     picks the device), then the CPU path, printing why at each step. --gpu-stream-vk is
  *     --gpu-stream with Vulkan only; --gpu-stream-vk-canary is for tests. --gpu-stream-slots
- *     applies to both. --dtc is turned off (one line) when the Vulkan driver is the one running.
+ *     applies to both.
  *     --dump-logits FILE writes the next-token logits after prefill.
  *   - --kv FILE keeps the attention keys and values between turns, so a
  *     growing chat only prefills its new tokens (bit-identical result).
@@ -518,7 +520,7 @@ static int g_inplace = 0;
  * (u8_dtc_free.h: widen the code, take 128 off, convert, multiply, add). --dtc-table keeps the
  * table version (u8_dtc.h): tables are built once per sweep per input vector and every CPU row
  * of the sweep is lookups and adds. Both give the same bits; the table was measured 17x slower. */
-static int g_dtc = 0, g_dtc_table = 0;
+static int g_dtc = 1, g_dtc_table = 0;   /* on by default (U8 packs); --no-dtc turns it off */
 static int g_gs_lane1_failed = 0;   /* a stream driver's Lane 1 self-test failed on this device (review M3) */
 static float *g_tab = NULL; static size_t g_tab_cap = 0;     /* floats */
 static const float **g_tabv = NULL; static int g_tabv_cap = 0;
@@ -2126,6 +2128,10 @@ int main(int argc, char **argv) {
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
            pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
+    if (g_dtc && strcmp(mode, "validate") && (!M.have_pack || M.pk.bits != 8)) {   /* Lane 1 is U8 only (validate mixes packs; its tensors pick the lane themselves) */
+        if (M.have_pack) printf("dtc: Lane 1 is U8 only; this pack (bits %d) takes the fused path as before\n", M.pk.bits);
+        g_dtc = 0;
+    }
     if (strcmp(mode, "validate")) {
         int gs_on = 0;
 #ifdef NQ2_GREADER

@@ -67,3 +67,18 @@ or `--gpu-stream`); `--no-gpu` runs DTC on every matrix. Lane 1 covers U8 only; 
 fused path.
 
 Direction by JD; DTC is JD's idea; lanes and parity harness by Elfie (`plusone/u_dtc_sgn.c`); engine lane by Cortana.
+## The CPU baseline moved when the CPU code stopped contracting (ee8da00)
+
+GCC's default `-ffp-contract=fast` fuses a multiply and an add into an fma wherever it can. The engine's CPU code is now built with
+`-ffp-contract=off`, so every `a*b + c` in it is a rounded multiply then a rounded add, exactly as written. This moves the old fused-path
+(`--no-dtc`) hashes once; the Lane 1 sequence above is unaffected, because the table-free kernel keeps its multiply and add apart on purpose.
+
+New CPU anchor (G01, 39-token prompt, U8 pack, `--threads 8`, the engine at this commit, `--no-dtc`, same argv as the bit-identity run):
+
+| | before (default contraction) | after (`-ffp-contract=off`) |
+|---|---|---|
+| prefill logits hash | `0D8200663606D3F8` | `931F98C74A1F299D` |
+| 8 generated steps hash | `E496442B417193DD` | `56FA30D79DFF3C08` |
+
+Lane 1 (`--dtc`, table-free, CPU): prefill `6153BDB1CD7510C5`, steps `6144C71A7582F2AE`. The resident GPU tail, the CUDA stream driver and the
+Vulkan stream driver all give the same four hashes for the same lane, and the same 8 token ids (53 1045 8609 2515 24 20446 650 26).
