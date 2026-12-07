@@ -23,10 +23,12 @@ gcc %FLAGS% -o bin\nemo-engine.exe src\engine.c %LIB% -lm -lpsapi
 if errorlevel 1 (echo build failed: nemo-engine & exit /b 1)
 gcc %FLAGS% -o bin\nemo-inspect.exe src\nemo.c %LIB% -lm
 if errorlevel 1 (echo build failed: nemo-inspect & exit /b 1)
-for %%T in (test_mamba test_attn test_loader test_forward test_tokenizer test_tokenizer_split test_guards test_hostile test_coherence test_par test_simd test_prefill test_state test_u8 mk_fixtures) do (
+for %%T in (test_mamba test_attn test_loader test_forward test_tokenizer test_tokenizer_split test_guards test_hostile test_coherence test_par test_simd test_prefill test_state test_u8 test_u8_pack mk_fixtures) do (
     gcc %FLAGS% -o bin\%%T.exe tests\%%T.c %LIB% -lm
     if errorlevel 1 (echo build failed: %%T & exit /b 1)
 )
 gcc %FLAGS% -o bin\test_tokeneval.exe tests\test_tokeneval.c tests\tokeneval\score.c %LIB% -lm
 if errorlevel 1 (echo build failed: test_tokeneval & exit /b 1)
-echo built bin\nemo-engine.exe bin\nemo-inspect.exe and 15 test suites plus the fixture builder mk_fixtures in bin\
+gcc %FLAGS% -o bin\test_ntse_prefix.exe ..\tools\test_ntse_prefix.c -lm
+if errorlevel 1 (echo build failed: test_ntse_prefix & exit /b 1)
+echo built bin\nemo-engine.exe bin\nemo-inspect.exe and 17 test suites plus the fixture builder mk_fixtures in bin\

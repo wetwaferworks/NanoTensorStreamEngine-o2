@@ -67,10 +67,10 @@ LFLAGS="$CFLAGS -D_POSIX_C_SOURCE=200809L"
 SIMD=""
 case "$(uname -m)" in x86_64|amd64) SIMD="-mavx2" ;; esac
 $CC $LFLAGS $SIMD -c -o "$OUT/obj/nn_simd.o" main/littlenemo/src/nn_simd.c
-for f in forward attn mamba loader json pool tokenizer nn; do
+for f in forward attn mamba loader json pool tokenizer nn nn_u8; do
     $CC $LFLAGS -c -o "$OUT/obj/$f.o" main/littlenemo/src/$f.c
 done
-LIB="$OUT/obj/forward.o $OUT/obj/attn.o $OUT/obj/mamba.o $OUT/obj/nn.o $OUT/obj/nn_simd.o $OUT/obj/loader.o $OUT/obj/json.o $OUT/obj/pool.o $OUT/obj/tokenizer.o"
+LIB="$OUT/obj/forward.o $OUT/obj/attn.o $OUT/obj/mamba.o $OUT/obj/nn.o $OUT/obj/nn_simd.o $OUT/obj/loader.o $OUT/obj/json.o $OUT/obj/pool.o $OUT/obj/tokenizer.o $OUT/obj/nn_u8.o"
 for t in test_mamba test_attn test_guards test_simd; do
     $CC $LFLAGS -o "$OUT/bin/$t" main/littlenemo/tests/$t.c $LIB -lm -pthread
     if "$OUT/bin/$t" > "$OUT/logs/$t.log" 2>&1; then

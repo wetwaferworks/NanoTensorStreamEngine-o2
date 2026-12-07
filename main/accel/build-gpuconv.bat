@@ -18,11 +18,11 @@ if not exist %OUT%\obj mkdir %OUT%\obj
 if not exist %OUT%\gen mkdir %OUT%\gen
 gcc -O2 -std=c99 -Wall -o %OUT%\cu2h.exe main\accel\tools\cu2h.c || (echo build failed: cu2h & exit /b 1)
 %OUT%\cu2h.exe main\accel\src\gc_kernels.cu %OUT%\gen\gc_kernels_cuda.h gc_cuda_src || (echo cu2h failed & exit /b 1)
-for %%F in (forward attn mamba loader json pool tokenizer nn) do (
+for %%F in (forward attn mamba loader json pool tokenizer nn nn_u8) do (
     gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\%%F.o" "%LN%\%%F.c" || (echo build failed: %%F & exit /b 1)
 )
 gcc -O2 -std=c99 -mavx2 -D_POSIX_C_SOURCE=200809L -c -o "%OUT%\obj\nn_simd.o" "%LN%\nn_simd.c" || (echo build failed: nn_simd & exit /b 1)
-set LIB=%OUT%\obj\forward.o %OUT%\obj\attn.o %OUT%\obj\mamba.o %OUT%\obj\nn.o %OUT%\obj\nn_simd.o %OUT%\obj\loader.o %OUT%\obj\json.o %OUT%\obj\pool.o %OUT%\obj\tokenizer.o
+set LIB=%OUT%\obj\forward.o %OUT%\obj\attn.o %OUT%\obj\mamba.o %OUT%\obj\nn.o %OUT%\obj\nn_simd.o %OUT%\obj\loader.o %OUT%\obj\json.o %OUT%\obj\pool.o %OUT%\obj\tokenizer.o %OUT%\obj\nn_u8.o
 set UI=-Imain\tools\plusone -I%LN% -Imain\accel\src -I%OUT%\gen
 set PI=-Imain\tools\plusone -I%LN% -Imain\accel\src -I%OUT%\gen
 gcc %FLAGS% %UI% -o %OUT%\nq2_uconv-cpu.exe main\tools\plusone\nq2_uconv.c %LIB% -lm || (echo build failed: nq2_uconv-cpu & exit /b 1)

@@ -23,6 +23,7 @@
 #include "attn.h"
 #include "loader.h"
 #include "mamba.h"
+#include "nn_u8.h"
 #include "pool.h"
 
 #define NEMO_HIDDEN 4480
@@ -44,7 +45,8 @@ typedef struct {
     float *x, *h, *y;                    /* [hidden] streams */
     float *proj;                         /* [22656] in_proj output */
     float *inner;                        /* [10240] mamba output */
-    float *mid;                          /* [15680] mlp hidden */
+    float *mid;                          /* [15744] mlp hidden: 15680 live + 64 zeros, so the U8
+                                            down projection can read whole 128-wide groups */
     float *qkv;                          /* [5120] attention q */
     /* Optional progress hook, called as each layer is entered during
      * a step (the engine's LAYER telemetry rides on it). NULL in tests. */
@@ -64,6 +66,10 @@ typedef struct {
      * to the threaded paths by construction (per-row math). */
     nemo_pool pool;
     int nthreads;
+    /* Optional U8 pack of the layer matrices (set after init; the model does not own it). A matrix the
+     * pack holds runs on the Glimmer engine's Lane 1 kernel (nn_u8.h); anything else, and every model
+     * with u8 == NULL, stays on the bf16 path. Embeddings, lm_head and the small tensors stay bf16. */
+    const nemo_u8pack *u8;
 } nemo_model;
 
 /* layer_limit 0 means the full stack. Returns 0 on success.

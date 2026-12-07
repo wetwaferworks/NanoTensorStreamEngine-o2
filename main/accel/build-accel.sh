@@ -16,7 +16,7 @@ NFLAGS="$FLAGS -D_POSIX_C_SOURCE=200809L"
 SIMD=
 case "$(uname -m)" in x86_64|amd64) SIMD="-mavx2" ;; esac
 $CC $NFLAGS $SIMD -c -o main/accel/obj/nn_simd.o main/littlenemo/src/nn_simd.c
-for f in forward attn mamba loader json pool tokenizer; do
+for f in forward attn mamba loader json pool tokenizer nn_u8; do
     $CC $NFLAGS -c -o main/accel/obj/$f.o main/littlenemo/src/$f.c
 done
 $CC $NFLAGS -Dnemo_linear_bf16=nemo_cpu_linear_bf16 \
@@ -26,5 +26,5 @@ $CC $NFLAGS -o main/accel/bin/test_nemo_forward_accel \
     main/accel/main/littlenemo/test_nemo_forward_accel.c main/accel/main/littlenemo/nn_accel.c \
     main/accel/obj/forward.o main/accel/obj/attn.o main/accel/obj/mamba.o main/accel/obj/nn_cpu.o \
     main/accel/obj/nn_simd.o main/accel/obj/loader.o main/accel/obj/json.o main/accel/obj/pool.o \
-    main/accel/obj/tokenizer.o $SRC $LIBS
+    main/accel/obj/tokenizer.o main/accel/obj/nn_u8.o $SRC $LIBS
 echo "built main/accel/bin: 6 accel suites, ntse-accel-bench, test_nemo_forward_accel"

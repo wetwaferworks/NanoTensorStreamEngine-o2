@@ -23,8 +23,9 @@ $CC $FLAGS -o bin/nemo-engine src/engine.c $LIB -lm -pthread
 $CC $FLAGS -o bin/nemo-inspect src/nemo.c $LIB -lm -pthread
 for t in test_mamba test_attn test_loader test_forward test_tokenizer \
          test_tokenizer_split test_guards test_hostile test_coherence \
-         test_par test_simd test_prefill test_state test_u8 mk_fixtures; do
+         test_par test_simd test_prefill test_state test_u8 test_u8_pack mk_fixtures; do
     $CC $FLAGS -o bin/$t tests/$t.c $LIB -lm -pthread
 done
 $CC $FLAGS -o bin/test_tokeneval tests/test_tokeneval.c tests/tokeneval/score.c $LIB -lm -pthread
-echo "built bin/nemo-engine bin/nemo-inspect and 15 test suites plus the fixture builder mk_fixtures in bin/"
+$CC $FLAGS -o bin/test_ntse_prefix ../tools/test_ntse_prefix.c -lm
+echo "built bin/nemo-engine bin/nemo-inspect and 17 test suites plus the fixture builder mk_fixtures in bin/"

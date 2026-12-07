@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "nn.h"
+#include "nn_u8.h"
 
 static const char LAYER_PATTERN[NEMO_LAYERS + 1] =
     "M-M-M-MM-M-M-M*-M-M-M*-M-M-M-M*-M-M-M-M*-M-MM-M-M-M-M-M-";
@@ -32,6 +33,36 @@ static float *get_f32(const nemo_model *m, const char *name) {
     return nemo_load_f32(m->cp, t);
 }
 
+/* A layer matrix in whichever form was fetched: raw bf16 or, when the model has a U8 pack that holds it,
+ * the pack's codes and scales. */
+typedef struct {
+    uint16_t *bf;       /* bf16 weights, or NULL when u8 */
+    uint8_t *codes;     /* U8 codes [rows][cols_p], or NULL when bf16 */
+    uint16_t *scales;   /* U8 scales [rows][cols_p / 128] */
+    int cols_p;         /* U8 row width (cols padded to whole groups) */
+} nmat;
+
+static void nmat_free(nmat *w) {
+    free(w->bf);
+    free(w->codes);
+    free(w->scales);
+    memset(w, 0, sizeof *w);
+}
+
+/* 0 on success. A pack tensor of the wrong shape is a hard failure, not a silent bf16 fallback. */
+static int get_mat(const nemo_model *m, const char *name, int rows, int cols, nmat *w) {
+    memset(w, 0, sizeof *w);
+    nemo_u8mat t;
+    if (m->u8 && nemo_u8pack_find(m->u8, name, &t) == 0) {
+        if (t.rows != rows || t.cols != cols) return -1;
+        if (nemo_u8pack_fetch(m->u8, &t, &w->codes, &w->scales) != 0) return -1;
+        w->cols_p = t.cols_p;
+        return 0;
+    }
+    w->bf = get_bf16(m, name);
+    return w->bf ? 0 : -1;
+}
+
 static void layer_name(char *buf, size_t n, int layer, const char *leaf) {
     snprintf(buf, n, "backbone.layers.%d.%s", layer, leaf);
 }
@@ -44,29 +75,29 @@ static void layer_name(char *buf, size_t n, int layer, const char *leaf) {
  * inline and the flow is exactly the old serial one. */
 typedef struct {
     float *norm_w;
-    uint16_t *in_proj, *out_proj;  /* Mamba */
+    nmat in_proj, out_proj;        /* Mamba */
     float *conv_w, *conv_b, *a_log, *d, *dt_bias, *gnorm_w;
-    uint16_t *up, *down;           /* MLP */
-    uint16_t *wq, *wk, *wv, *wo;   /* attention */
+    nmat up, down;                 /* MLP */
+    nmat wq, wk, wv, wo;           /* attention */
     int rc;                        /* 0 once fully prepared */
 } layer_ws;
 
 static void ws_free(layer_ws *ws) {
     free(ws->norm_w);
-    free(ws->in_proj);
-    free(ws->out_proj);
+    nmat_free(&ws->in_proj);
+    nmat_free(&ws->out_proj);
     free(ws->conv_w);
     free(ws->conv_b);
     free(ws->a_log);
     free(ws->d);
     free(ws->dt_bias);
     free(ws->gnorm_w);
-    free(ws->up);
-    free(ws->down);
-    free(ws->wq);
-    free(ws->wk);
-    free(ws->wv);
-    free(ws->wo);
+    nmat_free(&ws->up);
+    nmat_free(&ws->down);
+    nmat_free(&ws->wq);
+    nmat_free(&ws->wk);
+    nmat_free(&ws->wv);
+    nmat_free(&ws->wo);
     memset(ws, 0, sizeof *ws);
     ws->rc = -1;
 }
@@ -80,9 +111,9 @@ static int prepare_layer(const nemo_model *m, int layer, layer_ws *ws) {
     char t = nemo_layer_type(layer);
     if (t == 'M') {
         layer_name(name, sizeof name, layer, "mixer.in_proj.weight");
-        ws->in_proj = get_bf16(m, name);
+        if (get_mat(m, name, 22656, NEMO_HIDDEN, &ws->in_proj) != 0) goto fail;
         layer_name(name, sizeof name, layer, "mixer.out_proj.weight");
-        ws->out_proj = get_bf16(m, name);
+        if (get_mat(m, name, NEMO_HIDDEN, 10240, &ws->out_proj) != 0) goto fail;
         layer_name(name, sizeof name, layer, "mixer.conv1d.weight");
         ws->conv_w = get_f32(m, name);
         layer_name(name, sizeof name, layer, "mixer.conv1d.bias");
@@ -95,25 +126,23 @@ static int prepare_layer(const nemo_model *m, int layer, layer_ws *ws) {
         ws->dt_bias = get_f32(m, name);
         layer_name(name, sizeof name, layer, "mixer.norm.weight");
         ws->gnorm_w = get_f32(m, name);
-        if (!ws->in_proj || !ws->out_proj || !ws->conv_w || !ws->conv_b ||
+        if (!ws->conv_w || !ws->conv_b ||
             !ws->a_log || !ws->d || !ws->dt_bias || !ws->gnorm_w)
             goto fail;
     } else if (t == '*') {
         layer_name(name, sizeof name, layer, "mixer.q_proj.weight");
-        ws->wq = get_bf16(m, name);
+        if (get_mat(m, name, 5120, NEMO_HIDDEN, &ws->wq) != 0) goto fail;
         layer_name(name, sizeof name, layer, "mixer.k_proj.weight");
-        ws->wk = get_bf16(m, name);
+        if (get_mat(m, name, 1024, NEMO_HIDDEN, &ws->wk) != 0) goto fail;
         layer_name(name, sizeof name, layer, "mixer.v_proj.weight");
-        ws->wv = get_bf16(m, name);
+        if (get_mat(m, name, 1024, NEMO_HIDDEN, &ws->wv) != 0) goto fail;
         layer_name(name, sizeof name, layer, "mixer.o_proj.weight");
-        ws->wo = get_bf16(m, name);
-        if (!ws->wq || !ws->wk || !ws->wv || !ws->wo) goto fail;
+        if (get_mat(m, name, NEMO_HIDDEN, 5120, &ws->wo) != 0) goto fail;
     } else {
         layer_name(name, sizeof name, layer, "mixer.up_proj.weight");
-        ws->up = get_bf16(m, name);
+        if (get_mat(m, name, 15680, NEMO_HIDDEN, &ws->up) != 0) goto fail;
         layer_name(name, sizeof name, layer, "mixer.down_proj.weight");
-        ws->down = get_bf16(m, name);
-        if (!ws->up || !ws->down) goto fail;
+        if (get_mat(m, name, NEMO_HIDDEN, 15680, &ws->down) != 0) goto fail;
     }
     ws->rc = 0;
     return 0;
@@ -139,6 +168,10 @@ static void prepare_job(void *ctx) {
  * below the threshold the lane sync costs more than the math. */
 typedef struct {
     const uint16_t *W;
+    const uint8_t *codes;
+    const uint16_t *scales;
+    int cols_p;
+    int avx2;
     const float *x;
     float *y;
     int in;
@@ -149,14 +182,32 @@ static void lin_chunk(void *ctx, int begin, int end) {
     nemo_linear_bf16_rows_auto(L->W, L->x, L->y, begin, end, L->in);
 }
 
-static void linear_par(nemo_model *m, const uint16_t *W, const float *x,
+static void lin_chunk_u8(void *ctx, int begin, int end) {
+    lin_ctx *L = (lin_ctx *)ctx;
+    nemo_linear_u8_rows(L->avx2, L->codes, L->scales, L->cols_p, L->x, L->y, begin, end);
+}
+
+/* y = W x for a prepared matrix. U8 matrices need x to hold cols_p floats: the model's mid buffer carries the
+ * zero tail the one ragged width (the MLP down projection) needs; every other width is already whole groups. */
+static void linear_par(nemo_model *m, const nmat *w, const float *x,
                        float *y, int out, int in) {
+    if (w->codes) {
+        if (m->nthreads <= 1 || out < 4096) {
+            nemo_linear_u8_rows(nemo_u8_have_avx2(), w->codes, w->scales, w->cols_p, x, y, 0, out);
+            return;
+        }
+        lin_ctx L;
+        L.W = NULL; L.codes = w->codes; L.scales = w->scales; L.cols_p = w->cols_p; L.avx2 = nemo_u8_have_avx2();
+        L.x = x; L.y = y; L.in = in;
+        nemo_pool_for(&m->pool, out, lin_chunk_u8, &L);
+        return;
+    }
     if (m->nthreads <= 1 || out < 4096) {
-        nemo_linear_bf16(W, x, y, out, in);
+        nemo_linear_bf16(w->bf, x, y, out, in);
         return;
     }
     lin_ctx L;
-    L.W = W;
+    L.W = w->bf; L.codes = NULL; L.scales = NULL; L.cols_p = 0; L.avx2 = 0;
     L.x = x;
     L.y = y;
     L.in = in;
@@ -326,7 +377,7 @@ int nemo_model_init_ex(nemo_model *m, const nemo_checkpoint *cp,
     m->y = (float *)malloc(NEMO_HIDDEN * sizeof(float));
     m->proj = (float *)malloc(22656 * sizeof(float));
     m->inner = (float *)malloc(10240 * sizeof(float));
-    m->mid = (float *)malloc(15680 * sizeof(float));
+    m->mid = (float *)calloc(15744, sizeof(float)); /* zero tail: see forward.h */
     m->qkv = (float *)malloc(5120 * sizeof(float));
     if (!m->x || !m->h || !m->y || !m->proj || !m->inner || !m->mid ||
         !m->qkv) {
@@ -391,31 +442,31 @@ void nemo_model_reset(nemo_model *m) {
 /* The mixers consume a prepared layer workspace; fetching happened
  * in prepare_layer, on the prep thread where the pool has one. */
 static int run_mamba(nemo_model *m, int layer, const layer_ws *ws) {
-    linear_par(m, ws->in_proj, m->h, m->proj, 22656, NEMO_HIDDEN);
+    linear_par(m, &ws->in_proj, m->h, m->proj, 22656, NEMO_HIDDEN);
     if (nemo_mamba_decode(&m->mamba[layer], m->proj, 0, ws->conv_w,
                           ws->conv_b, ws->a_log, ws->d, ws->dt_bias,
                           ws->gnorm_w, 8, EPS, m->inner) != 0)
         return -1;
-    linear_par(m, ws->out_proj, m->inner, m->y, NEMO_HIDDEN, 10240);
+    linear_par(m, &ws->out_proj, m->inner, m->y, NEMO_HIDDEN, 10240);
     return 0;
 }
 
 static int run_mlp(nemo_model *m, const layer_ws *ws) {
-    linear_par(m, ws->up, m->h, m->mid, 15680, NEMO_HIDDEN);
+    linear_par(m, &ws->up, m->h, m->mid, 15680, NEMO_HIDDEN);
     for (int i = 0; i < 15680; i++) m->mid[i] = nemo_relu2(m->mid[i]);
-    linear_par(m, ws->down, m->mid, m->y, NEMO_HIDDEN, 15680);
+    linear_par(m, &ws->down, m->mid, m->y, NEMO_HIDDEN, 15680);
     return 0;
 }
 
 static int run_attn(nemo_model *m, int layer, const layer_ws *ws) {
     float kbuf[1024], vbuf[1024];
-    linear_par(m, ws->wq, m->h, m->qkv, 5120, NEMO_HIDDEN);
-    nemo_linear_bf16(ws->wk, m->h, kbuf, 1024, NEMO_HIDDEN);
-    nemo_linear_bf16(ws->wv, m->h, vbuf, 1024, NEMO_HIDDEN);
+    linear_par(m, &ws->wq, m->h, m->qkv, 5120, NEMO_HIDDEN);
+    linear_par(m, &ws->wk, m->h, kbuf, 1024, NEMO_HIDDEN);   /* 1024 rows: serial in both forms */
+    linear_par(m, &ws->wv, m->h, vbuf, 1024, NEMO_HIDDEN);
     if (nemo_attn_push(&m->attn[layer], kbuf, vbuf) != 0) return -1;
     if (nemo_attn_decode(&m->attn[layer], m->qkv, m->inner) != 0)
         return -1;
-    linear_par(m, ws->wo, m->inner, m->y, NEMO_HIDDEN, 5120);
+    linear_par(m, &ws->wo, m->inner, m->y, NEMO_HIDDEN, 5120);
     return 0;
 }
 
@@ -530,7 +581,10 @@ int nemo_model_step(nemo_model *m, int token, float *logits_out) {
     float normed[NEMO_HIDDEN];
     nemo_rmsnorm(hidden, nw, normed, NEMO_HIDDEN, EPS);
     free(nw);
-    linear_par(m, lm, normed, logits_out, NEMO_VOCAB, NEMO_HIDDEN);
+    nmat lmw;
+    memset(&lmw, 0, sizeof lmw);
+    lmw.bf = lm;   /* the head stays bf16: the pack covers the layer matrices */
+    linear_par(m, &lmw, normed, logits_out, NEMO_VOCAB, NEMO_HIDDEN);
     free(lm);
     return 0;
 }
@@ -548,7 +602,10 @@ int nemo_model_head(nemo_model *m, const float *hidden, float *logits_out) {
     float normed[NEMO_HIDDEN];
     nemo_rmsnorm(hidden, nw, normed, NEMO_HIDDEN, EPS);
     free(nw);
-    linear_par(m, lm, normed, logits_out, NEMO_VOCAB, NEMO_HIDDEN);
+    nmat lmw;
+    memset(&lmw, 0, sizeof lmw);
+    lmw.bf = lm;   /* the head stays bf16: the pack covers the layer matrices */
+    linear_par(m, &lmw, normed, logits_out, NEMO_VOCAB, NEMO_HIDDEN);
     free(lm);
     return 0;
 }

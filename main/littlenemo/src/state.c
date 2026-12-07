@@ -10,6 +10,9 @@
 
 #define NH 12 /* header words */
 
+/* Token ids are written as raw ints, in the machine's own byte order (little-endian on every supported target). */
+_Static_assert(sizeof(int) == 4, "state files hold 4-byte ids");
+
 static void say(char *why, size_t n, const char *s) {
     if (why && n) snprintf(why, n, "%s", s);
 }
@@ -23,8 +26,25 @@ static long long file_size(const char *path) {
     return n;
 }
 
-uint64_t nemo_state_fingerprint(const nemo_checkpoint *cp, int layer_limit, uint32_t extra) {
-    uint64_t h = ntse_fnv64(NTSE_FNV_SEED, "littlenemo-state-1", 18);
+/* The first and last MiB of a shard, so two checkpoints that happen to share shapes and sizes (a re-quantised or
+ * fine-tuned copy) do not share a fingerprint. Reading 2 MiB per shard is cheap next to loading the model. */
+static uint64_t shard_edges(uint64_t h, const char *path, long long size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return h;
+    static unsigned char buf[1 << 20];
+    long long n = size < (long long)sizeof buf ? size : (long long)sizeof buf;
+    if (n > 0 && fread(buf, 1, (size_t)n, f) == (size_t)n) h = ntse_fnv64(h, buf, (size_t)n);
+    if (size > n && fseeko(f, (off_t)(size - n), SEEK_SET) == 0 && fread(buf, 1, (size_t)n, f) == (size_t)n) h = ntse_fnv64(h, buf, (size_t)n);
+    fclose(f);
+    return h;
+}
+
+/* NEMO_STATE_MATH changes whenever the numbers a step computes change (a new kernel, a different order of
+ * additions), so a state saved before the change is never loaded after it. */
+#define NEMO_STATE_MATH "littlenemo-state-math-2"
+
+uint64_t nemo_state_fingerprint(const nemo_checkpoint *cp, int layer_limit, uint64_t extra) {
+    uint64_t h = ntse_fnv64(NTSE_FNV_SEED, NEMO_STATE_MATH, sizeof NEMO_STATE_MATH);
     int32_t lim = layer_limit <= 0 || layer_limit > NEMO_LAYERS ? NEMO_LAYERS : layer_limit;
     h = ntse_fnv64(h, &lim, sizeof lim);
     h = ntse_fnv64(h, &extra, sizeof extra);
@@ -39,6 +59,7 @@ uint64_t nemo_state_fingerprint(const nemo_checkpoint *cp, int layer_limit, uint
         if (!shard || strcmp(shard, t->shard_path)) {   /* each shard's size, once per run of tensors */
             long long sz = file_size(t->shard_path);
             h = ntse_fnv64(h, &sz, sizeof sz);
+            h = shard_edges(h, t->shard_path, sz);
             shard = t->shard_path;
         }
     }

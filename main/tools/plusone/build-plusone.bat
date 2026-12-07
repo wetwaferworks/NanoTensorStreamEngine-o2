@@ -19,12 +19,13 @@ if not exist "%SRC%u_pack.h" (echo build-plusone: u_pack.h missing from %SRC% & 
 if not exist "%OUT%\obj" mkdir "%OUT%\obj"
 set FLAGS=-O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -static
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\forward.o" "%LN%\forward.c" || (echo build failed: forward & exit /b 1)
+gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\nn_u8.o" "%LN%\nn_u8.c" || (echo build failed: nn_u8 & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\attn.o" "%LN%\attn.c" || (echo build failed: attn & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\mamba.o" "%LN%\mamba.c" || (echo build failed: mamba & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\loader.o" "%LN%\loader.c" || (echo build failed: loader & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\json.o" "%LN%\json.c" || (echo build failed: json & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\pool.o" "%LN%\pool.c" || (echo build failed: pool & exit /b 1)
-gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\tokenizer.o" "%LN%\tokenizer.c" || (echo build failed: tokenizer & exit /b 1)
+gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\tokenizer.o" "%OUT%\obj\nn_u8.o" "%LN%\tokenizer.c" || (echo build failed: tokenizer & exit /b 1)
 gcc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o "%OUT%\obj\nn.o" "%LN%\nn.c" || (echo build failed: nn & exit /b 1)
 gcc -O2 -std=c99 -mavx2 -D_POSIX_C_SOURCE=200809L -c -o "%OUT%\obj\nn_simd.o" "%LN%\nn_simd.c" || (echo build failed: nn_simd & exit /b 1)
 set LIB="%OUT%\obj\forward.o" "%OUT%\obj\attn.o" "%OUT%\obj\mamba.o" "%OUT%\obj\nn.o" "%OUT%\obj\nn_simd.o" "%OUT%\obj\loader.o" "%OUT%\obj\json.o" "%OUT%\obj\pool.o" "%OUT%\obj\tokenizer.o"

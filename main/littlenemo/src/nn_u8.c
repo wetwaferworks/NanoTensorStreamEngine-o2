@@ -1,9 +1,16 @@
 /* nn_u8.c - see nn_u8.h. MIT License, (c) 2026 Jaydee Wetwork / Wet Wafer Works. */
+#define _POSIX_C_SOURCE 200809L
 #include "nn_u8.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
+#include "../../tools/plusone/u_pack.h"
 #include "../../tools/u8_dtc_free.h"
+
+struct nemo_u8pack { up_pack P; };
 
 int nemo_u8_padded_cols(int cols) { return (cols + NEMO_U8_GROUP - 1) / NEMO_U8_GROUP * NEMO_U8_GROUP; }
 
@@ -25,4 +32,48 @@ void nemo_linear_u8_rows(int use_avx2, const uint8_t *codes, const uint16_t *sca
 #endif
     for (; r < r1; r++)
         u8f_dot(use_avx2, codes + (size_t)r * cols_padded, scales + (size_t)r * ng, cols_padded, xs, 1, y + r);
+}
+
+nemo_u8pack *nemo_u8pack_open(const char *path, char *why, size_t whyn) {
+    nemo_u8pack *p = (nemo_u8pack *)calloc(1, sizeof *p);
+    if (!p) { snprintf(why, whyn, "out of memory"); return NULL; }
+    if (up_open(&p->P, path, why, whyn)) { free(p); return NULL; }
+    if (p->P.bits != 8) {
+        snprintf(why, whyn, "%s: a %d-bit pack; the U8 kernel needs 8 bits", path, p->P.bits);
+        free(p->P.t); free(p); return NULL;
+    }
+    return p;
+}
+
+void nemo_u8pack_close(nemo_u8pack *p) {
+    if (!p) return;
+    free(p->P.t);
+    free(p);
+}
+
+uint64_t nemo_u8pack_gen(const nemo_u8pack *p) { return p->P.gen; }
+int nemo_u8pack_tensors(const nemo_u8pack *p) { return (int)p->P.n; }
+
+int nemo_u8pack_find(const nemo_u8pack *p, const char *name, nemo_u8mat *out) {
+    const up_tensor *t = up_find(&p->P, name);
+    if (!t) return -1;
+    /* the stored layout must be exactly rows x (groups x 128) codes and rows x groups scales */
+    const uint64_t ng = ((uint64_t)t->cols + UP_G - 1) / UP_G;
+    if (t->ngr != ng || t->cbytes != (uint64_t)t->rows * ng * UP_G || t->sbytes != (uint64_t)t->rows * ng * 2) return -1;
+    out->rows = (int)t->rows; out->cols = (int)t->cols; out->cols_p = (int)(ng * UP_G);
+    out->coff = t->coff; out->soff = t->soff;
+    return 0;
+}
+
+int nemo_u8pack_fetch(const nemo_u8pack *p, const nemo_u8mat *m, uint8_t **codes, uint16_t **scales) {
+    const size_t cb = (size_t)m->rows * (size_t)m->cols_p, sb = (size_t)m->rows * (size_t)(m->cols_p / NEMO_U8_GROUP) * 2;
+    uint8_t *c = (uint8_t *)malloc(cb);
+    uint16_t *s = (uint16_t *)malloc(sb);
+    FILE *f = fopen(p->P.path, "rb");
+    int ok = c && s && f && fseeko(f, (off_t)m->coff, SEEK_SET) == 0 && fread(c, 1, cb, f) == cb &&
+             fseeko(f, (off_t)m->soff, SEEK_SET) == 0 && fread(s, 1, sb, f) == sb;
+    if (f) fclose(f);
+    if (!ok) { free(c); free(s); return -1; }
+    *codes = c; *scales = s;
+    return 0;
 }

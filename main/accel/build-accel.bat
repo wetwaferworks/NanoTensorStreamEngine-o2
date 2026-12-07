@@ -25,13 +25,13 @@ rem golden fallback.
 set NFLAGS=%FLAGS% -D_POSIX_C_SOURCE=200809L
 gcc %NFLAGS% -mavx2 -c -o main\accel\obj\nn_simd.o main\littlenemo\src\nn_simd.c
 if errorlevel 1 (echo build failed: nn_simd & exit /b 1)
-for %%F in (forward attn mamba loader json pool tokenizer) do (
+for %%F in (forward attn mamba loader json pool tokenizer nn_u8) do (
     gcc %NFLAGS% -c -o main\accel\obj\%%F.o main\littlenemo\src\%%F.c
     if errorlevel 1 (echo build failed: %%F & exit /b 1)
 )
 gcc %NFLAGS% -Dnemo_linear_bf16=nemo_cpu_linear_bf16 -Dnemo_linear_bf16_rows_auto=nemo_cpu_linear_bf16_rows_auto -c -o main\accel\obj\nn_cpu.o main\littlenemo\src\nn.c
 if errorlevel 1 (echo build failed: nn_cpu & exit /b 1)
-set NOBJ=main\accel\obj\forward.o main\accel\obj\attn.o main\accel\obj\mamba.o main\accel\obj\nn_cpu.o main\accel\obj\nn_simd.o main\accel\obj\loader.o main\accel\obj\json.o main\accel\obj\pool.o main\accel\obj\tokenizer.o
+set NOBJ=main\accel\obj\forward.o main\accel\obj\attn.o main\accel\obj\mamba.o main\accel\obj\nn_cpu.o main\accel\obj\nn_simd.o main\accel\obj\loader.o main\accel\obj\json.o main\accel\obj\pool.o main\accel\obj\tokenizer.o main\accel\obj\nn_u8.o
 gcc %NFLAGS% -o main\accel\bin\test_nemo_forward_accel.exe main\accel\main\littlenemo\test_nemo_forward_accel.c main\accel\main\littlenemo\nn_accel.c %NOBJ% %SRC% -lm
 if errorlevel 1 (echo build failed: test_nemo_forward_accel & exit /b 1)
 echo built main\accel\bin: 6 accel suites, ntse-accel-bench, test_nemo_forward_accel

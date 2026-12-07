@@ -6,6 +6,13 @@
  *
  *   nemo-engine <checkpoint_dir> <tokenizer.json>
  *               [--layers N] [--max-pos N] [--max-new N] [--state FILE]
+ *               [--u8-pack FILE | --no-u8]
+ *
+ * The layer matrices run from a U8 pack (nn_u8.h, the Glimmer engine's Lane 1 kernel) whenever one is
+ * found: --u8-pack FILE names it, otherwise nemo9b-u8.nq2 in the folder <model>-nanotensor beside the
+ * model's folder (D:/models/nemotron-nano-9b-v2/original -> D:/models/nemotron-nano-9b-v2-nanotensor/).
+ * --no-u8 keeps the bf16 weights. With no pack found the engine says so on stderr and runs bf16.
+ * (The GBS figure in telemetry is still the bf16 estimate.)
  *
  * --state FILE keeps the conversation between runs: the Mamba and attention state is
  * saved to FILE after every turn and restored at start, so a restart continues where
@@ -539,7 +546,7 @@ int main(int argc, char **argv) {
                 "usage: nemo-engine <checkpoint_dir> <tokenizer.json> "
                 "[--layers N] [--max-pos N] [--max-new N] "
                 "[--mode minimum|medium|max|ultra] [--threads N] "
-                "[--simd] [--state FILE] [--serve PORT [--serve-any] | --serve-stdio]\n");
+                "[--simd] [--state FILE] [--u8-pack FILE | --no-u8] [--serve PORT [--serve-any] | --serve-stdio]\n");
         return 2;
     }
     int layers = 0, max_pos = 4096, max_new = 256;
@@ -547,6 +554,8 @@ int main(int argc, char **argv) {
     int threads = 0; /* 0 = take the mode's count */
     int simd = 0;
     const char *state_path = NULL;
+    const char *u8_path = NULL;
+    int use_u8 = 1;
     int serve_port = 0;
     int serve_any = 0; /* --serve binds loopback unless asked otherwise */
     for (int i = 3; i < argc; i++) {
@@ -580,6 +589,9 @@ int main(int argc, char **argv) {
             threads = atoi(argv[++i]);
         else if (i + 1 < argc && !strcmp(argv[i], "--state"))
             state_path = argv[++i];
+        else if (i + 1 < argc && !strcmp(argv[i], "--u8-pack"))
+            u8_path = argv[++i];
+        else if (!strcmp(argv[i], "--no-u8")) use_u8 = 0;
         else {
             fprintf(stderr, "nemo-engine: unknown option %s\n", argv[i]);
             return 2;
@@ -701,6 +713,34 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+    /* The U8 pack: named, or found beside the model; off with --no-u8. */
+    nemo_u8pack *u8 = NULL;
+    if (use_u8) {
+        char found[1100], why[256];
+        const char *pp = u8_path;
+        if (!pp) {
+            size_t n = strlen(argv[1]);
+            while (n > 0 && (argv[1][n - 1] == '/' || argv[1][n - 1] == '\\')) n--;
+            while (n > 0 && argv[1][n - 1] != '/' && argv[1][n - 1] != '\\') n--;   /* drop the checkpoint folder */
+            while (n > 0 && (argv[1][n - 1] == '/' || argv[1][n - 1] == '\\')) n--;
+            if (n > 0 && n < 900) {
+                snprintf(found, sizeof found, "%.*s-nanotensor/nemo9b-u8.nq2", (int)n, argv[1]);
+                pp = found;
+            }
+        }
+        if (pp) {
+            u8 = nemo_u8pack_open(pp, why, sizeof why);
+            if (u8) {
+                model.u8 = u8;
+                fprintf(stderr, "nemo-engine: U8 pack %s (%d tensors)\n", pp, nemo_u8pack_tensors(u8));
+            } else if (u8_path) {
+                fprintf(stderr, "nemo-engine: cannot use the U8 pack: %s\n", why);
+                return 1;
+            } else {
+                fprintf(stderr, "nemo-engine: no U8 pack at %s; running bf16\n", pp);
+            }
+        }
+    }
     model.on_layer = on_layer;
     engine e;
     memset(&e, 0, sizeof e);
@@ -714,7 +754,8 @@ int main(int argc, char **argv) {
     e.head_bytes = tensor_bytes(&cp, "lm_head.weight");
     if (state_path) {
         e.state_path = state_path;
-        e.state_fp = nemo_state_fingerprint(&cp, layers, (uint32_t)nemo_simd_active());
+        e.state_fp = nemo_state_fingerprint(&cp, layers,
+                                           (u8 ? nemo_u8pack_gen(u8) * 0x9E3779B97F4A7C15ull : 0ull) ^ (u8 ? 2ull : 0ull) ^ (uint64_t)nemo_simd_active());   /* the pack and Lane 1 (U8) are part of the math */
         e.hist_cap = max_pos;
         e.hist = (int *)malloc((size_t)max_pos * sizeof(int));
         if (!e.hist) { fprintf(stderr, "nemo-engine: out of memory\n"); return 1; }
@@ -723,9 +764,9 @@ int main(int argc, char **argv) {
         if (e.nhist > 0) fprintf(stderr, "nemo-engine: resumed %d positions from %s\n", e.nhist, state_path);
         else fprintf(stderr, "nemo-engine: starting fresh (%s: %s)\n", state_path, why);
     }
-    printf("READY nemo-engine 2 model=Nemotron-Nano-9B-v2 weights=raw "
+    printf("READY nemo-engine 2 model=Nemotron-Nano-9B-v2 weights=%s "
            "layers=%d cores=%d threads=%d mode=%s simd=%d\n",
-           model.layer_limit, cores, model.nthreads,
+           u8 ? "u8" : "raw", model.layer_limit, cores, model.nthreads,
            threads > 0 ? "custom" : mode, nemo_simd_active());
     fflush(stdout);
 
@@ -762,6 +803,7 @@ int main(int argc, char **argv) {
     free(line);
     free(e.hist);
     nemo_model_free(&model);
+    nemo_u8pack_close(u8);
     nemo_tokenizer_free(tk);
     nemo_checkpoint_close(&cp);
     return 0;

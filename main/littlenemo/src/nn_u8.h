@@ -8,12 +8,15 @@
  * depend on how rows are split across threads or on whether AVX2 is used.
  *
  * Widths: every Nemotron-Nano-9B-v2 matrix is a multiple of 128 wide except the MLP down projection
- * (15680 = 122.5 groups). Pad that one with zeros to 15744: a code of 128 is level 0 and the padded
- * activations are 0, so the extra columns add exactly +0 and change nothing. nemo_u8_padded_cols gives
- * the padded width; the caller pads the activation vector (and the packer pads the codes).
+ * (15680 = 122.5 groups). The pack stores that one with its last group padded by zero weights (code 128,
+ * level 0), 15744 wide, and the caller pads the activation vector with zeros: the extra columns add exactly
+ * +0 and change nothing. nemo_u8_padded_cols gives the padded width.
  *
- * Not yet wired into forward.c: that needs a U8 pack of the checkpoint (none exists yet). MIT License,
- * (c) 2026 Jaydee Wetwork / Wet Wafer Works. DTC is JD's idea; Lane 1 by Elfie and Cortana. */
+ * The pack: nemo_u8pack opens a U8 .nq2 pack written by plusone/nq2_uconv (u_pack.h, flags 8) and fetches
+ * one matrix at a time, the same per-use fetch the bf16 path makes. forward.c uses it when the model has
+ * one (nemo_model.u8) and falls back to bf16 for any tensor the pack does not hold.
+ *
+ * MIT License, (c) 2026 Jaydee Wetwork / Wet Wafer Works. DTC is JD's idea; Lane 1 by Elfie and Cortana. */
 #ifndef NEMO_NN_U8_H
 #define NEMO_NN_U8_H
 #include <stddef.h>
@@ -31,4 +34,18 @@ int nemo_u8_have_avx2(void);
  * scales is row-major [rows][cols_padded / 128] half floats, x has cols_padded floats. */
 void nemo_linear_u8_rows(int use_avx2, const uint8_t *codes, const uint16_t *scales, int cols_padded,
                          const float *x, float *y, int r0, int r1);
+
+typedef struct nemo_u8pack nemo_u8pack;
+typedef struct { int rows, cols, cols_p; uint64_t coff, soff; } nemo_u8mat;
+
+/* Opens a U8 pack. NULL on failure, with the reason in why. */
+nemo_u8pack *nemo_u8pack_open(const char *path, char *why, size_t whyn);
+void nemo_u8pack_close(nemo_u8pack *p);
+uint64_t nemo_u8pack_gen(const nemo_u8pack *p);   /* the pack's generation (FNV-1a of its bytes) */
+int nemo_u8pack_tensors(const nemo_u8pack *p);
+/* 0 and the matrix's place if the pack holds name, -1 otherwise. */
+int nemo_u8pack_find(const nemo_u8pack *p, const char *name, nemo_u8mat *out);
+/* Reads the codes (rows x cols_p bytes) and scales (rows x cols_p/128 half floats) into malloc'd buffers.
+ * 0 on success, -1 on any read failure. */
+int nemo_u8pack_fetch(const nemo_u8pack *p, const nemo_u8mat *m, uint8_t **codes, uint16_t **scales);
 #endif
