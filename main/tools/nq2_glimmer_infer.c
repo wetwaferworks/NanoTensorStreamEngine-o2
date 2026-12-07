@@ -12,6 +12,11 @@
  *               missing from the pack falls back to bf16, and the run
  *               reports how many tensors came from the pack, so a subset
  *               pack is always labelled as the hybrid it is.
+ *               A UDEC pack (flags 32, written by plusone/nq2_udec_conv.c)
+ *               is accepted the same way through plusone/u_dec.h
+ *               (ud_open / ud_decode_row); --pack picks the family from the
+ *               file's flags word, and validate takes --packdec12 /
+ *               --packdec16 alongside --pack4/6/8.
  * The 209 RMSNorm gains are not in the packs (matrices-only convention);
  * they are loaded from the checkpoint in BOTH modes.
  *
@@ -68,7 +73,7 @@
  *   nq2_glimmer_infer --ckpt DIR tokenize "text"
  *   nq2_glimmer_infer --ckpt DIR [--pack FILE] [--gen N] run "prompt text"
  *   nq2_glimmer_infer --ckpt DIR [--pack FILE] [--gen N] runids 200000,954,...
- *   nq2_glimmer_infer --ckpt DIR validate [--pack4 F] [--pack6 F] [--pack8 F]
+ *   nq2_glimmer_infer --ckpt DIR validate [--pack4 F] [--pack6 F] [--pack8 F] [--packdec12 F] [--packdec16 F]
  * switches: --threads N (default 4), --qk-scale F, --rope half|interleaved,
  *           --gate normed|raw
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
@@ -86,6 +91,7 @@
 #include <pthread.h>
 
 #include "plusone/u_pack.h"
+#include "plusone/u_dec.h"
 #include "glimmer_tok.h"
 
 /* ---- config.json constants (text_config) ---- */
@@ -226,7 +232,8 @@ typedef struct {
     int rows, cols;
     int fd;                    /* checkpoint shard fd (bf16) or -1 */
     uint64_t off;              /* bf16: absolute file offset of row 0 */
-    const up_tensor *ut;       /* pack tensor or NULL */
+    const up_tensor *ut;       /* uniform pack tensor or NULL */
+    const ud_tensor *dt;       /* UDEC pack tensor or NULL */
     int pfd;                   /* pack file fd */
     int bits;
 } wmat;
@@ -244,9 +251,11 @@ static void wcache_free(wcache *C) { free(C->buf); free(C->sbuf); C->buf = C->sb
 #define WCACHE_BYTES (4u << 20)
 static void wcache_load(wcache *C, const wmat *W, int r) {
     C->W = W;
-    if (W->ut) {
+    if (W->ut || W->dt) {
         int ng = (W->cols + UP_G - 1) / UP_G;
-        size_t rowbytes = (size_t)ng * up_gbytes(W->bits);
+        size_t rowbytes = (size_t)ng * (W->ut ? up_gbytes(W->bits) : ud_gbytes(W->bits));
+        uint64_t coff = W->ut ? W->ut->coff : W->dt->coff;
+        uint64_t soff = W->ut ? W->ut->soff : W->dt->soff;
         int brows = (int)(WCACHE_BYTES / (rowbytes ? rowbytes : 1));
         if (brows < 1) brows = 1;
         int bs = (r / brows) * brows;
@@ -254,8 +263,8 @@ static void wcache_load(wcache *C, const wmat *W, int r) {
         size_t cb = (size_t)brows * rowbytes, sb = (size_t)brows * ng * 2;
         if (cb > C->bufcap) { C->buf = (uint8_t *)realloc(C->buf, cb); C->bufcap = cb; }
         if (sb > C->sbufcap) { C->sbuf = (uint8_t *)realloc(C->sbuf, sb); C->sbufcap = sb; }
-        if (pread(W->pfd, C->buf, cb, (off_t)(W->ut->coff + (uint64_t)bs * rowbytes)) != (ssize_t)cb ||
-            pread(W->pfd, C->sbuf, sb, (off_t)(W->ut->soff + (uint64_t)bs * ng * 2)) != (ssize_t)sb) {
+        if (pread(W->pfd, C->buf, cb, (off_t)(coff + (uint64_t)bs * rowbytes)) != (ssize_t)cb ||
+            pread(W->pfd, C->sbuf, sb, (off_t)(soff + (uint64_t)bs * ng * 2)) != (ssize_t)sb) {
             fprintf(stderr, "pack read failed on %s\n", W->name); exit(1);
         }
         C->bstart = bs; C->brows = brows;
@@ -280,6 +289,10 @@ static inline void wmat_row(wcache *C, const wmat *W, int r, float *out) {
         int ng = (W->cols + UP_G - 1) / UP_G;
         up_decode_row(C->buf + (size_t)lr * ng * up_gbytes(W->bits),
                       (const uint16_t *)(C->sbuf + (size_t)lr * ng * 2), W->cols, W->bits, out);
+    } else if (W->dt) {
+        int ng = (W->cols + UP_G - 1) / UP_G;
+        ud_decode_row(C->buf + (size_t)lr * ng * ud_gbytes(W->bits),
+                      (const uint16_t *)(C->sbuf + (size_t)lr * ng * 2), W->cols, W->bits, out);
     } else {
         const uint16_t *s = (const uint16_t *)C->buf + (size_t)lr * W->cols;
         for (int k = 0; k < W->cols; k++) out[k] = bf2f(s[k]);
@@ -290,6 +303,8 @@ typedef struct {
     ckpt ck;
     up_pack pk; int have_pack;
     int pkfd;                  /* pack file descriptor */
+    ud_pack dk; int have_dpack;
+    int dkfd;                  /* UDEC pack file descriptor */
     /* norms [layer][HID] fp32, from the checkpoint in both modes */
     float *n_in, *n_pa, *n_pf, *n_pff, *n_final;
     int n_packed;              /* tensors resolved from the pack */
@@ -306,6 +321,15 @@ static int wmat_open(model *M, wmat *W, const char *name, int rows, int cols, ch
         if (ut) {
             if ((int)ut->rows != rows || (int)ut->cols != cols) { snprintf(why, wl, "pack tensor %s shape %ux%u, expected %dx%d", name, ut->rows, ut->cols, rows, cols); return -1; }
             W->ut = ut; W->bits = M->pk.bits; W->pfd = M->pkfd;
+            M->n_packed++;
+            return 0;
+        }
+    }
+    if (M->have_dpack) {
+        const ud_tensor *dt = ud_find(&M->dk, name);
+        if (dt) {
+            if ((int)dt->rows != rows || (int)dt->cols != cols) { snprintf(why, wl, "pack tensor %s shape %ux%u, expected %dx%d", name, dt->rows, dt->cols, rows, cols); return -1; }
+            W->dt = dt; W->bits = M->dk.bits; W->pfd = M->dkfd;
             M->n_packed++;
             return 0;
         }
@@ -385,16 +409,37 @@ static float *load_norm(model *M, const char *name, char *why, size_t wl) {
     free(raw);
     return g;
 }
+/* Peek the container flags word of a pack file: 8 = uniform U family, 32 = UDEC family.
+ * Returns 0 when the file does not read as an NQ2 header; model_load then lets up_open
+ * produce the refusal, as before. */
+static uint32_t pack_peek_flags(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    char mg[4]; uint32_t ver, blk, ent, n, flags = 0; uint64_t tw, tg, gen, skip;
+    int ok = fread(mg, 4, 1, f) == 1 && fread(&ver, 4, 1, f) == 1 && fread(&blk, 4, 1, f) == 1 && fread(&ent, 4, 1, f) == 1 && fread(&tw, 8, 1, f) == 1 && fread(&tg, 8, 1, f) == 1 && fread(&n, 4, 1, f) == 1;
+    (void)ver; (void)blk; (void)ent; (void)tw; (void)tg;
+    if (ok && (memcmp(mg, "NQ2\0", 4) || n > 100000)) ok = 0;
+    if (ok) for (uint32_t i = 0; ok && i < n; i++) ok = fread(&skip, 8, 1, f) == 1;
+    if (ok) ok = fread(&gen, 8, 1, f) == 1 && fread(&flags, 4, 1, f) == 1;
+    (void)gen;
+    fclose(f); return ok ? flags : 0;
+}
 static int model_load(model *M, const char *ckpt_dir, const char *pack_path, char *why, size_t wl) {
     memset(M, 0, sizeof *M);
     M->qk_scale = (float)(QK_FACTOR / sqrt((double)HDIM));
     M->threads = 4;
     if (ckpt_open(&M->ck, ckpt_dir, why, wl)) return -1;
     if (pack_path) {
-        if (up_open(&M->pk, pack_path, why, wl)) return -1;
-        M->pkfd = open(pack_path, O_RDONLY);
-        if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
-        M->have_pack = 1;
+        if (pack_peek_flags(pack_path) == UD_FLAG_DECIMAL) {
+            if (ud_open(&M->dk, pack_path, why, wl)) return -1;
+            M->dkfd = open(pack_path, O_RDONLY);
+            if (M->dkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
+            M->have_dpack = 1;
+        } else {
+            if (up_open(&M->pk, pack_path, why, wl)) return -1;
+            M->pkfd = open(pack_path, O_RDONLY);
+            if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
+            M->have_pack = 1;
+        }
     }
     char nm[160];
     M->n_in = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
@@ -818,6 +863,7 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
 
 int main(int argc, char **argv) {
     const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
+    const char *packd12 = NULL, *packd16 = NULL;
     const char *reffile = NULL, *dumpref = NULL;
     const char *mode = NULL, *arg = NULL;
     float qk = -1; int rope_i = -1, gate_r = -1, threads = 4;
@@ -828,6 +874,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--pack4") && i + 1 < argc) pack4 = argv[++i];
         else if (!strcmp(a, "--pack6") && i + 1 < argc) pack6 = argv[++i];
         else if (!strcmp(a, "--pack8") && i + 1 < argc) pack8 = argv[++i];
+        else if (!strcmp(a, "--packdec12") && i + 1 < argc) packd12 = argv[++i];
+        else if (!strcmp(a, "--packdec16") && i + 1 < argc) packd16 = argv[++i];
         else if (!strcmp(a, "--ref") && i + 1 < argc) reffile = argv[++i];
         else if (!strcmp(a, "--dump-ref") && i + 1 < argc) dumpref = argv[++i];
         else if (!strcmp(a, "--gen") && i + 1 < argc) g_gen = atoi(argv[++i]);
@@ -880,7 +928,7 @@ int main(int argc, char **argv) {
     if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
     if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
-           pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
+           pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : (M.have_dpack ? M.dk.bits : 0), M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
 
     if (!strcmp(mode, "debug")) {
@@ -972,9 +1020,9 @@ int main(int argc, char **argv) {
             }
         }
         double ts;
-        const char *names[3] = { "U4", "U6", "U8" };
-        const char *paths[3] = { pack4, pack6, pack8 };
-        for (int w = 0; w < 3; w++) {
+        const char *names[5] = { "U4", "U6", "U8", "UDEC12", "UDEC16" };
+        const char *paths[5] = { pack4, pack6, pack8, packd12, packd16 };
+        for (int w = 0; w < 5; w++) {
             if (!paths[w]) { printf("%s: no pack given, skipped\n", names[w]); continue; }
             model MP;
             if (model_load(&MP, ckpt_dir, paths[w], why, sizeof why)) { fprintf(stderr, "%s model: %s\n", names[w], why); return 1; }
