@@ -2012,6 +2012,20 @@ int main(int argc, char **argv) {
 #endif
         if (!gs_on) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
+        /* No mixing: until a GPU kernel repeats the Lane 1 sequence, a run whose GPU does any
+         * U8 dot products (the resident tail or --gpu-stream) keeps every matrix on the
+         * multiply-add sequence, so its result does not depend on what fits in VRAM. */
+        {
+            int gpu_mv = 0;
+#ifdef NQ2_GSTREAM
+            if (g_gs) gpu_mv = 1;
+#endif
+            if (g_gr && g_ngrmap > 0) gpu_mv = 1;
+            if (g_dtc && gpu_mv) {
+                printf("dtc: off for this run (the GPU computes some dot products and has no Lane 1 kernel yet; use --no-gpu for DTC)\n");
+                g_dtc = 0;
+            }
+        }
 #ifdef NQ2_GSTREAM
         if (g_gs) for (int i = 0; i < g_nrrmap; i++) {   /* failure is fine: the copy then goes through the pinned ring */
             const up_tensor *u = (const up_tensor *)g_rrmap_ut[i]; size_t ng = u->cols / UP_G;
