@@ -1,6 +1,8 @@
 /* test_glimmer_stream.c - --gpu-stream gives the same bits as the engine's C
  * kernel (plusone/u_fused.h, portable C and AVX2).
  *   test_glimmer_stream PACK.nq2 [vram_mb] [fuzz_cases] [seed]
+ * Environment: GS_SLOT_CASES (slot-assembly cases, default 24; 0 skips step 5), and, when built
+ * with -DNQ2_GREADER, GS_MIRROR=FILE (a byte-identical copy of the pack on another drive).
  * 1. gs_setup (start-up self-test included) must pass.
  * 2. Canary: the swapped reduction tree must make the self-test fail, and
  *    gs_setup with the canary must refuse (the engine would fall back).
@@ -24,6 +26,9 @@
 #endif
 #include "plusone/u_fused.h"
 #include "glimmer_stream.h"
+#ifdef NQ2_GREADER
+#include "glimmer_reader.h"
+#endif
 
 static uint32_t rng = 12345u;
 static uint32_t rnext(void) { rng = rng * 1664525u + 1013904223u; return rng; }
@@ -67,6 +72,9 @@ int main(int argc, char **argv) {
     int ncase = argc > 3 ? atoi(argv[3]) : 1000;
     rng = argc > 4 ? (uint32_t)strtoul(argv[4], NULL, 10) : 20261206u;
     uint32_t seed0 = rng;
+#ifdef NQ2_GREADER
+    if (getenv("GS_MIRROR") && *getenv("GS_MIRROR")) grd_set_engine_defaults(getenv("GS_MIRROR"), NULL);
+#endif
     char why[600]; up_pack pk;
     if (up_open(&pk, argv[1], why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
     if (pk.bits != 8) { fprintf(stderr, "needs a U8 pack\n"); return 1; }
@@ -219,7 +227,7 @@ int main(int argc, char **argv) {
     /* 5: slot assembly */
     {
         static const size_t chunks[5] = { 4096, 8192, 65536, (size_t)1 << 20, (size_t)4 << 20 };
-        int bad = 0, cases = 24;
+        int bad = 0, cases = getenv("GS_SLOT_CASES") ? atoi(getenv("GS_SLOT_CASES")) : 24;
         for (int c = 0; c < cases; c++) {
             int L = (int)(rnext() % (unsigned)layers), k = (int)(rnext() % 8u);
             const up_tensor *u = lt(&pk, L, k);
@@ -238,6 +246,7 @@ int main(int argc, char **argv) {
         printf("slot assembly: %d cases, %d differ\n", cases, bad);
         if (bad) fails++;
     }
+    { char rs[300]; gs_reader_stats(s, rs, sizeof rs); printf("%s\n", rs); }
     gs_close(s);
     printf("%s: %d failing checks\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

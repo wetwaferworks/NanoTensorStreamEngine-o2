@@ -23,6 +23,9 @@ static void *gs_sym(void *l, const char *n) { return l ? dlsym(l, n) : NULL; }
 static void gs_relax(int *spins) { if (++*spins < 20000) sched_yield(); else { struct timespec t = { 0, 1000000 }; nanosleep(&t, NULL); } }
 #endif
 #include "plusone/u_fused.h"
+#ifdef NQ2_GREADER
+#include "glimmer_reader.h"
+#endif
 
 typedef int CUresult;
 typedef int CUdevice;
@@ -162,6 +165,7 @@ typedef struct {
     CUresult (*cuEventDestroy)(CUevent);
     CUresult (*cuEventRecord)(CUevent, CUstream);
     CUresult (*cuEventSynchronize)(CUevent);
+    CUresult (*cuEventQuery)(CUevent);
     CUresult (*cuModuleLoadData)(CUmodule *, const void *);
     CUresult (*cuModuleUnload)(CUmodule);
     CUresult (*cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
@@ -215,6 +219,17 @@ struct gs_ctx {
     long long n_sweeps, n_hits, n_res;
     size_t used, freeb;
     char name[128], desc[1024];
+#ifdef NQ2_GREADER
+    grd *rd;                                   /* Keyes's reader (glimmer_reader.c); reader thread only */
+    int rd_bad, rd_adhoc, nact, pcur;          /* stale plan, one-shot plan, active plan length, expected plan index */
+    struct gs_cseg *cp; int ncp;               /* canonical sweep order (one file range per entry) */
+    int *act;                                  /* active plan index -> canonical index */
+    uint64_t *hostk; int nhostk;               /* matrices known to come from the RAM tier (not in the plan) */
+    grd_chunk fifo[GS_RING_N]; long long qh, qt;   /* chunks taken, copy queued, ring space not yet released */
+    long long n_resync, st_reads; uint64_t st_main, st_mirror;
+    char rd_why[256];
+    char *pack_path;
+#endif
 };
 
 #define GS_LD(lib, f, n) do { void *p_ = gs_sym(lib, n); if (!p_) { snprintf(why, wl, "missing %s", n); return -1; } memcpy(&s->a.f, &p_, sizeof p_); } while (0)
@@ -261,6 +276,7 @@ static int gs_load_api(gs_ctx *s, char *why, size_t wl) {
     GS_LD(l, cuStreamSynchronize, "cuStreamSynchronize"); GS_LD(l, cuStreamWaitEvent, "cuStreamWaitEvent");
     GS_LD(l, cuEventCreate, "cuEventCreate"); GS_LD(l, cuEventDestroy, "cuEventDestroy_v2");
     GS_LD(l, cuEventRecord, "cuEventRecord"); GS_LD(l, cuEventSynchronize, "cuEventSynchronize");
+    GS_LD(l, cuEventQuery, "cuEventQuery");
     GS_LD(l, cuModuleLoadData, "cuModuleLoadData"); GS_LD(l, cuModuleUnload, "cuModuleUnload");
     GS_LD(l, cuModuleGetFunction, "cuModuleGetFunction"); GS_LD(l, cuLaunchKernel, "cuLaunchKernel");
     s->lrtc = gs_open_nvrtc();
@@ -303,6 +319,7 @@ static int gs_canary_fns(gs_ctx *s, char *why, size_t wl) {
     return 0;
 }
 
+#ifndef NQ2_GREADER
 /* ---------------- the pack file (interim reader; Keyes's I/O lane replaces it) ---------------- */
 static int gs_file_open(gs_ctx *s, const char *path) {
 #ifdef _WIN32
@@ -348,7 +365,7 @@ static int gs_load_slot(gs_ctx *s, gs_slot *L) {
         size_t pos = 0;
         while (pos < g->len) {
             uint64_t fo = g->foff + pos; size_t d0 = (size_t)(fo & 4095ull);
-            size_t n = L->chunk - d0; if (n > g->len - pos) n = g->len - pos;
+            size_t n = (L->chunk ? L->chunk : GS_CCAP) - d0; if (n > g->len - pos) n = g->len - pos;
             int idx = s->ring_next; s->ring_next = (idx + 1) % GS_RING_N;
             if (s->ring_used[idx] && s->a.cuEventSynchronize(s->ev_ring[idx])) return -1;
             size_t d = 0;
@@ -361,6 +378,174 @@ static int gs_load_slot(gs_ctx *s, gs_slot *L) {
     }
     return s->a.cuEventRecord(L->landed, s->copy) ? -1 : 0;
 }
+#else  /* NQ2_GREADER */
+/* ---------------- the pack reader (Keyes's glimmer_reader.c, local commit 46a2cae) ----------------
+ * One cyclic plan: every non-resident, non-RAM-tier range of a token's sweeps in engine order (per layer
+ * q,k,v,gate / o / gate,up / down; codes then scales per matrix). The reader runs on its own thread,
+ * ahead of us, into the pinned ring; this thread takes chunks strictly in plan order, queues the
+ * host-to-device copy, records an event and releases the chunk's ring space once that event is done.
+ * A request that does not continue the plan (a prefetch hit skipped a sweep, a RAM-tier matrix showed
+ * up, a test asked for something else) closes the reader and opens a new one that starts at the
+ * request: slower, never wrong. All of this runs on the reader thread only. */
+typedef struct gs_cseg { uint64_t foff, len, mcoff; } gs_cseg;
+
+static int gs_file_open(gs_ctx *s, const char *path) {
+    s->fd_ref = open(path, O_RDONLY);          /* the self-test's independent reference reads only */
+    return s->fd_ref < 0 ? -1 : 0;
+}
+static size_t gs_rd_ringb(void) { return (size_t)GS_RING_N * GS_CCAP; }
+static const char *gs_rd_opts(grd_opts *o, size_t chunk, int cyclic) {
+    const char *mir = grd_get_engine_defaults(o);
+    if (chunk) o->chunk_bytes = chunk;
+    if (o->chunk_bytes > gs_rd_ringb() / 4) o->chunk_bytes = gs_rd_ringb() / 4;
+    o->cyclic = cyclic;
+    return mir;
+}
+/* synchronous copy of file bytes to the device (before the sweep reader starts): a one-range plan */
+static int gs_copy_sync(gs_ctx *s, CUdeviceptr dst, uint64_t foff, size_t len) {
+    grd_seg seg = { foff, len, 0, 0 }; grd_opts o; grd *r = NULL; char why[256];
+    const char *mir = gs_rd_opts(&o, 0, 0);
+    if (grd_open(&r, s->pack_path, mir, s->ring, gs_rd_ringb(), &seg, 1, &o, why, sizeof why)) return -1;
+    int rc = 0; uint64_t got = 0;
+    while (got < len) {
+        grd_chunk c;
+        if (grd_next(r, &c, -1) != 1 || c.pos != got) { rc = -1; break; }
+        if (s->a.cuMemcpyHtoD(dst + got, s->ring + c.ring_off + c.delta, c.n)) { rc = -1; break; }
+        grd_release(r, &c); got += c.n;
+    }
+    grd_close(r);
+    return rc;
+}
+static int gs_hk_find(const gs_ctx *s, uint64_t k) {
+    for (int i = 0; i < s->nhostk; i++) if (s->hostk[i] == k) return i;
+    return -1;
+}
+/* matrices that arrive from the RAM tier are not read from the pack: keep them out of the plan */
+static void gs_rd_learn(gs_ctx *s, const gs_slot *L) {
+    for (int i = 0; i + 1 < L->nseg; i += 2) {
+        uint64_t mc = L->kcoff[i / 2]; int at = gs_hk_find(s, mc), host = L->seg[i].host != NULL;
+        if (host && at < 0 && s->nhostk < s->ncp) { s->hostk[s->nhostk++] = mc; s->rd_bad = 1; }
+        else if (!host && at >= 0) { s->hostk[at] = s->hostk[--s->nhostk]; s->rd_bad = 1; }
+    }
+}
+/* the reader can be closed only when no copy still reads the ring and every taken chunk is released */
+static void gs_rd_stop(gs_ctx *s) {
+    if (!s->rd) return;
+    s->a.cuStreamSynchronize(s->copy);
+    while (s->qh != s->qt) { grd_release(s->rd, &s->fifo[s->qh % GS_RING_N]); s->qh++; }
+    uint64_t bm = 0, bx = 0, rn = 0; grd_stats(s->rd, &bm, &bx, &rn);
+    s->st_main += bm; s->st_mirror += bx; s->st_reads += (long long)rn;
+    grd_close(s->rd); s->rd = NULL; s->rd_bad = 0; s->rd_adhoc = 0; s->nact = 0; s->pcur = 0;
+}
+/* give back the ring space of every chunk whose copy has finished */
+static void gs_rd_reap(gs_ctx *s) {
+    while (s->rd && s->qh != s->qt && s->a.cuEventQuery(s->ev_ring[s->qh % GS_RING_N]) == 0) {
+        grd_release(s->rd, &s->fifo[s->qh % GS_RING_N]); s->qh++;
+    }
+}
+#define GS_REAP(s) gs_rd_reap(s)
+/* does the active plan continue with exactly this request's non-host ranges? */
+static int gs_rd_matches(const gs_ctx *s, const gs_slot *L) {
+    if (!s->rd || s->rd_bad || s->rd_adhoc || s->nact < 1) return 0;
+    int p = s->pcur;
+    for (int i = 0; i < L->nseg; i++) {
+        if (L->seg[i].host) continue;
+        const gs_cseg *c = &s->cp[s->act[p]];
+        if (c->foff != L->seg[i].foff || c->len != L->seg[i].len) return 0;
+        p = (p + 1) % s->nact;
+    }
+    return 1;
+}
+/* open a reader for request L: canon = the cyclic plan starting at the request, else only its ranges, once */
+static int gs_rd_open_for(gs_ctx *s, const gs_slot *L, int first, int canon) {
+    int c0 = -1;
+    if (canon) for (int k = 0; k < s->ncp; k++) if (s->cp[k].foff == L->seg[first].foff && s->cp[k].len == L->seg[first].len) { c0 = k; break; }
+    if (canon && c0 < 0) return -1;
+    grd_seg *plan = (grd_seg *)malloc(sizeof *plan * (size_t)(canon ? s->ncp : L->nseg));
+    if (!plan) return -1;
+    int n = 0;
+    if (canon) {
+        for (int k = 0; k < s->ncp; k++) {
+            int i = (c0 + k) % s->ncp;
+            if (gs_hk_find(s, s->cp[i].mcoff) >= 0) continue;
+            plan[n].off = s->cp[i].foff; plan[n].len = s->cp[i].len; plan[n].tag = i; plan[n].dst = 0; s->act[n++] = i;
+        }
+    } else {
+        for (int i = 0; i < L->nseg; i++) if (!L->seg[i].host) { plan[n].off = L->seg[i].foff; plan[n].len = L->seg[i].len; plan[n].tag = i; plan[n].dst = 0; n++; }
+    }
+    grd_opts o; const char *mir = gs_rd_opts(&o, canon ? 0 : L->chunk, canon);
+    int r = n < 1 ? -1 : grd_open(&s->rd, s->pack_path, mir, s->ring, gs_rd_ringb(), plan, n, &o, s->rd_why, sizeof s->rd_why);
+    free(plan);
+    if (r) { s->rd = NULL; return -1; }
+    s->nact = n; s->pcur = 0; s->rd_bad = 0; s->rd_adhoc = !canon;
+    return 0;
+}
+static int gs_rd_align(gs_ctx *s, const gs_slot *L) {
+    int first = -1;
+    for (int i = 0; i < L->nseg; i++) if (!L->seg[i].host) { first = i; break; }
+    if (first < 0 || (!L->chunk && gs_rd_matches(s, L))) return 0;
+    if (s->rd) s->n_resync++;
+    gs_rd_stop(s);
+    if (!L->chunk && gs_rd_open_for(s, L, first, 1) == 0) { if (gs_rd_matches(s, L)) return 0; gs_rd_stop(s); }
+    return gs_rd_open_for(s, L, first, 0);
+}
+/* next chunk in plan order; while none is ready, wait for the oldest copy and free its ring space */
+static int gs_rd_take(gs_ctx *s, grd_chunk *c) {
+    for (;;) {
+        gs_rd_reap(s);
+        int k = grd_next(s->rd, c, 0);
+        if (k == 1) return 0;
+        if (k < 0) { snprintf(s->rd_why, sizeof s->rd_why, "%s", grd_error(s->rd)); return -1; }
+        if (s->qh == s->qt) { k = grd_next(s->rd, c, -1); if (k == 1) return 0; snprintf(s->rd_why, sizeof s->rd_why, "%s", k < 0 ? grd_error(s->rd) : "reader ended"); return -1; }
+        if (s->a.cuEventSynchronize(s->ev_ring[s->qh % GS_RING_N])) return -1;
+        grd_release(s->rd, &s->fifo[s->qh % GS_RING_N]); s->qh++;
+    }
+}
+static int gs_rd_push(gs_ctx *s, const grd_chunk *c) {
+    if (s->qt - s->qh == GS_RING_N) {
+        if (s->a.cuEventSynchronize(s->ev_ring[s->qh % GS_RING_N])) return -1;
+        grd_release(s->rd, &s->fifo[s->qh % GS_RING_N]); s->qh++;
+    }
+    int e = (int)(s->qt % GS_RING_N);
+    if (s->a.cuEventRecord(s->ev_ring[e], s->copy)) return -1;
+    s->fifo[e] = *c; s->qt++;
+    return 0;
+}
+
+/* reader thread: serves REQ slots in request order. Returns 0, -1 for a CUDA error, -2 for a read error. */
+static int gs_load_slot(gs_ctx *s, gs_slot *L) {
+    if (L->wait_freed && s->a.cuStreamWaitEvent(s->copy, L->freed, 0)) return -1;
+    gs_rd_learn(s, L);
+    int nr = 0;
+    for (int i = 0; i < L->nseg; i++) {
+        const gs_seg *g = &L->seg[i];
+        if (g->host) { if (s->a.cuMemcpyHtoDAsync(L->base + g->dst, g->host, g->len, s->copy)) return -1; }
+        else nr++;
+    }
+    if (nr) {
+        if (gs_rd_align(s, L)) { s->rd_bad = 1; return -2; }
+        for (int i = 0; i < L->nseg; i++) {
+            const gs_seg *g = &L->seg[i];
+            if (g->host) continue;
+            uint64_t pos = 0;
+            while (pos < g->len) {
+                grd_chunk c;
+                if (gs_rd_take(s, &c)) { s->rd_bad = 1; return -2; }
+                if (c.seg != s->pcur || c.pos != pos) { snprintf(s->rd_why, sizeof s->rd_why, "reader out of step"); s->rd_bad = 1; return -2; }
+                if (s->a.cuMemcpyHtoDAsync(L->base + g->dst + pos, s->ring + c.ring_off + c.delta, c.n, s->copy)) { s->rd_bad = 1; return -1; }
+                if (gs_rd_push(s, &c)) { s->rd_bad = 1; return -1; }
+                pos += c.n;
+            }
+            s->pcur = (s->pcur + 1) % s->nact;
+        }
+    }
+    return s->a.cuEventRecord(L->landed, s->copy) ? -1 : 0;
+}
+#endif /* NQ2_GREADER */
+#ifndef NQ2_GREADER
+#define GS_REAP(s) ((void)0)
+#endif
+
 static void *gs_reader(void *arg) {
     gs_ctx *s = (gs_ctx *)arg;
     s->a.cuCtxSetCurrent(s->ctx);
@@ -369,7 +554,7 @@ static void *gs_reader(void *arg) {
         int pick = -1; long long best = 0;
         for (int i = 0; i < s->nslots; i++)
             if (atomic_load_explicit(&s->sl[i].state, memory_order_acquire) == SL_REQ && (pick < 0 || s->sl[i].seq < best)) { pick = i; best = s->sl[i].seq; }
-        if (pick < 0) { gs_relax(&spins); continue; }
+        if (pick < 0) { GS_REAP(s); gs_relax(&spins); continue; }
         spins = 0;
         gs_slot *L = &s->sl[pick];
         L->err = gs_load_slot(s, L);
@@ -502,7 +687,7 @@ static int gs_sweep_impl(gs_ctx *s, const gs_mat *mats, int nm, const float *con
         else {
             L = gs_victim(s, NULL, 1);
             if (!L) return -1;
-            int r = gs_request(s, L, st, ns, GS_CCAP); if (r) return r;
+            int r = gs_request(s, L, st, ns, 0); if (r) return r;
         }
         if (gs_wait_landed(s, L)) return -1;
         if (learn) {
@@ -528,7 +713,7 @@ static int gs_sweep_impl(gs_ctx *s, const gs_mat *mats, int nm, const float *con
     if (learn && cur >= 0 && s->ent[cur].next >= 0) {
         gs_ent *N = &s->ent[s->ent[cur].next]; int have = 0;
         for (int i = 0; i < s->nslots && !have; i++) have = s->sl[i].nk && gs_key_eq(&s->sl[i], N->m, N->ns);
-        if (!have) { gs_slot *V = gs_victim(s, L, 0); if (V) gs_request(s, V, N->m, N->ns, GS_CCAP); }
+        if (!have) { gs_slot *V = gs_victim(s, L, 0); if (V) gs_request(s, V, N->m, N->ns, 0); }
     }
     return 0;
 }
@@ -544,6 +729,7 @@ static const up_tensor *gs_lt(const up_pack *P, int L, int k) {
     return up_find(P, nm);
 }
 static size_t gs_tbytes(const up_tensor *u) { return (size_t)u->rows * u->cols + (size_t)u->rows * (u->cols / UP_G) * 2; }
+#ifndef NQ2_GREADER
 /* synchronous copy of file bytes to the device (before the reader starts) */
 static int gs_copy_sync(gs_ctx *s, CUdeviceptr dst, uint64_t foff, size_t len) {
     size_t pos = 0;
@@ -555,6 +741,7 @@ static int gs_copy_sync(gs_ctx *s, CUdeviceptr dst, uint64_t foff, size_t len) {
     }
     return 0;
 }
+#endif
 static int gs_put(gs_ctx *s, const up_tensor *u) {
     if (s->nres >= GS_MAXRES) return -1;
     gs_res *R = &s->res[s->nres];
@@ -581,6 +768,9 @@ void gs_close(gs_ctx *s) {
         s->a.cuCtxSetCurrent(s->ctx);
         if (s->copy) s->a.cuStreamSynchronize(s->copy);
         if (s->comp) s->a.cuStreamSynchronize(s->comp);
+#ifdef NQ2_GREADER
+        gs_rd_stop(s);                                  /* before the ring goes */
+#endif
         for (int i = 0; i < s->nreg; i++) s->a.cuMemHostUnregister(s->reg[i]);
         for (int i = 0; i < s->nres; i++) { s->a.cuMemFree(s->res[i].codes); s->a.cuMemFree(s->res[i].sc); }
         for (int i = 0; i < s->nslots; i++) {
@@ -606,10 +796,46 @@ void gs_close(gs_ctx *s) {
     if (s->fdd > 0) close(s->fdd);
 #endif
     if (s->fd_ref > 0) close(s->fd_ref);
+#ifdef NQ2_GREADER
+    free(s->cp); free(s->act); free(s->hostk); free(s->pack_path);
+#endif
     free(s);
 }
 
 const char *gs_describe(const gs_ctx *s) { return s ? s->desc : "gpu-stream: off"; }
+
+/* reader counters for a report; call when no sweep is in flight */
+int gs_reader_stats(const gs_ctx *s, char *buf, size_t n) {
+#ifdef NQ2_GREADER
+    uint64_t bm = 0, bx = 0, rn = 0;
+    if (s->rd) grd_stats(s->rd, &bm, &bx, &rn);
+    return snprintf(buf, n, "reader: %.1f MB from the pack, %.1f MB from the mirror, %lld reads, %lld re-syncs%s%s",
+                    (double)(s->st_main + bm) / 1e6, (double)(s->st_mirror + bx) / 1e6, s->st_reads + (long long)rn, s->n_resync,
+                    s->rd_why[0] ? ", last error: " : "", s->rd_why);
+#else
+    (void)s; return snprintf(buf, n, "reader: interim (no counters)");
+#endif
+}
+
+#ifdef NQ2_GREADER
+/* the canonical order of a token's sweeps, from the pack and the residency decision */
+static int gs_cplan_build(gs_ctx *s) {
+    static const int groups[4][4] = { { 0, 1, 2, 4 }, { 3, -1, -1, -1 }, { 5, 6, -1, -1 }, { 7, -1, -1, -1 } };
+    size_t cap = (size_t)s->layers * 16;
+    s->cp = (gs_cseg *)calloc(cap, sizeof *s->cp); s->act = (int *)calloc(cap, sizeof *s->act); s->hostk = (uint64_t *)calloc(cap, sizeof *s->hostk);
+    if (!s->cp || !s->act || !s->hostk) return -1;
+    for (int L = 0; L < s->layers; L++)
+        for (int g = 0; g < 4; g++)
+            for (int i = 0; i < 4 && groups[g][i] >= 0; i++) {
+                const up_tensor *t = gs_lt(s->pk, L, groups[g][i]);
+                gs_mat tm; memset(&tm, 0, sizeof tm); tm.coff = t->coff; tm.rows = (int)t->rows; tm.cols = (int)t->cols;
+                if (gs_find_res(s, &tm) >= 0) continue;
+                s->cp[s->ncp].foff = t->coff; s->cp[s->ncp].len = (uint64_t)t->rows * t->cols; s->cp[s->ncp++].mcoff = t->coff;
+                s->cp[s->ncp].foff = t->soff; s->cp[s->ncp].len = (uint64_t)t->rows * (t->cols / UP_G) * 2; s->cp[s->ncp++].mcoff = t->coff;
+            }
+    return 0;
+}
+#endif
 
 int gs_setup(gs_ctx **out, const void *pkv, const char *pack_path, int nslots, long long vram_mb, int canary, char *why, size_t wl) {
     *out = NULL;
@@ -625,6 +851,11 @@ int gs_setup(gs_ctx **out, const void *pkv, const char *pack_path, int nslots, l
     s->fdd = -1;
 #endif
     s->fd_ref = -1; s->pk = P; s->last_ent = -1;
+#ifdef NQ2_GREADER
+    s->pack_path = (char *)malloc(strlen(pack_path) + 1);
+    if (!s->pack_path) { snprintf(why, wl, "out of memory"); goto fail; }
+    memcpy(s->pack_path, pack_path, strlen(pack_path) + 1);
+#endif
     if (gs_load_api(s, why, wl)) goto fail;
     if (s->a.cuInit(0) || s->a.cuDeviceGet(&s->dev, 0)) { snprintf(why, wl, "no CUDA device"); goto fail; }
     s->a.cuDeviceGetName(s->name, sizeof s->name, s->dev);
@@ -689,6 +920,9 @@ int gs_setup(gs_ctx **out, const void *pkv, const char *pack_path, int nslots, l
         if (!ok) break;           /* a part-resident layer is still correct: its other matrices stream */
         s->used += lb; s->res_layers++; s->res_first = L;
     }
+#ifdef NQ2_GREADER
+    if (gs_cplan_build(s)) { snprintf(why, wl, "out of memory (reader plan)"); goto fail; }
+#endif
     atomic_init(&s->run, 1);
     if (pthread_create(&s->th, NULL, gs_reader, s)) { snprintf(why, wl, "no reader thread"); goto fail; }
     s->th_on = 1;
@@ -700,6 +934,15 @@ int gs_setup(gs_ctx **out, const void *pkv, const char *pack_path, int nslots, l
     snprintf(s->desc, sizeof s->desc, "gpu-stream: %s, lm_head %s, %d whole layers resident (%s), %d slots x %.1f MB, ring %d MB pinned, %.2f GB VRAM used of %.2f GB free; %s",
              s->name, s->res_lm ? "resident" : "streamed", s->res_layers, lr, s->nslots, s->slot_bytes / 1e6,
              (int)(((size_t)GS_RING_N * GS_CCAP) >> 20), s->used / 1e9, s->freeb / 1e9, st);
+#ifdef NQ2_GREADER
+    {
+        grd_opts o; const char *mir = grd_get_engine_defaults(&o); size_t n = strlen(s->desc);
+        snprintf(s->desc + n, sizeof s->desc - n, "; reader: glimmer_reader, %d MiB reads, %d main + %d mirror in flight, mirror %s",
+                 (int)(o.chunk_bytes >> 20), o.qd_main, o.qd_mirror, !mir ? "none" : o.mirror_mode == GRD_MIRROR_AUTO ? "auto" : o.mirror_mode == GRD_MIRROR_SHARE ? "share" : "off");
+    }
+#else
+    { size_t n = strlen(s->desc); snprintf(s->desc + n, sizeof s->desc - n, "; reader: interim (one read at a time)"); }
+#endif
     *out = s;
     return 0;
 fail:

@@ -19,10 +19,13 @@
  * the start-up self-test finds one differing bit, gs_setup fails and the
  * engine keeps its existing path (the C fallback).
  *
- * Threads: the engine's main thread makes every gs_* call. One reader thread
- * (interim; the I/O pipeline is Keyes's lane and replaces it) reads the pack
- * into a pinned ring and queues the copies. Hand-off is by C11 atomics on
- * per-slot states. No mutexes in this code.
+ * Threads: the engine's main thread makes every gs_* call. One thread of ours
+ * takes the pack's bytes from a pinned ring and queues the copies. Built with
+ * -DNQ2_GREADER (and tools/glimmer_reader.c linked), the ring is filled by Keyes's
+ * overlapped reader (glimmer_reader.h: a cyclic plan of the pack ranges in engine
+ * order, optional mirror drive); without it, an interim one-read-at-a-time reader
+ * does the job (the fallback, and the only one on non-Windows hosts). Hand-off is
+ * by C11 atomics on per-slot states. No mutexes in this code.
  *
  * Direction: JD. Builds on Cortana's GPU tail (3718e9a, k_u8dot) on Elfie's
  * engine and pack format. Submit/finish split and 4 KiB blocks: ideas from
@@ -76,6 +79,9 @@ int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl);
 
 /* One line for the engine's start-up report. */
 const char *gs_describe(const gs_ctx *s);
+/* Reader counters (MB from the pack and the mirror, reads, re-syncs, last error) as one line;
+ * call when no sweep is in flight. Returns the length snprintf would give. */
+int gs_reader_stats(const gs_ctx *s, char *buf, size_t n);
 
 /* ---- test hooks (test_glimmer_stream.c only) ---- */
 /* Run the kernel on a host matrix (codes rows x cols, fp16 scales) through a
