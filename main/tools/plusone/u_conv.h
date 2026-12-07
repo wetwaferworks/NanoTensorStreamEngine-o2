@@ -33,7 +33,7 @@
 #include "u_pack.h"
 
 typedef struct {
-    int bits;              /* 4, 6 or 8 */
+    int bits;              /* 4, 6, 8 or 12 */
     int search;            /* 1: exhaustive f16 window scan */
     int lattice;           /* 1: occupied-lattice scales */
     int neg;               /* 1: allow level -(qmax + 1); refused at 8 bits */
@@ -63,7 +63,7 @@ static inline void uc_defaults(uc_opts *o, int bits) {
 static inline int uc_any(const uc_opts *o) { return o->search || o->lattice || o->neg; }
 /* 0 if the options are usable; why gets a plain-words reason otherwise */
 static inline int uc_check(const uc_opts *o, char *why, size_t wl) {
-    if (o->bits != 4 && o->bits != 6 && o->bits != 8) { snprintf(why, wl, "bits must be 4, 6 or 8"); return -1; }
+    if (o->bits != 4 && o->bits != 6 && o->bits != 8 && o->bits != 12) { snprintf(why, wl, "bits must be 4, 6, 8 or 12"); return -1; }
     if (o->neg && o->bits == 8) { snprintf(why, wl, "the extra negative level is refused at U8: the int8 DTC lanes' sign trick cannot hold -128"); return -1; }
     if (o->clip_max_count < 0 || o->clip_max_count > UP_G || !(o->clip_max_steps >= 0.f) || !(o->clip_min_gain >= 0.f && o->clip_min_gain < 1.f)) { snprintf(why, wl, "clip bound must satisfy 0 <= count <= 128, steps >= 0, 0 <= gain < 1"); return -1; }
     if (o->search && !(o->win_lo > 0.f && o->win_lo <= 1.f && o->win_hi >= 1.f && o->win_hi <= 2.f)) { snprintf(why, wl, "window must satisfy 0 < lo <= 1 <= hi <= 2"); return -1; }
@@ -173,8 +173,11 @@ typedef struct { uint16_t hnc, hc; uint8_t snc, sc, flags, pad; } uc_pick;
 #define UC_PICK_CLIP 1
 #define UC_PICK_CPU 2
 static inline void uc_from_pick(const float *s0, int n, int lo, int qmax, const uc_pick *P, uc_best *B) {
-    if (P->snc != UC_SRC_BASE) { B->hnc = P->hnc; B->snc = P->snc; B->lnc = lo; B->enc = uc_sse(s0, n, up_h2f(P->hnc), lo, qmax, INFINITY); }
-    if (P->flags & UC_PICK_CLIP) { float sd = up_h2f(P->hc); B->hc = P->hc; B->sc = P->sc; B->lc = lo; B->ec = uc_sse(s0, n, sd, lo, qmax, INFINITY); B->cc = uc_clip_count(s0, n, sd, lo, qmax, &B->cm, &B->cr); }
+    /* The search never proposes a half of 0 or above 0x7bff (uc_search clamps hh; the lattice path
+     * rejects h > 0x7bff), so a pick carrying one is not a search winner: leave that half at the
+     * caller's baseline instead of feeding a zero / Inf / NaN scale into uc_sse and uc_put_group. */
+    if (P->snc != UC_SRC_BASE && P->hnc >= 1 && P->hnc <= 0x7bff) { B->hnc = P->hnc; B->snc = P->snc; B->lnc = lo; B->enc = uc_sse(s0, n, up_h2f(P->hnc), lo, qmax, INFINITY); }
+    if ((P->flags & UC_PICK_CLIP) && P->hc >= 1 && P->hc <= 0x7bff) { float sd = up_h2f(P->hc); B->hc = P->hc; B->sc = P->sc; B->lc = lo; B->ec = uc_sse(s0, n, sd, lo, qmax, INFINITY); B->cc = uc_clip_count(s0, n, sd, lo, qmax, &B->cm, &B->cr); }
 }
 /* the search proper: every candidate of the options' pool, tried in a fixed order on B (the CUDA lane finds the
  * same two winners, gc_kernels.cu; the parity test checks them against this function) */

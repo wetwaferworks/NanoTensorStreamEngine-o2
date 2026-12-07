@@ -6,7 +6,9 @@
 int main(int argc, char **argv) {
     if (argc < 5) { fprintf(stderr, "usage: pk_diag CKPT TENSOR FMT_A FMT_B\n"); return 2; }
     nemo_checkpoint cp; if (nemo_checkpoint_open(&cp, argv[1])) return 1;
-    const nemo_tensor_info *ti = nemo_find(&cp, argv[2]); if (!ti) return 1; float *w = nemo_load_f32(&cp, ti);
+    const nemo_tensor_info *ti = nemo_find(&cp, argv[2]); if (!ti) return 1;
+    if (ti->ndim < 1 || ti->shape[ti->ndim - 1] < 1 || ti->shape[ti->ndim - 1] > 2147483647ull || ti->count % ti->shape[ti->ndim - 1] || ti->count / ti->shape[ti->ndim - 1] > 2147483647ull) { fprintf(stderr, "%s has an unusable shape\n", argv[2]); return 1; }
+    float *w = nemo_load_f32(&cp, ti);
     int C = (int)ti->shape[ti->ndim - 1], R = (int)(ti->count / (uint64_t)C), NG = (C + 127) / 128;
     pk_fmt F[2]; char why[256]; for (int f = 0; f < 2; f++) if (pk_fmt_parse(&F[f], argv[3 + f], why, sizeof why)) { fprintf(stderr, "%s\n", why); return 2; }
     enum { NB = 12 }; double e[2][NB] = {{0}}, nrm = 0; long cnt[NB] = {0}, zeros = 0, zgroups = 0; double ez[2] = {0, 0};

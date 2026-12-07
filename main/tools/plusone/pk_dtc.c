@@ -27,7 +27,7 @@
 static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
 typedef struct {
     const pk_fmt *F; const pk_tensor *T; const uint8_t *cd; const uint16_t *sc; const float *X[NV];
-    const float *TB[NV], *TC[NV], *TF[NV], *QN[NV], *SG[NV]; int nb, lane; float *Y[NV]; double *Y64[NV]; float *YD[NV];
+    const float *TB[NV], *TC[NV], *TF[NV], *QN[NV], *SG[NV]; int nb, lane; float *Y[NV]; double *Y64[NV]; float *YD[NV]; int oom;
 } ctx;
 /* ---- tables ---- */
 typedef struct { const pk_fmt *F; const float *x; float *TB, *TC, *TF, *QN; int C; } tctx;
@@ -71,7 +71,7 @@ static void ajob(void *p, long lo, long hi) {
 }
 /* ---- references on the independently decoded matrix ---- */
 static void rjob(void *p, long lo, long hi) {
-    ctx *X = p; int C = (int)X->T->cols, NG = (int)X->T->ngr; float *w = malloc((size_t)C * 4); if (!w) return;
+    ctx *X = p; int C = (int)X->T->cols, NG = (int)X->T->ngr; float *w = malloc((size_t)C * 4); if (!w) { X->oom = 1; return; }
     for (long r = lo; r < hi; r++) {
         pk_decode_row(X->F, X->cd + (size_t)r * NG * X->F->gbytes, X->sc + (size_t)r * NG, C, w);
         for (int b = 0; b < NV; b++) { double a = 0; float d = 0; const float *x = X->X[b]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];
@@ -84,6 +84,7 @@ static double rel64(const float *a, const double *r, size_t n) { double e = 0, d
 static double relf(const float *a, const float *b, size_t n) { double e = 0, d = 0; for (size_t i = 0; i < n; i++) { double t = (double)a[i] - b[i]; e += t * t; d += (double)b[i] * b[i]; } return sqrt(e / (d > 0 ? d : 1)); }
 static uint64_t g_rs;
 static float frand(void) { uint64_t z = (g_rs += 0x9e3779b97f4a7c15ull); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull; z = (z ^ (z >> 27)) * 0x94d049bb133111ebull; z ^= z >> 31; return (float)((z >> 11) * (1.0 / 9007199254740992.0)) * 2.f - 1.f; }
+static void *xm(size_t n) { void *p = malloc(n); if (!p) { fprintf(stderr, "out of memory\n"); exit(1); } return p; }   /* harness allocations: fail loudly, never dereference NULL */
 int main(int argc, char **argv) {
     const char *pkp = NULL; int nt = 4, only = -1, maxt = 1 << 30;
     for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--pack") && i + 1 < argc) pkp = argv[++i]; else if (!strcmp(argv[i], "--threads") && i + 1 < argc) nt = atoi(argv[++i]);
@@ -101,15 +102,16 @@ int main(int argc, char **argv) {
         const pk_tensor *T = &P.t[i]; uint8_t *cd; uint16_t *sc; if (pk_read_tensor(&P, T, &cd, &sc)) { fprintf(stderr, "%s: read failed\n", T->name); return 1; }
         int R = (int)T->rows, C = (int)T->cols; ctx X; memset(&X, 0, sizeof X); X.F = F; X.T = T; X.cd = cd; X.sc = sc;
         float *xs[NV]; g_rs = pk_fnv(PK_FNV0, T->name, strlen(T->name));
-        for (int b = 0; b < NV; b++) { xs[b] = malloc((size_t)C * 4); for (int k = 0; k < C; k++) xs[b][k] = frand(); X.X[b] = xs[b]; X.Y64[b] = malloc((size_t)R * 8); X.YD[b] = malloc((size_t)R * 4); }
+        for (int b = 0; b < NV; b++) { xs[b] = xm((size_t)C * 4); for (int k = 0; k < C; k++) xs[b][k] = frand(); X.X[b] = xs[b]; X.Y64[b] = xm((size_t)R * 8); X.YD[b] = xm((size_t)R * 4); }
         pk_parallel(nt, R, rjob, &X);
+        if (X.oom) { fprintf(stderr, "%s: out of memory in the reference pass\n", T->name); return 1; }
         int ok = 1; char line[1024]; int lp = snprintf(line, sizeof line, "%3u %-44s %6dx%-6d", i, T->name, R, C);
         for (int L = 0; L < nl; L++) {
             int lane = S ? L : 1; X.lane = lane;
             float *tbl[NV][3]; float *y1[NV], *yb[NV];
             size_t nq = (size_t)((C + 3) / 4) * 16 + (size_t)T->ngr;
-            for (int b = 0; b < NV; b++) { tbl[b][0] = lane != 1 ? malloc((size_t)C * F->N * 4) : NULL; tbl[b][1] = lane == 0 ? malloc((size_t)C * 2 * 4) : lane == 2 ? malloc(nq * 4) : NULL; tbl[b][2] = lane == 1 ? malloc((size_t)C * F->ncodes * 4) : NULL;
-                y1[b] = malloc((size_t)R * 4); yb[b] = malloc((size_t)R * 4); }
+            for (int b = 0; b < NV; b++) { tbl[b][0] = lane != 1 ? xm((size_t)C * F->N * 4) : NULL; tbl[b][1] = lane == 0 ? xm((size_t)C * 2 * 4) : lane == 2 ? xm(nq * 4) : NULL; tbl[b][2] = lane == 1 ? xm((size_t)C * F->ncodes * 4) : NULL;
+                y1[b] = xm((size_t)R * 4); yb[b] = xm((size_t)R * 4); }
             /* B = 1 passes, vector 0 timed */
             for (int b = 0; b < NV; b++) {
                 double t1 = now_s(); tctx tc = {F, xs[b], tbl[b][0], lane == 0 ? tbl[b][1] : NULL, tbl[b][2], lane == 2 ? tbl[b][1] : NULL, C}; pk_parallel(nt, C, tjob, &tc);
@@ -138,5 +140,6 @@ int main(int argc, char **argv) {
     for (int L = 0; L < nl; L++) { int lane = S ? L : 1;
         printf("  lane %-4s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)\n",
                lane == 0 ? "dec" : lane == 1 ? "full" : "sgn", lane == 0 ? F->N + 2 : lane == 1 ? F->ncodes : F->N + 4, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt); }
-    pk_close(&P); return npass == nrun ? 0 : 1;
+    if (nrun == 0) fprintf(stderr, "pk_dtc: no tensors ran; refusing a vacuous pass\n");
+    pk_close(&P); return nrun > 0 && npass == nrun ? 0 : 1;
 }

@@ -66,7 +66,7 @@ static int pk_open(pk *k, const char *path) {
     if (!k->s) { fprintf(stderr, "cannot open %s\n", path); return -1; }
     char mg[4]; uint32_t ver; uint64_t sg;
     if (fread(mg, 1, 4, k->s) != 4 || memcmp(mg, "NQ2\0", 4) || rd32(k->s, &ver) || ver != 3 || rd32(k->s, &k->block)
-        || rd32(k->s, &k->entries) || rd64(k->s, &k->total) || rd64(k->s, &k->nblocks) || rd32(k->s, &k->nseg) || k->nseg == 0) {
+        || rd32(k->s, &k->entries) || rd64(k->s, &k->total) || rd64(k->s, &k->nblocks) || rd32(k->s, &k->nseg) || k->nseg == 0 || k->nseg > 4096) {
         fprintf(stderr, "%s is not a v3 stream\n", path); return -1;
     }
     for (uint32_t i = 0; i < k->nseg; i++) if (rd64(k->s, &sg)) return -1;
@@ -89,7 +89,7 @@ static int pk_open(pk *k, const char *path) {
     k->nt = nt;
     k->name = malloc(sizeof(*k->name) * (size_t)nt);
     k->b0 = malloc(8 * (size_t)nt); k->nb = malloc(8 * (size_t)nt); k->sd = malloc(8 * (size_t)nt); k->bd = malloc(8 * (size_t)nt);
-    if (!k->name || !k->b0 || !k->nb || !k->sd || !k->bd) return -1;
+    if (!k->name || !k->b0 || !k->nb || !k->sd || !k->bd) { fclose(m); free(k->name); free(k->b0); free(k->nb); free(k->sd); free(k->bd); k->name = NULL; k->b0 = k->nb = k->sd = k->bd = NULL; return -1; }
     uint64_t cur = 0;
     for (int i = 0; i < nt; i++) {
         unsigned long long b0, nb, sd, bd; unsigned blk; char kind[16];

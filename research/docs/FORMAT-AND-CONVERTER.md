@@ -153,7 +153,7 @@ All integers little-endian. Verified against the reader in `nq2-run.c`.
 | tensor count `n` | u32 | v2 and v3: the per-tensor segment table follows |
 | blocks per tensor | `n` x u64 | v2 and v3 |
 | generation id | u64 | v3: content-derived (below) |
-| flags | u32 | v3: value 1 = PQ, 2 = per-tensor block sizes, 4 = raw float16 section; 8 = a uniform U-series pack and 16 = a plus-one family pack, each with its own header and body (below) |
+| flags | u32 | v3: value 1 = PQ, 2 = per-tensor block sizes, 4 = raw float16 section; 8 = a uniform U-series pack, 16 = a plus-one family pack and 32 = a UDEC decimal family pack, each with its own header and body (below) |
 | PQ dimension | u32 | present when the PQ flag (1) is set |
 | per-tensor block sizes | `n` x u32 | present when the block-size flag (2) is set |
 | raw section | u32 count, then `count` x u32 | present when the raw flag (4) is set |
@@ -172,18 +172,20 @@ then the frame scales (float16); a raw tensor stores its float16 bytes as is.
 
 The books are float32.
 
-**Other pack families in the same container.** Two families reuse the v3
+**Other pack families in the same container.** Three families reuse the v3
 stream header up to the flags word and then follow their own layout, with no
 .nq2book:
 
 | flags | Family | Tags | Specification |
 |---|---|---|---|
-| 8 | uniform U-series | U4, U6, U8 | [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md#21-the-format) |
+| 8 | uniform U-series | U4, U6, U8, U12 | [U-PACK-4-6-8-BIT.md](U-PACK-4-6-8-BIT.md#21-the-format); the 12-bit width and its Radix-16 Split DTC lane in [UDEC-FORMAT.md](UDEC-FORMAT.md#8-the-integer-sibling-u12-and-the-radix-16-split) |
 | 16 | plus-one family | S5, S7, S9c (base code plus one signed correction bit) and the uniform controls U5, U7, U9 | [PLUS-ONE-FORMATS.md](PLUS-ONE-FORMATS.md#3-byte-layout-and-container) |
+| 32 | UDEC decimal family | UDEC8, UDEC12, UDEC16 | [UDEC-FORMAT.md](UDEC-FORMAT.md) |
 
 The U-series reader requires flags 8 and refuses plus-one files (tested), and
-the plus-one reader requires flags 16. The codebook tools in this guide do not
-read either family.
+the plus-one reader requires flags 16. The UDEC reader requires flags 32 and
+shares the uniform family's header layout field for field. The codebook tools
+in this guide do not read any of these families.
 
 ## Pack identity
 

@@ -206,11 +206,14 @@ static int shard_open(Shard *sh, const char *path)
         uint64_t end = strtoull(comma + 1, NULL, 10);
         if (sh->n_tensors == cap) {
             cap *= 2;
-            sh->tensors = (TensorInfo *)realloc(
+            TensorInfo *nt = (TensorInfo *)realloc(
                 sh->tensors, sizeof(TensorInfo) * cap);
+            if (!nt) { free(hdr); return -1; }
+            sh->tensors = nt;
         }
         TensorInfo *t = &sh->tensors[sh->n_tensors++];
         t->name = (char *)malloc(strlen(key) + 1);
+        if (!t->name) { free(hdr); return -1; }
         strcpy(t->name, key);
         t->dtype = dtype;
         t->count = count;
@@ -467,7 +470,9 @@ int main(int argc, char **argv)
             uint64_t nb = t->count / block;
             if (n_rows == cap_rows) {
                 cap_rows = cap_rows ? cap_rows * 2 : 512;
-                rows = (Row *)realloc(rows, sizeof(Row) * cap_rows);
+                Row *nr = (Row *)realloc(rows, sizeof(Row) * cap_rows);
+                if (!nr) { fprintf(stderr, "out of memory\n"); return 1; }
+                rows = nr;
             }
             Row *r = &rows[n_rows++];
             r->name = t->name;

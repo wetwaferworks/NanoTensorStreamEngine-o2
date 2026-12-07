@@ -325,6 +325,7 @@ static int shard_open_raw(const char *path, int shard_idx)
         memset(t, 0, sizeof(*t));
         memcpy(t->name, key, strlen(key) + 1);
         t->shard = shard_idx;
+        int sh_ok = 0, df_ok = 0;
         const char *dt = strstr(obj, "\"dtype\"");
         if (dt && (long)(dt - obj) < olen) {
             const char *colon = strchr(dt + 7, ':');
@@ -351,23 +352,38 @@ static int shard_open_raw(const char *path, int shard_idx)
         if (sh && (long)(sh - obj) < olen) {
             const char *lb = strchr(sh, '[');
             const char *rb = lb ? strchr(lb, ']') : NULL;
-            if (lb && rb) {
+            if (lb && rb) { sh_ok = 1;
                 char buf[128];
                 long bl = rb - lb - 1;
                 if (bl > 120) bl = 120;
                 memcpy(buf, lb + 1, bl);
                 buf[bl] = '\0';
                 uint64_t dims[4];
-                int nd = 0;
+                int nd = 0, bad = 0;
                 char *tok = strtok(buf, ", ");
                 while (tok && nd < 4) {
+                    if (tok[0] == '-' || tok[0] == '+') bad = 1;   /* strtoull accepts a sign and wraps it to a huge value */
                     dims[nd++] = strtoull(tok, NULL, 10);
                     tok = strtok(NULL, ", ");
+                }
+                if (bad || nd == 0 || dims[0] > 2147483647ull || (nd >= 2 && dims[1] > 2147483647ull)) {
+                    fprintf(stderr, "reject: tensor %s has "
+                            "an unusable shape\n", key);
+                    free(hdr);
+                    return -1;
                 }
                 if (nd == 1) { t->rows = (int)dims[0]; t->cols = 1; }
                 else if (nd >= 2) { t->rows = (int)dims[0]; t->cols = (int)dims[1]; }
                 uint64_t cnt = 1;
-                for (int i = 0; i < nd; i++) cnt *= dims[i];
+                for (int i = 0; i < nd; i++) {
+                    if (dims[i] && cnt > UINT64_MAX / dims[i]) {
+                        fprintf(stderr, "reject: tensor %s shape "
+                                "product overflows\n", key);
+                        free(hdr);
+                        return -1;
+                    }
+                    cnt *= dims[i];
+                }
                 t->count = cnt;
             }
         }
@@ -396,8 +412,14 @@ static int shard_open_raw(const char *path, int shard_idx)
                     free(hdr);
                     return -1;
                 }
-                t->byte_off = data_start + begin;
+                t->byte_off = data_start + begin; df_ok = 1;
             }
+        }
+        if (!dt || (long)(dt - obj) >= olen || !sh_ok || !df_ok) {
+            fprintf(stderr, "reject: tensor %s is missing a "
+                    "usable dtype, shape or data_offsets\n", key);
+            free(hdr);
+            return -1;
         }
         g_ndir++;
     }

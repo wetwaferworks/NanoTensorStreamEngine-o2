@@ -103,6 +103,7 @@ static void dir_add(const char *name, uint64_t count)
     if (g_ndir >= 512) return;
     TDir *t = &g_dir[g_ndir++];
     t->name = (char *)malloc(strlen(name) + 1);
+    if (!t->name) { g_ndir--; return; }
     strcpy(t->name, name);
     t->count = count;
     t->nblocks = g_block ? count / g_block : 0;
@@ -118,7 +119,7 @@ static int shard_scan(const char *path)
     uint64_t hlen = rd64(lb);
     if (hlen == 0 || hlen > (1ull << 28)) { fclose(f); return -1; }
     char *hdr = (char *)malloc(hlen + 1);
-    if (!hdr || fread(hdr, 1, hlen, f) != hlen) { fclose(f); return -1; }
+    if (!hdr || fread(hdr, 1, hlen, f) != hlen) { free(hdr); fclose(f); return -1; }
     hdr[hlen] = 0;
     const char *p = hdr;
     while (*p) {

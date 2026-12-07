@@ -348,11 +348,14 @@ static int shard_open(Shard *sh, const char *path)
                 TensorInfo *t;
                 if (sh->n_tensors == cap) {
                     cap *= 2;
-                    sh->tensors = (TensorInfo *)realloc(
+                    TensorInfo *nt = (TensorInfo *)realloc(
                         sh->tensors, sizeof(TensorInfo) * cap);
+                    if (!nt) { free(hdr); return -1; }
+                    sh->tensors = nt;
                 }
                 t = &sh->tensors[sh->n_tensors];
                 t->name = (char *)malloc(strlen(key) + 1);
+                if (!t->name) { free(hdr); return -1; }
                 strcpy(t->name, key);
                 const char *colon = strchr(dt + 7, ':');
                 const char *q1 = colon ? strchr(colon, '"') : NULL;
@@ -2424,7 +2427,9 @@ int main(int argc, char **argv)
             if (scope_weights >= budget) continue;
             if (g_n_scope == scope_cap) {
                 scope_cap *= 2;
-                g_scope = (ScopeItem *)realloc(g_scope, sizeof(ScopeItem) * scope_cap);
+                ScopeItem *ns = (ScopeItem *)realloc(g_scope, sizeof(ScopeItem) * scope_cap);
+                if (!ns) { fprintf(stderr, "out of memory\n"); return 1; }
+                g_scope = ns;
             }
             g_scope[g_n_scope].shard = &shards[s];
             g_scope[g_n_scope].tensor = ti;

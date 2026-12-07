@@ -27,7 +27,7 @@ static const char *cls_name[5] = {"mamba in_proj", "mamba out_proj", "mlp up_pro
 typedef struct { const pk_fmt *F; const float *w; int R, C, NG; uint8_t *cd; uint16_t *sc; double *err; int *bad; int *nz; } job;
 static void run_rows(void *p, long lo, long hi) {
     job *J = p; float *dec = malloc((size_t)J->C * 4);
-    if (!dec) return;
+    if (!dec) { for (long r = lo; r < hi; r++) J->bad[r] = 1; return; }   /* OOM: mark the slice bad; main refuses the run instead of shipping uninitialized codes */
     for (long r = lo; r < hi; r++) {
         const float *wr = J->w + (size_t)r * J->C;
         if (!pk_row_ok(wr, J->C)) { J->bad[r] = 1; continue; }
@@ -60,24 +60,25 @@ int main(int argc, char **argv) {
     for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
         snprintf(names[n], 160, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(t, j));
         const nemo_tensor_info *ti = nemo_find(&cp, names[n]); if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", names[n]); return 1; }
+        if (ti->ndim < 1 || ti->shape[ti->ndim - 1] < 1 || ti->shape[ti->ndim - 1] > 4294967295ull || ti->count % ti->shape[ti->ndim - 1] || ti->count / ti->shape[ti->ndim - 1] > 4294967295ull) { fprintf(stderr, "%s has an unusable shape\n", names[n]); return 1; }
         cols[n] = (uint32_t)ti->shape[ti->ndim - 1]; rows[n] = (uint32_t)(ti->count / cols[n]); cls[n] = cls_of(leaf_of(t, j)); np[n] = names[n]; n++; } }
     if (n > maxt) n = maxt;
     static pk_writer W[MAXF]; char path[MAXF][1200];
     if (!stats) for (int f = 0; f < nf; f++) {
         char suf[32]; pk_fmt_file(&F[f], suf, sizeof suf); snprintf(path[f], sizeof path[f], "%s/%s-%s.nq2", odir, nm, suf);
         if (pk_writer_begin(&W[f], path[f], &F[f], (uint32_t)n, np, rows, cols, why, sizeof why)) { fprintf(stderr, "refusing: %s\n", why); for (int g = 0; g < f; g++) pk_writer_abort(&W[g]); return 1; } }
-    FILE *T = tsv ? fopen(tsv, "w") : NULL; if (tsv && !T) { fprintf(stderr, "cannot write %s\n", tsv); return 1; }
+    FILE *T = tsv ? fopen(tsv, "w") : NULL; if (tsv && !T) { fprintf(stderr, "cannot write %s\n", tsv); if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; }
     if (T) fprintf(T, "tensor\tclass\trows\tcols\tformat\trel_l2\tzero_scale_groups\n");
     double l2d[5] = {0}, l2n[MAXF][5] = {{0}}; uint64_t cw[5] = {0}, cby[MAXF][5] = {{0}}, zg[MAXF] = {0}, tw = 0; double t0 = now_s();
     for (int i = 0; i < n; i++) {
-        const nemo_tensor_info *ti = nemo_find(&cp, names[i]); float *w = nemo_load_f32(&cp, ti); if (!w) { fprintf(stderr, "load %s failed\n", names[i]); return 1; }
+        const nemo_tensor_info *ti = nemo_find(&cp, names[i]); float *w = nemo_load_f32(&cp, ti); if (!w) { fprintf(stderr, "load %s failed\n", names[i]); if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; }
         int R = (int)rows[i], C = (int)cols[i], NG = (C + 127) / 128; double dn = 0;
         for (size_t k = 0; k < (size_t)R * C; k++) dn += (double)w[k] * w[k];
         l2d[cls[i]] += dn; cw[cls[i]] += (uint64_t)R * C; tw += (uint64_t)R * C;
         double *err = malloc((size_t)R * 8); int *bad = calloc(R, 4), *nz = calloc(R, 4);
-        if (!err || !bad || !nz) { fprintf(stderr, "out of memory\n"); return 1; }
+        if (!err || !bad || !nz) { fprintf(stderr, "out of memory\n"); if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; }
         for (int f = 0; f < nf; f++) {
-            size_t cb = (size_t)R * NG * F[f].gbytes, sb = (size_t)R * NG * 2; uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb); if (!cd || !sc) { fprintf(stderr, "out of memory\n"); return 1; }
+            size_t cb = (size_t)R * NG * F[f].gbytes, sb = (size_t)R * NG * 2; uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb); if (!cd || !sc) { fprintf(stderr, "out of memory\n"); if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; }
             memset(bad, 0, R * 4); memset(nz, 0, R * 4);
             job J = {&F[f], w, R, C, NG, cd, sc, err, bad, nz}; pk_parallel(nt, R, run_rows, &J);
             double e = 0; long z = 0; for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf weight; refusing\n", names[i], r); if (!stats) for (int g = 0; g < nf; g++) pk_writer_abort(&W[g]); return 1; } e += err[r]; z += nz[r]; }

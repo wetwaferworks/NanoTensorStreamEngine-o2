@@ -1,0 +1,153 @@
+/* u_dtc_dec.c - the UDEC Dense Tensor Compute lane (see u_dtc_sgn.c) applied to JD's decimal packs (UDEC8 / UDEC12 /
+ * UDEC16, u_dec.h), pure C CPU, with a full-table CPU lane, a Split DTC lane, and the same parity harness beside it.
+ * The packs are opened read-only ("rb") and never written.
+ *
+ * Why it applies. A UDEC code is a signed decimal count in offset binary, c in 0 .. 2*hmax with h = c - hmax, and the
+ * decoded weight is (h / step) * sd over a 128-weight group with one binary16 scale sd. For an activation x_k the
+ * full table is TF[k][c] = x_k * (c - hmax), 2*hmax + 1 entries per activation (199 / 1999 / 19999), and a group sums as
+ *     y[r] = sum_g (sd_g / step) * sum_k TF[k][c_k].
+ * But h is a count of decimal digits, h = sum over places of digit * place, so the table factors by digit place:
+ * TP[p][k*10 + d] = x_k * place_p * d for digit d in 0 .. 9, with places {10, 1} (UDEC8), {100, 10, 1} (UDEC12) or
+ * {1000, 100, 10, 1} (UDEC16): 10 * nplaces entries per activation (20 / 30 / 40) instead of 199 / 1999 / 19999.
+ * Per-code digit and sign lookups are precomputed once over c in 0 .. 2*hmax (sign = h < 0 ? -1 : +1; h == 0 has
+ * all-zero digits, so its sign never contributes), and per weight the Split DTC lane sums
+ *     sb += sgn[c] * sum_p TP[p][k*10 + dig_p[c]],      y[r] = sum_g (sd_g / step) * sb,
+ * the group scale applied once per group, exactly as in the measured Split DTC prototype. For UDEC16 the full
+ * table is 19999 entries per activation (about 508 MiB per vector at C = 6656); it is still run, but if its
+ * allocation fails the lane is reported skipped for that tensor and the Split DTC lane carries the tensor alone.
+ *   lane full    : one table TF[k][c] = x_k * (c - hmax), 2*hmax + 1 entries per activation, one lookup per weight.
+ *   lane Split DTC: TP digit-place tables, 10 * nplaces entries per activation, nplaces lookups per weight.
+ * Controls: an fp32 dense GEMV on the matrix expanded by u_dec.h's own ud_decode_row (summed per 128-weight group) and an
+ * fp64 reference on the same matrix. Per tensor PASS: each lane that ran within 1e-6 rel L2 of fp64 and of the dense
+ * control, and the B = 3 and B = 2 batched passes equal the B = 1 passes bit for bit. Rows are split over threads with
+ * no shared writes and no mutexes (pk_thr.h), so the output hash does not depend on --threads. Timings are real-world
+ * wall time, vector 0, B = 1.
+ * Build: gcc -O2 -std=gnu11 -o u_dtc_dec.exe u_dtc_dec.c -lm   (u_dec.h, the UDEC pack header, sits beside this file; the root build makes it)
+ * usage: u_dtc_dec --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]
+ * Direction by JD. Implementation by Elfie (Muse Wonder). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include "u_dec.h"
+#include "pk_thr.h"
+#define NV 3
+static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
+typedef struct { int bits, hmax, NP, NC, C; const int *places; const float *x; float *TF, *TP; } tctx;
+typedef struct { int bits, hmax, step, NP, NC, C, NG, lane, nb; const uint8_t *cd; const uint16_t *sc; const float *sg; const uint8_t *dg; const float *TF[NV], *TP[NV]; float *Y[NV]; } actx;
+typedef struct { int bits, C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
+/* tables: TF per activation (full), TP per activation (digit places, (k * NP + p) * 10 + d) */
+static void tjob(void *p, long lo, long hi) {
+    tctx *t = p;
+    for (long k = lo; k < hi; k++) { float x = t->x[k];
+        if (t->TF) for (int c = 0; c < t->NC; c++) t->TF[k * t->NC + c] = x * (float)(c - t->hmax);
+        if (t->TP) for (int pl = 0; pl < t->NP; pl++) { float base = x * (float)t->places[pl];
+            for (int d = 0; d < 10; d++) t->TP[(k * t->NP + pl) * 10 + d] = base * (float)d; } }
+}
+static void ajob(void *p, long lo, long hi) {
+    actx *X = p; int bits = X->bits, C = X->C, NG = X->NG, NP = X->NP, nb = X->nb, GB = ud_gbytes(bits);
+    for (long r = lo; r < hi; r++) {
+        float acc[NV] = {0}; const uint8_t *rowc = X->cd + (size_t)r * NG * GB;
+        for (int g = 0; g < NG; g++) {
+            float gm = up_h2f(X->sc[(size_t)r * NG + g]) / (float)X->step; float sb[NV] = {0}; const uint8_t *gp = rowc + (size_t)g * GB;
+            int n = g * UP_G + UP_G <= C ? UP_G : C - g * UP_G;
+            for (int kk = 0; kk < n; kk++) { unsigned c = ud_get(bits, gp, kk); size_t k = (size_t)g * UP_G + kk;
+                if (X->lane == 1) { const uint8_t *dp = X->dg + (size_t)c * NP; float sg = X->sg[c];
+                    for (int v = 0; v < nb; v++) { float s = 0; for (int pl = 0; pl < NP; pl++) s += X->TP[v][(k * NP + pl) * 10 + dp[pl]]; sb[v] += sg * s; }
+                } else {
+                    for (int v = 0; v < nb; v++) sb[v] += X->TF[v][k * X->NC + c];
+                }
+            }
+            for (int v = 0; v < nb; v++) acc[v] += gm * sb[v];
+        }
+        for (int v = 0; v < nb; v++) X->Y[v][r] = acc[v];
+    }
+}
+static void rjob(void *p, long lo, long hi) {
+    rctx *X = p; int C = X->C, NG = X->NG, GB = ud_gbytes(X->bits); float *w = malloc((size_t)C * 4); if (!w) { X->oom = 1; return; }
+    for (long r = lo; r < hi; r++) {
+        ud_decode_row(X->cd + (size_t)r * NG * GB, X->sc + (size_t)r * NG, C, X->bits, w);
+        for (int v = 0; v < NV; v++) { double a = 0; float d = 0; const float *x = X->X[v]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];
+            for (int k0 = 0; k0 < C; k0 += UP_G) { float s = 0; for (int k = k0; k < C && k < k0 + UP_G; k++) s += w[k] * x[k]; d += s; }
+            X->Y64[v][r] = a; X->YD[v][r] = d; }
+    }
+    free(w);
+}
+static double rel64(const float *a, const double *r, size_t n) { double e = 0, d = 0; for (size_t i = 0; i < n; i++) { double t = a[i] - r[i]; e += t * t; d += r[i] * r[i]; } return sqrt(e / (d > 0 ? d : 1)); }
+static double relf(const float *a, const float *b, size_t n) { double e = 0, d = 0; for (size_t i = 0; i < n; i++) { double t = (double)a[i] - b[i]; e += t * t; d += (double)b[i] * b[i]; } return sqrt(e / (d > 0 ? d : 1)); }
+static uint64_t g_rs;   /* same activation generator as pk_dtc: seeded by the tensor name */
+static float frand(void) { uint64_t z = (g_rs += 0x9e3779b97f4a7c15ull); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull; z = (z ^ (z >> 27)) * 0x94d049bb133111ebull; z ^= z >> 31; return (float)((z >> 11) * (1.0 / 9007199254740992.0)) * 2.f - 1.f; }
+static void *xm(size_t n) { void *p = malloc(n); if (!p) { fprintf(stderr, "out of memory\n"); exit(1); } return p; }   /* harness allocations: fail loudly, never dereference NULL */
+int main(int argc, char **argv) {
+    const char *pkp = NULL; int nt = 4, only = -1, maxt = 1 << 30;
+    for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--pack") && i + 1 < argc) pkp = argv[++i]; else if (!strcmp(argv[i], "--threads") && i + 1 < argc) nt = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) only = atoi(argv[++i]); else if (!strcmp(argv[i], "--max-tensors") && i + 1 < argc) maxt = atoi(argv[++i]);
+        else { fprintf(stderr, "usage: u_dtc_dec --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
+    if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
+    ud_pack P; char why[512]; if (ud_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    int bits = P.bits, hmax = ud_hmax(bits), step = ud_step(bits), NP = ud_nplaces(bits), NC = 2 * hmax + 1, NE = 10 * NP;
+    int places[4] = {0, 0, 0, 0}; for (int pl = 0, pw = 1; pl < NP; pl++) { places[NP - 1 - pl] = pw; pw *= 10; }
+    /* per-code digit and sign lookups, built once over c in 0 .. 2*hmax and shared by every vector and tensor */
+    float *lsg = malloc((size_t)(unsigned)NC * sizeof(float)); uint8_t *ldg = malloc((size_t)(unsigned)NC * (unsigned)NP);
+    if (!lsg || !ldg) { fprintf(stderr, "out of memory building the digit lookups\n"); free(lsg); free(ldg); ud_close(&P); return 1; }
+    for (int c = 0; c < NC; c++) { int h = c - hmax, a = h < 0 ? -h : h; lsg[c] = h < 0 ? -1.f : 1.f;
+        for (int pl = 0; pl < NP; pl++) ldg[(size_t)c * NP + pl] = (uint8_t)((a / places[pl]) % 10); }
+    printf("u_dtc_dec: UDEC%d pack, generation %016llx, %u tensors, threads %d; table entries per activation: full %d, Split DTC %d (%d places x 10); controls: fp64 reference + fp32 dense (ud_decode_row)\n",
+           bits, (unsigned long long)P.gen, P.n, nt, NC, NE, NP);
+    if (bits == 16) printf("  note: the UDEC16 full table is %d entries per activation, %.1f MiB per vector at C = 6656; if that allocation fails the full lane is skipped per tensor and the Split DTC lane runs alone\n",
+                           NC, (double)NC * 6656 * 4 / 1048576.0);
+    int npass = 0, nrun = 0, lrun[2] = {0, 0}, lskip[2] = {0, 0}; double worst[2] = {0, 0}, worstd[2] = {0, 0}, tb[2] = {0, 0}, ta[2] = {0, 0}; uint64_t H[2] = {UP_FNV0, UP_FNV0};
+    for (uint32_t i = 0; i < P.n && nrun < maxt; i++) {
+        if (only >= 0 && (int)i != only) continue;
+        const ud_tensor *T = &P.t[i]; int R = (int)T->rows, C = (int)T->cols, NG = (int)T->ngr;
+        if ((uint32_t)NG != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)R * NG * ud_gbytes(bits) || T->sbytes != (uint64_t)R * NG * 2) { fprintf(stderr, "%s: sizes do not match its shape\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
+        uint8_t *cd; uint16_t *sc;
+        if (ud_read_tensor(&P, T, &cd, &sc)) { fprintf(stderr, "%s: read failed\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
+        float *xs[NV]; double *y64[NV]; float *yd[NV]; g_rs = up_fnv(UP_FNV0, T->name, strlen(T->name));
+        rctx RC = {bits, C, NG, cd, sc, {0}, {0}, {0}};
+        for (int v = 0; v < NV; v++) { xs[v] = xm((size_t)C * 4); for (int k = 0; k < C; k++) xs[v][k] = frand(); y64[v] = xm((size_t)R * 8); yd[v] = xm((size_t)R * 4); RC.X[v] = xs[v]; RC.Y64[v] = y64[v]; RC.YD[v] = yd[v]; }
+        pk_parallel(nt, R, rjob, &RC);
+        if (RC.oom) { fprintf(stderr, "%s: out of memory in the reference pass\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
+        int ok = 1; char line[1024]; int lp = snprintf(line, sizeof line, "%3u %-44s %6dx%-6d", i, T->name, R, C);
+        for (int L = 0; L < 2; L++) {   /* L 0 = full, L 1 = Split DTC */
+            float *TFv[NV], *TPv[NV], *y1[NV], *yb[NV]; int skipped = 0;
+            for (int v = 0; v < NV; v++) { TFv[v] = L ? NULL : malloc((size_t)C * NC * 4); TPv[v] = L ? malloc((size_t)C * NE * 4) : NULL; y1[v] = NULL; yb[v] = NULL; if (L ? !TPv[v] : !TFv[v]) skipped = 1; }
+            if (skipped) {   /* only the full table can plausibly fail; never crash, the other lane still runs */
+                for (int v = 0; v < NV; v++) { free(TFv[v]); free(TPv[v]); }
+                lskip[L]++;
+                lp += snprintf(line + lp, sizeof line - lp, "  %s lane skipped (table too large)", L ? "Split DTC" : "full");
+                continue;
+            }
+            for (int v = 0; v < NV; v++) { y1[v] = xm((size_t)R * 4); yb[v] = xm((size_t)R * 4); }
+            actx A = {bits, hmax, step, NP, NC, C, NG, L, 1, cd, sc, lsg, ldg, {0}, {0}, {0}};
+            for (int v = 0; v < NV; v++) {
+                double t1 = now_s(); tctx tc = {bits, hmax, NP, NC, C, places, xs[v], TFv[v], TPv[v]}; pk_parallel(nt, C, tjob, &tc);
+                double t2 = now_s();
+                A.nb = 1; A.TF[0] = TFv[v]; A.TP[0] = TPv[v]; A.Y[0] = y1[v]; pk_parallel(nt, R, ajob, &A); double t3 = now_s();
+                if (v == 0) { tb[L] += t2 - t1; ta[L] += t3 - t2; }
+            }
+            int binv = 1;
+            for (int B = NV; B >= 2; B--) { A.nb = B; for (int v = 0; v < B; v++) { A.TF[v] = TFv[v]; A.TP[v] = TPv[v]; A.Y[v] = yb[v]; }
+                pk_parallel(nt, R, ajob, &A); for (int v = 0; v < B; v++) if (memcmp(yb[v], y1[v], (size_t)R * 4)) binv = 0; }
+            double e64 = 0, ed = 0; for (int v = 0; v < NV; v++) { double a = rel64(y1[v], y64[v], R), d = relf(y1[v], yd[v], R); if (a > e64) e64 = a; if (d > ed) ed = d; H[L] = up_fnv(H[L], y1[v], (size_t)R * 4); }
+            if (e64 > worst[L]) worst[L] = e64;
+            if (ed > worstd[L]) worstd[L] = ed;
+            int lok = binv && e64 <= 1e-6 && ed <= 1e-6; ok &= lok; lrun[L]++;
+            lp += snprintf(line + lp, sizeof line - lp, "  %s %s B-inv %s vs fp64 %.2e vs dense %.2e", L ? "Split DTC" : "full", lok ? "PASS" : "FAIL", binv ? "bit-identical" : "DIFFERS", e64, ed);
+            for (int v = 0; v < NV; v++) { free(TFv[v]); free(TPv[v]); free(y1[v]); free(yb[v]); }
+        }
+        printf("%s  %s\n", line, ok ? "PASS" : "FAIL"); fflush(stdout);
+        npass += ok; nrun++;
+        for (int v = 0; v < NV; v++) { free(xs[v]); free(y64[v]); free(yd[v]); } free(cd); free(sc);
+    }
+    printf("RESULT UDEC%d: %d/%d PASS\n", bits, npass, nrun);
+    for (int L = 0; L < 2; L++) {
+        if (!lrun[L]) printf("  lane %-9s (%d entries): skipped on every tensor (table too large), no tensors checked\n", L ? "Split DTC" : "full", L ? NE : NC);
+        else printf("  lane %-9s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)%s\n",
+                    L ? "Split DTC" : "full", L ? NE : NC, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt, lskip[L] ? " (skipped on some tensors: table too large)" : "");
+    }
+    if (nrun == 0) fprintf(stderr, "u_dtc_dec: no tensors ran; refusing a vacuous pass\n");
+    free(lsg); free(ldg); ud_close(&P); return nrun > 0 && npass == nrun ? 0 : 1;
+}

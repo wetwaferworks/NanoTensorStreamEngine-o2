@@ -223,8 +223,8 @@ static inline int pk_open(pk_pack *P, const char *path, char *why, size_t wl) {
     memset(P, 0, sizeof *P); snprintf(P->path, sizeof P->path, "%s", path);
     FILE *f = fopen(path, "rb"); if (!f) { snprintf(why, wl, "cannot open %s", path); return -1; }
     pk_seek(f, 0, SEEK_END); P->fsize = (uint64_t)pk_tell(f); pk_seek(f, 0, SEEK_SET);
-    char mg[4], tag[4]; uint32_t ver, blk, ent, n, flags, kind, base, bits, rnum, rden, bb, gb, sfmt, aln, zc, rsv; uint64_t tw, tg;
-#define PK_RD(p, s) if (fread(p, s, 1, f) != 1) { fclose(f); pk_close(P); snprintf(why, wl, "%s: header truncated", path); return -1; }
+    char mg[4], tag[4]; uint32_t ver, blk, ent, n, flags, kind, base, bits, rnum, rden, bb, gb, sfmt, aln, zc, rsv; uint64_t tw, tg; uint64_t *gc = NULL;
+#define PK_RD(p, s) if (fread(p, s, 1, f) != 1) { fclose(f); free(gc); gc = NULL; pk_close(P); snprintf(why, wl, "%s: header truncated", path); return -1; }
 #define PK_BAD(...) do { snprintf(why, wl, __VA_ARGS__); fclose(f); pk_close(P); return -1; } while (0)   /* reason first: it may name a tensor */
     PK_RD(mg, 4); if (memcmp(mg, "NQ2\0", 4)) PK_BAD("%s: not an NQ2 stream", path);
     PK_RD(&ver, 4); PK_RD(&blk, 4); PK_RD(&ent, 4); PK_RD(&tw, 8); PK_RD(&tg, 8); PK_RD(&n, 4);
@@ -232,7 +232,7 @@ static inline int pk_open(pk_pack *P, const char *path, char *why, size_t wl) {
     if (n == 0 || n > 100000) PK_BAD("%s: tensor count %u out of range", path, n);
     if ((uint64_t)n * 8 > P->fsize) PK_BAD("%s: tensor count %u larger than the file", path, n);
     P->n = n; P->total_w = tw; P->total_g = tg; P->t = (pk_tensor *)calloc(n, sizeof(pk_tensor));
-    uint64_t *gc = (uint64_t *)calloc(n, 8); if (!P->t || !gc) PK_BAD("%s: out of memory", path);
+    gc = (uint64_t *)calloc(n, 8); if (!P->t || !gc) { free(gc); gc = NULL; PK_BAD("%s: out of memory", path); }
     for (uint32_t i = 0; i < n; i++) if (fread(&gc[i], 8, 1, f) != 1) { free(gc); PK_BAD("%s: header truncated", path); }
     PK_RD(&P->gen, 8); PK_RD(&flags, 4);
     if (flags != PK_FLAG_PLUSONE) { free(gc); PK_BAD("%s: flags %u, not a plus-one family (flag 16) pack", path, flags); }
@@ -270,6 +270,7 @@ static inline const pk_tensor *pk_find(const pk_pack *P, const char *name) { for
 /* read one tensor's codes and scales (caller frees) */
 static inline int pk_read_tensor(const pk_pack *P, const pk_tensor *T, uint8_t **codes, uint16_t **scales) {
     *codes = NULL; *scales = NULL;
+    if ((uint64_t)(size_t)T->cbytes != T->cbytes || (uint64_t)(size_t)T->sbytes != T->sbytes) return -1;   /* 32-bit size_t guard */
     uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint16_t *sc = (uint16_t *)malloc((size_t)T->sbytes);
     if (!cd || !sc) { free(cd); free(sc); return -1; }
     FILE *f = fopen(P->path, "rb"); if (!f) { free(cd); free(sc); return -1; }
@@ -316,7 +317,7 @@ static inline int pk_writer_begin(pk_writer *W, const char *path, const pk_fmt *
     if (pk_exists(W->tmp)) { snprintf(why, wl, "%s exists (an earlier write was interrupted); remove it by hand first", W->tmp); return -1; }
     W->t = (pk_tensor *)calloc(n, sizeof(pk_tensor)); W->cfnv = (uint64_t *)calloc(n, 8); W->sfnv = (uint64_t *)calloc(n, 8);
     if (!W->t || !W->cfnv || !W->sfnv) { snprintf(why, wl, "out of memory"); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
-    for (uint32_t i = 0; i < n; i++) { if (strlen(names[i]) >= sizeof W->t[i].name || !names[i][0]) { snprintf(why, wl, "tensor name length out of range"); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
+    for (uint32_t i = 0; i < n; i++) { if (!names[i] || strlen(names[i]) >= sizeof W->t[i].name || !names[i][0]) { snprintf(why, wl, "tensor name length out of range"); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
         snprintf(W->t[i].name, sizeof W->t[i].name, "%s", names[i]); W->t[i].rows = rows[i]; W->t[i].cols = cols[i]; W->t[i].ngr = (cols[i] + PK_G - 1) / PK_G; }
     W->body = pk_al(pk_hdr_size(n, W->t)); W->pos = W->body; W->gen = pk_gen_prefix(F, n, W->t);
     W->f = fopen(W->tmp, "wb+"); if (!W->f) { snprintf(why, wl, "cannot write %s", W->tmp); free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return -1; }
@@ -364,7 +365,7 @@ static inline int pk_writer_end(pk_writer *W, uint64_t *fsize, char *why, size_t
         fprintf(M, "nq2-plusone-manifest 1\nformat %s\ngeneration %016llx\nbits %d\ngroup 128\ntensors %u\n", nm, (unsigned long long)W->gen, F->bits, W->n);
         for (uint32_t i = 0; i < W->n; i++) fprintf(M, "tensor %u %s %u %u codes_fnv=%016llx scales_fnv=%016llx\n", i, W->t[i].name, W->t[i].rows, W->t[i].cols, (unsigned long long)W->cfnv[i], (unsigned long long)W->sfnv[i]);
         fprintf(M, "end\n"); fclose(M); }
-    free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; return 0;
+    free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; return 0;
 }
-static inline void pk_writer_abort(pk_writer *W) { if (W->f) { fclose(W->f); remove(W->tmp); } W->f = NULL; free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; }
+static inline void pk_writer_abort(pk_writer *W) { if (W->f) { fclose(W->f); remove(W->tmp); } W->f = NULL; free(W->t); free(W->cfnv); free(W->sfnv); W->t = NULL; W->cfnv = NULL; W->sfnv = NULL; }
 #endif

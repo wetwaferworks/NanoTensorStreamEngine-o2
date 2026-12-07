@@ -64,7 +64,7 @@ static int obj_u64s(const char *obj, const char *obj_end, const char *key,
         while (v < obj_end && (*v == ' ' || *v == ',' || *v == '\t')) v++;
         /* strtoull accepts a leading '-': refuse signs outright. */
         if (v < obj_end && (*v == '-' || *v == '+')) return -1;
-        if (*v == ']') break;
+        if (v >= obj_end || *v == ']') break;
         char *end = NULL;
         out[n++] = strtoull(v, &end, 10);
         if (end == v) return -1;

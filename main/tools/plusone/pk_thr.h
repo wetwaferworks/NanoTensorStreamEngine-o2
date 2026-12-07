@@ -20,7 +20,7 @@ static inline void pk_parallel(int nt, long n, void (*fn)(void *, long, long), v
     if (n < nt) nt = n > 0 ? (int)n : 1;
     pk_job J[64];
     int64_t N = n;
-    for (int t = 0; t < nt; t++) { J[t].fn = fn; J[t].ctx = ctx; J[t].lo = (long)(N * t / nt); J[t].hi = (long)(N * (t + 1) / nt); }
+    for (int t = 0; t < nt; t++) { J[t].fn = fn; J[t].ctx = ctx; J[t].lo = (long)(N / nt * t + (N % nt) * t / nt); J[t].hi = (long)(N / nt * (t + 1) + (N % nt) * (t + 1) / nt); }   /* same partition, computed without the N*t product that can overflow int64 for huge n */
     if (nt == 1) { fn(ctx, 0, n); return; }
 #ifdef _WIN32
     HANDLE H[64]; int live[64];

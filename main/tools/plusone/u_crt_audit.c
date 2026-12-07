@@ -93,6 +93,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--spread") && i + 1 < argc) spread = atoi(argv[++i]);
         else { fprintf(stderr, "usage: u_crt_audit (--pack FILE.nq2 | --synthetic BITS) [--max-tensors N] [--rows R] [--vectors V] [--seed S] [--spread E]\n"); return 2; }
     }
+    if (rows < 1 || nv < 1 || maxt < 1) { fprintf(stderr, "--rows, --vectors and --max-tensors must each be at least 1 (a zero-sized audit proves nothing)\n"); return 2; }
     aud T; memset(&T, 0, sizeof T); int bits = 0;
     if (syn) {
         if (syn != 4 && syn != 6 && syn != 8) { fprintf(stderr, "--synthetic wants 4, 6 or 8\n"); return 2; }

@@ -24,7 +24,7 @@
  * and counters (exit 4 on any difference). Without a usable GPU the converter says so and runs on the CPU.
  * --tensor-stride S and --row-sample N (stats only) take every S-th tensor and N evenly spaced rows of each, for cheap
  * pool statistics; the error ratios they print are estimates over that sample, and say so.
- * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name nemo9b] [--recipe R | --pool LIST]
+ * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12] [--name nemo9b] [--recipe R | --pool LIST]
  *                  [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F]
  *                  [--max-tensors N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]
  * Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX. */
@@ -117,14 +117,14 @@ int main(int argc, char **argv) {
 #else
         else if (!strcmp(a, "--no-gpu")) {} else if (!strcmp(a, "--gpu") || !strcmp(a, "--gpu-verify") || !strcmp(a, "--gpu-device") || !strcmp(a, "--no-prefetch")) { fprintf(stderr, "%s: this build has no CUDA lane (build it with accel/build-gpuconv.bat)\n", a); return 2; }
 #endif
-        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
+        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
     }
     if ((tstride > 1 || rsample > 0) && !stats) { fprintf(stderr, "--tensor-stride and --row-sample are for --stats-only (a pack must hold every row of every tensor)\n"); return 2; }
     if ((tstride > 1 || rsample > 0) && vdir) { fprintf(stderr, "--verify-against compares whole tensors; drop --tensor-stride / --row-sample\n"); return 2; }
     if (!ckpt || (!odir && !stats)) { fprintf(stderr, "need --ckpt and --out-dir (or --stats-only)\n"); return 2; }
     int B[3], nb = 0; for (const char *p = bl; *p && nb < 3;) {
         if (*p == ',') { fprintf(stderr, "empty --bits entry\n"); return 2; }
-        int v = atoi(p); if (v != 4 && v != 6 && v != 8) { fprintf(stderr, "bits must be 4, 6 or 8\n"); return 2; }
+        int v = atoi(p); if (v != 4 && v != 6 && v != 8 && v != 12) { fprintf(stderr, "bits must be 4, 6, 8 or 12\n"); return 2; }
         for (int i = 0; i < nb; i++) if (B[i] == v) { fprintf(stderr, "duplicate --bits %d\n", v); return 2; }
         B[nb++] = v; while (*p && *p != ',') p++; if (*p) p++; }
     if (nb == 0) { fprintf(stderr, "need at least one --bits width\n"); return 2; }
@@ -157,6 +157,7 @@ int main(int argc, char **argv) {
     for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
         snprintf(T[n].name, sizeof T[n].name, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(t, j));
         const nemo_tensor_info *ti = nemo_find(&cp, T[n].name); if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", T[n].name); return 1; }
+        if (ti->ndim < 1 || ti->shape[ti->ndim - 1] < 1 || ti->shape[ti->ndim - 1] > 2147483647ull || ti->count % ti->shape[ti->ndim - 1] || ti->count / ti->shape[ti->ndim - 1] > 2147483647ull) { fprintf(stderr, "%s has an unusable shape\n", T[n].name); return 1; }
         T[n].cols = (int)ti->shape[ti->ndim - 1]; T[n].rows = (int)(ti->count / (uint64_t)T[n].cols); T[n].cls = cls_of(leaf_of(t, j)); n++; } }
     if (n > maxt) { if (!stats) { fprintf(stderr, "--max-tensors needs --stats-only (a pack must hold every tensor)\n"); return 2; } n = maxt; }
     up_pack VP[3]; int vok[3] = {0};
@@ -213,7 +214,7 @@ int main(int argc, char **argv) {
         tp_lane += now_s() - tq0;
         uc_pick *pick = gres ? malloc((size_t)R * NG * sizeof(uc_pick)) : NULL; if (gres && !pick) { fprintf(stderr, "out of memory\n"); goto fail; }
 #endif
-        if (LT) { uc_lat *L = calloc(R, sizeof(uc_lat)); ljob J = {L, w, C}; pk_parallel(nt, R, run_lat, &J); uc_lat S; memset(&S, 0, sizeof S);
+        if (LT) { uc_lat *L = calloc(R, sizeof(uc_lat)); if (!L) { fprintf(stderr, "out of memory\n"); goto fail; } ljob J = {L, w, C}; pk_parallel(nt, R, run_lat, &J); uc_lat S; memset(&S, 0, sizeof S);
             for (int r = 0; r < R; r++) { S.n += L[r].n; S.zeros += L[r].zeros; for (int m = 0; m < 128; m++) S.mant[m] += L[r].mant[m]; for (int z = 0; z < 8; z++) S.lowz[z] += L[r].lowz[z]; S.groups += L[r].groups; for (int g = 0; g < 3; g++) S.grp_on_grid[g] += L[r].grp_on_grid[g]; }
             double nz = (double)(S.n - S.zeros); if (nz <= 0) nz = 1;
             fprintf(LT, "%s\t%s\t%llu\t%llu\t%d\t%.3f\t%.4f\t%.4f\t%.4f\t%.4f\t%llu\t%.5f\t%.5f\t%.5f\n", T[i].name, cls_name[T[i].cls], (unsigned long long)S.n, (unsigned long long)S.zeros, uc_lat_occupied(&S), uc_lat_entropy(&S),
@@ -334,9 +335,11 @@ int main(int argc, char **argv) {
     if (ptsv) {
         int i4 = -1, i6 = -1, i8 = -1; for (int b = 0; b < nb; b++) { if (B[b] == 4) i4 = b; if (B[b] == 6) i6 = b; if (B[b] == 8) i8 = b; }
         FILE *P = fopen(ptsv, "w");
+        int *lev = (P && i4 >= 0 && i6 >= 0) ? calloc(n, sizeof(int)) : NULL;
         if (!P || i4 < 0 || i6 < 0) { fprintf(stderr, "--price-mixed needs --bits with 4 and 6 (and 8 for the last rungs)\n"); if (P) fclose(P); }
+        else if (!lev) { fprintf(stderr, "out of memory\n"); fclose(P); }
         else {
-            int *lev = calloc(n, sizeof(int)); double bytes = 0, err = 0, d = 0; for (int i = 0; i < n; i++) { bytes += tbytes[i4][i]; err += tsse[i4][i]; } for (int c = 0; c < 5; c++) d += l2d[c];
+            double bytes = 0, err = 0, d = 0; for (int i = 0; i < n; i++) { bytes += tbytes[i4][i]; err += tsse[i4][i]; } for (int c = 0; c < 5; c++) d += l2d[c];
             double b0 = bytes; fprintf(P, "step\ttensor\tfrom\tto\tbytes\tbytes_vs_all_u4\tweight_rel_l2\n0\t-\t-\t-\t%.0f\t1.0000\t%.6f\n", bytes, sqrt(err / d));
             for (int s = 1;; s++) {
                 int bi = -1, bt = 0; double best = 0;
