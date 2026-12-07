@@ -1,0 +1,5 @@
+verify mode 0 chunk 1048576 ring 8388608: 270 chunks (270 main, 0 mirror), 231.6 MB, 3 passes: 0 byte mismatches, 0 order/tag errors -> PASS
+verify mode 0 chunk 4206592 ring 25165824: 64 chunks (64 main, 0 mirror), 129.0 MB, 2 passes: 0 byte mismatches, 0 order/tag errors -> PASS
+verify mode 1 chunk 1048576 ring 8388608: 282 chunks (125 main, 157 mirror), 239.7 MB, 3 passes: 0 byte mismatches, 0 order/tag errors -> PASS
+verify mode 2 chunk 2097152 ring 16777216: 118 chunks (83 main, 35 mirror), 167.0 MB, 2 passes: 0 byte mismatches, 0 order/tag errors -> PASS
+verify: ALL PASS
