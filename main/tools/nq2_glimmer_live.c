@@ -2163,7 +2163,7 @@ int main(int argc, char **argv) {
             }
             if (!gs_on) printf("gpu-stream: not running; resident lane and CPU path as usual\n");
         }
-        if (!gs_on) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
+        if (!gs_on && g_fused) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
         /* No mixing: a run never uses two sequences in one forward pass. --gpu-stream repeats
          * Lane 1 on the GPU (set and self-tested in gs_engine_setup), and so does the resident
