@@ -240,6 +240,7 @@ struct gs_ctx {
     uint64_t *hostk; int nhostk;               /* matrices known to come from the RAM tier (not in the plan) */
     grd_chunk fifo[GS_RING_N]; long long qh, qt;   /* chunks taken, copy queued, ring space not yet released */
     long long n_resync, st_reads; uint64_t st_main, st_mirror;
+    _Atomic int rd_drop;                       /* set by gs_selftest: the reader thread closes its one-shot reader before the next request */
     char rd_why[256];
     char *pack_path;
 #endif
@@ -577,6 +578,12 @@ static void *gs_reader(void *arg) {
         if (pick < 0) { GS_REAP(s); gs_relax(&spins); continue; }
         spins = 0;
         gs_slot *L = &s->sl[pick];
+#ifdef NQ2_GREADER
+        /* after a self-test, start the engine's plan fresh: close the self-test's one-shot reader here,
+         * on the thread that owns it, so the first real sweep opens the cyclic plan without a re-sync
+         * (Keyes's review L2). The flag is stored before the request, so it is seen here first. */
+        if (atomic_exchange_explicit(&s->rd_drop, 0, memory_order_acq_rel)) gs_rd_stop(s);
+#endif
         L->err = gs_load_slot(s, L);
         atomic_store_explicit(&L->state, SL_LANDED, memory_order_release);
     }
@@ -698,6 +705,10 @@ static int gs_sweep_impl(gs_ctx *s, const gs_mat *mats, int nm, const float *con
     if (!s || nm < 1 || nm > GS_MAXM) return -1;
     int cols = mats[0].cols;
     for (int m = 0; m < nm; m++) if (mats[m].cols != cols || cols % UP_G || mats[m].rows < 1) return -2;
+    {   /* refuse what gs_run cannot take (its tile-of-1 test) before anything is streamed (Keyes's review M2) */
+        size_t R = 0; for (int m = 0; m < nm; m++) if (mats[m].ys) R += (size_t)mats[m].rows;
+        if (R && nv >= 1 && (R > s->ycap || (size_t)cols > s->xcap)) return -2;
+    }
     int ri[GS_MAXM]; gs_mat st[GS_MAXM]; int ns = 0;
     for (int m = 0; m < nm; m++) { ri[m] = force ? -1 : gs_find_res(s, &mats[m]); if (ri[m] < 0) st[ns++] = mats[m]; }
     gs_slot *L = NULL; int cur = -1;
@@ -1130,6 +1141,9 @@ int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl) {
         free(cb); free(sb);
     }
     long long mis = h2f_bad + edge_bad + real_bad;
+#ifdef NQ2_GREADER
+    atomic_store_explicit(&s->rd_drop, 1, memory_order_release);   /* L2: see gs_reader */
+#endif
     if (mis)
         snprintf(why, wl, "self-test FAIL%s%s: fp16 %lld of 65536 differ, edge %lld of %lld differ (first %s row %d vec %d: gpu %08x c %08x), real chunk %lld of %lld differ",
                  canary ? " (canary tree)" : "", s->dtc ? " [DTC Lane 1]" : "", h2f_bad, edge_bad, edge_n, eshape, er, ev, eg, ec, real_bad, real_n);

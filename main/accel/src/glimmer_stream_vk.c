@@ -404,6 +404,14 @@ static int gv_sweep_impl(gsv_ctx *s, const gs_mat *mats, int nm, const float *co
     if (!s || nm < 1 || nm > GV_MAXM) return -1;
     int cols = mats[0].cols;
     for (int m = 0; m < nm; m++) if (mats[m].cols != cols || cols % UP_G || mats[m].rows < 1) return -2;
+    {   /* refuse what gv_run cannot take (its tile-of-1 and group-count tests) before anything is streamed (Keyes's review M2) */
+        size_t R = 0;
+        for (int m = 0; m < nm; m++) if (mats[m].ys) {
+            R += (size_t)mats[m].rows;
+            if (((size_t)mats[m].rows * 8 + GV_WG - 1) / GV_WG > s->max_groups) return -2;
+        }
+        if (R && nv >= 1 && (R > s->ycap || (size_t)cols > s->xcap)) return -2;
+    }
     int ri[GV_MAXM]; gs_mat st[GV_MAXM]; int ns = 0;
     for (int m = 0; m < nm; m++) { ri[m] = force ? -1 : gv_find_res(s, &mats[m]); if (ri[m] < 0) st[ns++] = mats[m]; }
     gv_slot *L = NULL; int cur = -1;

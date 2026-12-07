@@ -43,3 +43,17 @@ vector (5 to 20 MB), read 4 bytes at a random code-indexed address per 1-byte we
 for up to 64 tile vectors. (d) The stream path is disk and PCIe bound (26.9 GB per token through about 3.5 GB of VRAM), so shader ALU matters only for
 resident layers. Better uses of effort, if the shader ever shows up in a profile: a multiply that knows level has 8 significant bits and is never inf
 or NaN, and decoding x once per workgroup into shared memory (all 32 rows use the same x) instead of once per weight per thread.
+## Keyes's review (KEYES-LANE1-REVIEW-2026-12-07), Seven's items
+- M2 (fixed, CUDA and Vulkan): gs_sweep_impl and gv_sweep_impl now refuse a sweep that gs_run / gv_run cannot take (output rows over the Y buffer
+  at a tile of 1, cols over the X buffer, and on Vulkan the workgroup-count limit) before anything is requested or streamed. The checks in the run
+  functions stay as a backstop. Performance only; no bits change. Keyes flagged Vulkan; the CUDA driver had the same late check, so both are fixed.
+- L2 (fixed, CUDA reader flavour): gs_selftest now sets a flag at its end; the reader thread, which owns the reader, closes the self-test's one-shot
+  reader before it serves the next request, so the first real sweep opens the cyclic plan fresh and the re-sync count does not count the self-test.
+  The plan was never consumed in a way that could change bits: gs_rd_align already re-opens the plan at the matching entry. grd_seek is not needed.
+  The Vulkan driver has no plan reader yet (its interim reader serves requests by offset), so nothing to do there until Keyes's reader is wired in.
+- M3 (not fixed by me: outside my files): the resident tail is glimmer_resident.c (357f33d) and its start-up is in nq2_glimmer_live.c (:2116),
+  both Cortana's. Keyes's suggestion is right: after gr_set_dtc(g_gr, 1), run a small compare (a few rows of a resident layer through the Lane 1
+  kernel against u8f_dot, the table-free CPU Lane 1) and on any difference set the lane back and force --no-dtc for the run; and skip the resident
+  Lane 1 when the stream driver's Lane 1 self-test has just failed on the same device. I can write that compare as a gr_* function if Cortana wants it.
+- L5 (note): NaN results agree by class, not bits. Vulkan gives 0x7FC00000, CUDA 0x7FFFFFFF, x86 0xFFC00000. A healthy run has no NaN; if one
+  appears, CPU and GPU hashes differ even though the lanes agree.
