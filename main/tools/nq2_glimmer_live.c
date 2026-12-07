@@ -115,9 +115,9 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include "win_pread.h"     /* pread() and binary-mode open() on Windows */
-#include "ntse_prefix.h"    /* checksum, atomic file replace and prefix matching for the saved conversation */
-#include "ntse_speed.h"     /* the speed-up defaults and their off switches, shared by every NTSE engine */
 #endif
+#include "ntse_prefix.h"    /* checksum, atomic file replace and prefix matching for the saved conversation (every platform) */
+#include "ntse_speed.h"     /* the speed-up defaults and their off switches, shared by every NTSE engine (every platform) */
 #include <pthread.h>
 
 #include "plusone/u_pack.h"
@@ -1314,7 +1314,7 @@ static void rr_setup(model *M) {
     const long long fpbuf = (long long)fpt * FP_SLOTS * (long long)(FP_CBYTES + FP_SBYTES);
     const long long floor_b = 1536ll << 20, margin = (384ll << 20) + fpbuf;
     long long budget = g_ram_mb > 0 ? g_ram_mb << 20 : (avail > floor_b + margin ? avail - floor_b - margin : 0);
-    if (g_ram_mb > 0 && avail >= 0 && avail - budget < floor_b) budget = avail > floor_b ? avail - floor_b : 0;
+    if (g_ram_mb > 0 && avail >= 0 && avail - budget < floor_b + fpbuf) budget = avail > floor_b + fpbuf ? avail - floor_b - fpbuf : 0;   /* the CPU read buffers are allocated later; keep the floor with them */
     double t0 = now_s(); long long used = 0; int layers = 0, first = -1, last = -1;
     char nm[160];
     for (int L = LAYERS - 1; L >= 0 && g_nrrmap + 8 <= GRMAP_MAX; L--) {
