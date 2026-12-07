@@ -2,6 +2,24 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-07: the UDEC decimal family (unreleased)
+
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. Full specification and every figure: [docs/UDEC-FORMAT.md](research/docs/UDEC-FORMAT.md).
+
+**Added**
+- **The UDEC family (design by JD, implementation by Elfie).** JD's decimal number format in three widths: UDEC8 (±9.9, steps of 0.1, 199 levels), UDEC12 (±9.99, steps of 0.01, 1,999 levels), UDEC16 (±99.99, steps of 0.01, 19,999 levels). Groups of 128 with one binary16 scale per group, in the `.nq2` v3 container under family flag 32, header layout shared field for field with the uniform family. `main/tools/plusone/u_dec.h` carries the quantizers, decoders, container reader and deep check; the family table in [FORMAT-AND-CONVERTER.md](research/docs/FORMAT-AND-CONVERTER.md) gains flag 32.
+- **Converter.** `main/tools/plusone/nq2_udec_conv.c`: a bf16 checkpoint (Glimmer or Nemo enumeration, mirroring the existing converters) or an existing uniform U pack (`--from-pack`) becomes UDEC8/12/16 packs, with manifests and per-tensor rel L2 receipts in the house style.
+- **Checker.** `pk_check` dispatches on the container flags word and deep-checks UDEC packs (payload legality: codes within the count range, padding and zero-scale groups at the zero code, finite non-negative scales; generation hash recomputed) alongside the plus-one family.
+- **Engine.** `nq2_glimmer_infer` accepts a UDEC pack through `--pack` (family chosen from the flags word) and in `validate` through `--packdec12` / `--packdec16`. The bf16 and uniform paths are untouched.
+- **Digit-split DTC lane.** `main/tools/plusone/u_dtc_dec.c`: Dense Tensor Compute for UDEC packs with the table factored by decimal digit place (20 / 30 / 40 entries per activation instead of 199 / 1,999 / 19,999), under the same parity discipline as `u_dtc_sgn.c`, plus the full-table lane as its control.
+- **Tests.** `u_dec_test` (every representable value round-trips at all three widths, container round-trip through `ud_open` + `ud_deep_check`, fidelity and build-cost measurements) is built by the plusone Makefile, and `make check` now also runs it, `pk_check` and the `u_dtc_dec` parity battery on synthetic UDEC12 and UDEC16 packs.
+
+**Measured** (bench VM, AMD EPYC 9D25, real weights: 512 × 4,096 bf16 values from a Nemotron Omni audio-encoder tensor)
+- Fidelity, relative L2: U8 0.006828, UDEC8 0.008757 (the 1.28× levels ratio, exactly), UDEC12 0.000871, UDEC16 0.000095.
+- Against bf16 itself, on a full-precision synthetic signal (1,048,576 seeded Gaussian samples): bf16 round trip 0.001654, UDEC12 0.000822, UDEC16 0.000089; UDEC16's conversion error is 18.6× below bf16's own round-trip noise on the same signal.
+- Digit-split DTC (prototype harness, UDEC12): table build 47–70 µs per vector against 303–370 µs for the U8 full table; table memory 0.76 MiB per vector at C = 6656 against 6.50 MiB; build+apply sweep 145–149 Mw/s, the best of any table lane measured; raw apply a tie with the U8 lanes. The production lane passes its parity battery at all three widths (worst 5.19e-07 against the 1e-6 line).
+- The honest costs are in the spec: the decimal count uses 199 of 256 codes at 8 bits, 1,999 of 4,096 at 12, 19,999 of 65,536 at 16; UDEC16 at 16.125 bits per weight does not compress against bf16. The UDEC12 Glimmer model-agreement battery was still running at this entry's writing; no lossless claim is made for any UDEC width.
+
 ## 2026-12-04: release 0.3.0, build 0003 (repository restructure, Glimmer support, full GSM8K U4)
 
 **Release identity:** release version 0.2.0 → 0.3.0, rolling build counter 0002 → 0003 (Build 0003), and git tag v0.3.0. Tag correction, recorded 2026-12-04: v0.3.0 is the first git tag this repository has carried. The 0.1.0 and 0.2.0 releases were never tagged, so the tag transitions named in the older entries below did not occur; those entries are left as written and this note corrects them.
