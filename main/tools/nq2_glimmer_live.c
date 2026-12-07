@@ -268,6 +268,12 @@ static int gr_handle_of(const void *ut) {
     for (int i = 0; i < g_ngrmap; i++) if (g_grmap_ut[i] == ut) return g_grmap_h[i];
     return -1;
 }
+/* drafted-token checking (see generate) and the sealed-block KV file */
+#define SPEC_MAX 8
+static int g_spec = 4;               /* --spec K: draft up to K tokens from the chat itself; --no-spec = 0 */
+static int g_all_logits = 0;         /* forward_pass: logits for every processed position */
+static float *g_spec_logits[SPEC_MAX + 1];
+static long long g_spec_tried = 0, g_spec_taken = 0, g_spec_passes = 0;
 
 
 typedef struct {
@@ -1138,6 +1144,24 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
         }
     }
     if (g_upto < LAYERS) { free(xs); free(ys); free(ysb); free(scores); return 0; }
+    /* drafted-token check: final norm + lm_head for every position of this
+     * pass (each row of lm_head is computed exactly as for one position) */
+    if (g_all_logits && np == 1 && g_upto >= LAYERS) {
+        prompt_t *P = &ps[0]; int n = P->t1 - P->t0;
+        const float *xa[SPEC_MAX + 1]; float *ya[SPEC_MAX + 1];
+        for (int i = 0; i < n; i++) {
+            int t = P->t0 + i;
+            rmsnorm(P->x + (size_t)t * HID, M->n_final, P->h + (size_t)t * HID, HID, EPS_PRE);
+            if (!g_spec_logits[i]) g_spec_logits[i] = (float *)malloc(VOCAB * sizeof(float));
+            xa[i] = P->h + (size_t)t * HID; ya[i] = g_spec_logits[i];
+        }
+        gemm(&g_lmhead, xa, ya, n);
+        for (int i = 0; i < n; i++)
+            for (int v = 0; v < VOCAB; v++) { double z = ya[i][v] * OUT_MULT; ya[i][v] = (float)(SOFT_CAP * tanh(z / SOFT_CAP)); }
+        memcpy(P->logits, ya[n - 1], VOCAB * sizeof(float));
+        free(xs); free(ys); free(ysb); free(scores);
+        return 0;
+    }
     /* final norm + lm_head for each prompt's last processed position */
     for (int p = 0; p < np; p++) {
         prompt_t *P = &ps[p];
@@ -1286,29 +1310,72 @@ static void print_top5(const char *tag, prompt_t *P, const gtok *T) {
     printf("\n");
 }
 
+/* Drafts without a draft model ("prompt lookup"). Glimmer has no MTP heads,
+ * so the drafts come from the chat itself: find the latest earlier place
+ * where the last token and the token just chosen appear together, and
+ * propose the tokens that followed there. All drafts are checked in one
+ * weight sweep; a draft is kept only if it is exactly the token greedy
+ * decoding picks, so the reply and every kept logit are unchanged. */
+static int is_stop(int t) { return t == 200001 || t == 200007 || t == 200008; }
+static int spec_draft(const prompt_t *P, int nx, int K, int *d) {
+    int n = P->n;
+    if (K < 1 || n < 3) return 0;
+    int a = P->ids[n - 1];
+    for (int i = n - 2; i >= 1; i--)
+        if (P->ids[i - 1] == a && P->ids[i] == nx) {
+            int c = 0;
+            for (int j = i + 1; j < n && c < K; j++) d[c++] = P->ids[j];
+            return c;
+        }
+    return 0;
+}
+static void add_text(const gtok *T, int id, char *buf, int *nb, size_t cap) {
+    int one[1] = { id }; char tb[64]; gtok_decode(T, one, 1, tb, sizeof tb);
+    size_t l = strlen(tb);
+    if ((size_t)*nb + l < cap - 1) { memcpy(buf + *nb, tb, l); *nb += (int)l; buf[*nb] = 0; }
+}
 /* greedy-generate g_gen tokens for a single prompt whose prefill is done;
  * P->n is the current length, logits hold the next-token distribution. */
 static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl) {
     char buf[1024]; int nb = 0;
     buf[0] = 0;
-    for (int s = 0; s < g_gen; s++) {
+    for (int s = 0; s < g_gen;) {
         int nx = argmax(P->logits);
         /* stop tokens: <|end_of_text|> 200001, <|eom|> 200007, <|eot|> 200008 */
-        if (nx == 200001 || nx == 200007 || nx == 200008) {
+        if (is_stop(nx)) {
             printf("  [eos at step %d: %s]\n", s, nx == 200008 ? "eot" : nx == 200007 ? "eom" : "end_of_text");
             break;
         }
         if (P->n >= P->cap || P->n >= MAXPOS) { printf("  [sequence full]\n"); break; }
-        P->ids[P->n] = nx; P->n++;
-        P->t0 = P->n - 1; P->t1 = P->n;
+        int d[SPEC_MAX], nd = g_spec > 0 ? spec_draft(P, nx, g_spec > SPEC_MAX ? SPEC_MAX : g_spec, d) : 0;
+        if (nd > g_gen - s - 1) nd = g_gen - s - 1;
+        if (nd > P->cap - P->n - 1) nd = P->cap - P->n - 1;
+        if (nd > MAXPOS - P->n - 1) nd = MAXPOS - P->n - 1;
+        if (nd < 0) nd = 0;
+        int base = P->n;
+        P->ids[base] = nx;
+        for (int i = 0; i < nd; i++) P->ids[base + 1 + i] = d[i];
+        P->t0 = base; P->t1 = base + 1 + nd;
         embed_positions(P, P->t0, P->t1);
-        if (forward_pass(M, P, 1, why, wl)) { fprintf(stderr, "forward failed: %s\n", why); return; }
-        int one[1] = { nx };
-        char tb[64]; gtok_decode(T, one, 1, tb, sizeof tb);
-        size_t l = strlen(tb);
-        if ((size_t)nb + l < sizeof buf - 1) { memcpy(buf + nb, tb, l); nb += (int)l; buf[nb] = 0; }
+        g_all_logits = nd > 0;
+        int bad = forward_pass(M, P, 1, why, wl);
+        g_all_logits = 0;
+        if (bad) { fprintf(stderr, "forward failed: %s\n", why); return; }
+        add_text(T, nx, buf, &nb, sizeof buf); s++;
+        P->n = base + 1;
+        if (nd > 0) {
+            /* g_spec_logits[i] is the next-token distribution after position base+i */
+            int acc = 0;
+            while (acc < nd && argmax(g_spec_logits[acc]) == d[acc] && !is_stop(d[acc])) acc++;
+            for (int i = 0; i < acc; i++) add_text(T, d[i], buf, &nb, sizeof buf);
+            s += acc; P->n = base + 1 + acc;
+            memcpy(P->logits, g_spec_logits[acc], VOCAB * sizeof(float));
+            g_spec_tried += nd; g_spec_taken += acc;
+        }
+        g_spec_passes++;
     }
     printf("  generated text: \"%s\"\n", buf);
+    if (g_spec > 0) printf("  drafts: %lld proposed, %lld kept, %lld weight sweeps\n", g_spec_tried, g_spec_taken, g_spec_passes);
 }
 
 int main(int argc, char **argv) {
@@ -1340,6 +1407,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--mirror-share") && i + 1 < argc) g_mirror_share = atoi(argv[++i]);
         else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
+        else if (!strcmp(a, "--spec") && i + 1 < argc) g_spec = atoi(argv[++i]);
+        else if (!strcmp(a, "--no-spec")) g_spec = 0;
         else if (!strcmp(a, "--dump-logits") && i + 1 < argc) dumplogits = argv[++i];
         else if (!mode) mode = a;
         else if (!arg) arg = a;
@@ -1386,6 +1455,7 @@ int main(int argc, char **argv) {
         g_dio = CreateFileA(pack, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
         if (g_dio != INVALID_HANDLE_VALUE) g_dio_pfd = M.pkfd;
     }
+    if (g_spec > SPEC_MAX) g_spec = SPEC_MAX;
     if (mirror && g_dio != INVALID_HANDLE_VALUE) {
         if (!same_pack_bytes(pack, mirror)) printf("mirror: %s does not match the pack (size, first or last MiB); not used\n", mirror);
         else g_dio2 = CreateFileA(mirror, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
