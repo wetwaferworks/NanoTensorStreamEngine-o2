@@ -42,7 +42,7 @@ for ($i = 0; $i -lt $bytes.Length; $i += 4) {
 [void]$sb.Append("`n};`n#endif`n")
 [IO.File]::WriteAllText("$sh\glimmer_stream_vk_spv.h", $sb.ToString())
 Set-Location "$root\main\tools"
-$flags = @('-O3', '-march=native', '-std=gnu11', '-Wall', '-Wno-misleading-indentation', '-I', '.', '-I', '..\accel\src', '-I', '..\accel\shaders', '-I', $volk, '-I', $vkh)
+$flags = @('-O3', '-march=native', '-ffp-contract=off', '-std=gnu11', '-Wall', '-Wno-misleading-indentation', '-I', '.', '-I', '..\accel\src', '-I', '..\accel\shaders', '-I', $volk, '-I', $vkh)
 & gcc @flags -c -o "$out\volk.o" "$volk\volk.c" *> "$out\build-volk.txt"
 $rc1 = $LASTEXITCODE
 & gcc @flags -c -o "$out\glimmer_stream_vk.o" ..\accel\src\glimmer_stream_vk.c *> "$out\build-obj.txt"

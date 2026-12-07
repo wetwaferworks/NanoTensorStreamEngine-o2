@@ -8,7 +8,7 @@ Set-Location "$root\main\tools"
 & gcc -O3 -march=native -std=gnu11 -I . -I plusone -o "$bld\test_u8_dtc_fast.exe" test_u8_dtc.c -lm -lpthread *>> $log; "test_u8_dtc_fast build exit $LASTEXITCODE" | Add-Content $log
 & gcc -O3 -march=native -std=gnu11 -ffp-contract=off -I . -I plusone -o "$bld\test_u8_dtc.exe" test_u8_dtc.c -lm -lpthread *>> $log; "test_u8_dtc (contract off) build exit $LASTEXITCODE" | Add-Content $log
 Set-Location "$root\main\accel"
-& gcc -O3 -march=native -std=gnu11 -I ..\tools -I src -o "$bld\test_glimmer_resident.exe" tests\test_glimmer_resident.c src\glimmer_resident.c -lm *>> $log; "test_glimmer_resident build exit $LASTEXITCODE" | Add-Content $log
+& gcc -O3 -march=native -ffp-contract=off -std=gnu11 -I ..\tools -I src -o "$bld\test_glimmer_resident.exe" tests\test_glimmer_resident.c src\glimmer_resident.c -lm *>> $log; "test_glimmer_resident build exit $LASTEXITCODE" | Add-Content $log
 foreach ($t in 'test_u8_dtc_fast','test_u8_dtc') {
   "== $t --fuzz 300" | Add-Content $log; & "$bld\$t.exe" --fuzz 300 *>> $log
   "== $t --synthetic" | Add-Content $log; & "$bld\$t.exe" --synthetic *>> $log
