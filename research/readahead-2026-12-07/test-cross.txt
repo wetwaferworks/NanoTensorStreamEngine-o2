@@ -1,0 +1,12 @@
+gpu-stream: NVIDIA GeForce RTX 3050 Ti Laptop GPU, lm_head streamed, 0 whole layers resident (none), 2 slots x 270.5 MB, ring 256 MB pinned, 0.60 GB VRAM used of 3.46 GB free; self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path); reader: interim (one read at a time)
+gpu-stream-vk: NVIDIA GeForce RTX 3050 Ti Laptop GPU (Vulkan 1.4, NVIDIA 621.47), copies on a transfer queue (reader thread), lm_head streamed, 0 whole layers resident (none), 2 slots x 270.5 MB, ring 256 MB host-visible, 0.60 GB VRAM used of 2.84 GB free (budget); self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, denormal stress 5184 outputs equal (33 denormal), real chunk 1024 outputs equal (async path)
+CUDA self-test (lane 0): self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path)
+Vulkan self-test (lane 0): self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, denormal stress 5184 outputs equal (33 denormal), real chunk 1024 outputs equal (async path)
+lane 0 sweeps (layers 0 and 51, engine groups, nv 1 and 3): 495616 outputs, 0 differ CUDA vs Vulkan; hash cuda e46897327985ce27 vk e46897327985ce27
+lane 0 fuzz: 200 cases, 202105 outputs, 0 differ CUDA vs Vulkan (NaN by class); hash cuda a6dcf459e956bf96 vk 6118a2a4c9ab4b0a
+CUDA self-test (lane 1): self-test PASS [DTC Lane 1]: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path)
+Vulkan self-test (lane 1): self-test PASS [DTC Lane 1]: fp16 65536 of 65536 equal, edge 36072 outputs equal, denormal stress 5184 outputs equal (33 denormal), real chunk 1024 outputs equal (async path)
+lane 1 sweeps (layers 0 and 51, engine groups, nv 1 and 3): 495616 outputs, 0 differ CUDA vs Vulkan; hash cuda f8da35bc6d9397a2 vk f8da35bc6d9397a2
+lane 1 fuzz: 200 cases, 202105 outputs, 0 differ CUDA vs Vulkan (NaN by class); hash cuda 5625ef940454d48a vk 192661ccde9142ae
+PASS: 0 failing checks
+# cross: exit 0, ok, 28 s, BelowNormal, 2026-12-07 09:07:59 ET

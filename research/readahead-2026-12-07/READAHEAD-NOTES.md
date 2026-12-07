@@ -42,3 +42,6 @@ prefill (nv up to 64, compute per layer much longer) gain more. Data should meas
 
 ## Status 2026-12-07 07:53 ET
 Built (both backends, clean), NOT GPU-tested: GPU-BUSY-cortana.txt held the GPU from 07:11 past the 30-minute window. To test: `run-ra-gpu.ps1` (self-tests: ra-only CUDA reader + interim + Vulkan, then full CUDA, full Vulkan, cross), then `run-engine-gpu.ps1` (engine end-to-end Lane 1 hashes with read-ahead on, and the Vulkan 6c canary with the one-line fix). Both wait for other markers and hold GPU-BUSY-seven.txt.
+
+## GPU results 2026-12-07 09:00-09:26 ET (HEAD 85ff29c, exe eng-seven-ra-945fc3a)
+Self-tests PASS (CUDA reader+interim, Vulkan, cross); engine runs PASS (default, --no-readahead, cuda, vk on/off, vk canary falls back). Default run first aborted by the RAM watchdog (1405 MB free), rerun PASS. Marker released 09:25:52 ET. Logs: test-*.txt, engine-results*.txt.

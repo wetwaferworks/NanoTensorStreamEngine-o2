@@ -1,2 +1,15 @@
-waiting for other GPU-BUSY markers since 07:23:45 ET
-GAVE UP at 07:53:02 ET: GPU still held by GPU-BUSY-cortana.txt
+waiting for other GPU-BUSY markers since 09:00:59 ET
+start cuda-ra 09:00:59
+# cuda-ra: exit 0, ok, 49 s, BelowNormal, 2026-12-07 09:01:48 ET
+start cuda-interim-ra 09:01:48
+# cuda-interim-ra: exit 0, ok, 56 s, BelowNormal, 2026-12-07 09:02:45 ET
+start vk-ra 09:02:45
+# vk-ra: exit 0, ok, 60 s, BelowNormal, 2026-12-07 09:03:45 ET
+start cuda-full 09:03:45
+# cuda-full: exit 0, ok, 72 s, BelowNormal, 2026-12-07 09:04:57 ET
+start vk-full 09:04:57
+# vk-full: exit 0, ok, 153 s, BelowNormal, 2026-12-07 09:07:30 ET
+start cross 09:07:30
+# cross: exit 0, ok, 28 s, BelowNormal, 2026-12-07 09:07:59 ET
+marker released 09:07:59 ET
+both done 09:07:59 ET

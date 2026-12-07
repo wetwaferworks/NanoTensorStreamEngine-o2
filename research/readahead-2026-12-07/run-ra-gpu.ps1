@@ -3,7 +3,7 @@
 # for the whole set, BelowNormal, RAM floor and game check. Seven, 2026-12-07.
 param([string]$Deadline = '', [string]$Which = 'all')
 $root = "D:\scratch\ntse-o2-2026-12-05"; $res = "$root\research\readahead-2026-12-07"
-$pack = "C:\models-fast\glimmer30b-u8.nq2"
+$packPath = "C:\models-fast\glimmer30b-u8.nq2"
 $env:Path = "C:\msys64\ucrt64\bin;" + $env:Path
 . "$root\research\dtc-battery-seven-2026-12-07\common.ps1"
 $busy = "D:\scratch\GPU-BUSY-seven.txt"
@@ -16,12 +16,12 @@ while (@(Get-ChildItem D:\scratch\GPU-BUSY* -ErrorAction SilentlyContinue | Wher
 "Seven: read-ahead correctness runs ($Which), started $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ET, pid $PID; deleted when done" | Set-Content $busy
 try {
     $jobs = @(
-        @{ N = 'cuda-ra';         E = "$root\build\gpustream\test_glimmer_stream.exe";         A = "$pack 2600"; Env = @{ GS_RA_ONLY = '1' } },
-        @{ N = 'cuda-interim-ra'; E = "$root\build\gpustream\test_glimmer_stream_interim.exe"; A = "$pack 2600"; Env = @{ GS_RA_ONLY = '1' } },
-        @{ N = 'vk-ra';           E = "$root\build\gpustream-vk\test_glimmer_stream_vk.exe";   A = "$pack 2600"; Env = @{ GS_RA_ONLY = '1' } },
-        @{ N = 'cuda-full';       E = "$root\build\gpustream\test_glimmer_stream.exe";         A = "$pack 2600 40"; Env = @{ GS_RA_ONLY = '0'; GS_SLOT_CASES = '0' } },
-        @{ N = 'vk-full';         E = "$root\build\gpustream-vk\test_glimmer_stream_vk.exe";   A = "$pack 2600 1000"; Env = @{ GS_RA_ONLY = '0' } },
-        @{ N = 'cross';           E = "$root\build\gpustream-vk\test_gs_cross_vk.exe";         A = "$pack 900 200"; Env = @{ GS_RA_ONLY = '0' } }
+        @{ N = 'cuda-ra';         E = "$root\build\gpustream\test_glimmer_stream.exe";         A = "$packPath 2600"; Env = @{ GS_RA_ONLY = '1' } },
+        @{ N = 'cuda-interim-ra'; E = "$root\build\gpustream\test_glimmer_stream_interim.exe"; A = "$packPath 2600"; Env = @{ GS_RA_ONLY = '1' } },
+        @{ N = 'vk-ra';           E = "$root\build\gpustream-vk\test_glimmer_stream_vk.exe";   A = "$packPath 2600"; Env = @{ GS_RA_ONLY = '1' } },
+        @{ N = 'cuda-full';       E = "$root\build\gpustream\test_glimmer_stream.exe";         A = "$packPath 2600 40"; Env = @{ GS_RA_ONLY = '0'; GS_SLOT_CASES = '0' } },
+        @{ N = 'vk-full';         E = "$root\build\gpustream-vk\test_glimmer_stream_vk.exe";   A = "$packPath 2600 1000"; Env = @{ GS_RA_ONLY = '0' } },
+        @{ N = 'cross';           E = "$root\build\gpustream-vk\test_gs_cross_vk.exe";         A = "$packPath 900 200"; Env = @{ GS_RA_ONLY = '0' } }
     )
     foreach ($j in $jobs) {
         if ($Which -ne 'all' -and $Which -ne $j.N -and -not ($Which -eq 'ra' -and $j.N -like '*-ra')) { continue }
