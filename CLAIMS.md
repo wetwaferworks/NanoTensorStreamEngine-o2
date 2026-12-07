@@ -1,0 +1,11 @@
+# Claims
+
+One pen per source file. Before editing a file in this tree, add a line here with
+who holds it, since when, and why; remove the line when the work is merged.
+
+| File | Held by | Since | For |
+|------|---------|-------|-----|
+| main/tools/nq2_glimmer_live.c | Cortana | 2026-12-06 6:58 PM ET (the edits began earlier the same evening, before this file existed) | Tensor Pets speed-ups: GPU-resident weights, mirror reads, drafted tokens, sealed KV file, serve mode, RAM tier, token streaming |
+| main/accel/src/glimmer_resident.c, main/accel/src/glimmer_resident.h | Cortana | 2026-12-06 | the GPU-resident U8 lane (new files) |
+| main/accel/tests/test_glimmer_resident.c | Cortana | 2026-12-06 | its bit-identity test (new file) |
+| research/speedup-2026-12-06/ | Cortana | 2026-12-06 | scripts, probes and measurements for the speed-ups |
