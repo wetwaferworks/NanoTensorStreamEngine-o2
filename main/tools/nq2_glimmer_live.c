@@ -1561,10 +1561,25 @@ static int spec_draft(const prompt_t *P, int nx, int K, int *d) {
         }
     return 0;
 }
+/* --stream: each kept token's text is also printed at once, as "@@tok TEXT" (newline
+ * written as \n, backslash as \\), so a caller can show the reply while it grows.
+ * It only prints; what is computed, and the final report, are the same either way. */
+static int g_stream = 0;
+static void stream_piece(const char *tb) {
+    fputs("@@tok ", stdout);
+    for (const char *p = tb; *p; p++) {
+        if (*p == '\n') fputs("\\n", stdout);
+        else if (*p == '\r') fputs("\\r", stdout);
+        else if (*p == '\\') fputs("\\\\", stdout);
+        else fputc(*p, stdout);
+    }
+    fputc('\n', stdout); fflush(stdout);
+}
 static void add_text(const gtok *T, int id, char *buf, int *nb, size_t cap) {
     int one[1] = { id }; char tb[64]; gtok_decode(T, one, 1, tb, sizeof tb);
     size_t l = strlen(tb);
     if ((size_t)*nb + l < cap - 1) { memcpy(buf + *nb, tb, l); *nb += (int)l; buf[*nb] = 0; }
+    if (g_stream) stream_piece(tb);
 }
 /* greedy-generate g_gen tokens for a single prompt whose prefill is done;
  * P->n is the current length, logits hold the next-token distribution. */
@@ -1641,6 +1656,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
+        else if (!strcmp(a, "--stream")) g_stream = 1;
         else if (!strcmp(a, "--spec") && i + 1 < argc) g_spec = atoi(argv[++i]);
         else if (!strcmp(a, "--no-spec")) g_spec = 0;
         else if (!strcmp(a, "--kv-seal") && i + 1 < argc) g_kv_seal = atoi(argv[++i]);
