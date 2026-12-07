@@ -477,7 +477,7 @@ static int pack_open(pack *k, const char *path, char *why, size_t wl) {
     snprintf(mp, sizeof mp, "%s", path);
     size_t L = strlen(mp);
     if (L < 5 || strcmp(mp + L - 4, ".nq2")) { free(seg); snprintf(why, wl, "pack name must end in .nq2"); return -1; }
-    if (L - 4 + sizeof ".nq2manifest" > sizeof mp) return -1;
+    if (L - 4 + sizeof ".nq2manifest" > sizeof mp) { free(seg); return -1; }
     memcpy(mp + L - 4, ".nq2manifest", sizeof ".nq2manifest");
     FILE *m = fopen(mp, "r");
     if (!m) { free(seg); snprintf(why, wl, "manifest %s missing", mp); return -1; }

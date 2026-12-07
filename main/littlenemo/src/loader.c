@@ -242,6 +242,7 @@ float *nemo_load_f32(const nemo_checkpoint *cp, const nemo_tensor_info *t) {
     /* fseeko with off_t, never fseek with (long): long is 32-bit on
      * Windows and real shards exceed 4 GB. */
     if (fseeko(f, (off_t)t->data_off, SEEK_SET) != 0) { fclose(f); return NULL; }
+    if (t->count > SIZE_MAX / sizeof(float)) { fclose(f); return NULL; }   /* count*esz was proven at index time; count*4 was not */
     float *out = malloc((size_t)t->count * sizeof(float));
     if (!out) { fclose(f); return NULL; }
     if (t->is_bf16) {

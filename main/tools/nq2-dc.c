@@ -281,6 +281,7 @@ static int shard_open(Shard *sh, const char *path)
         int depth = 0;
         do { if (*p == '{') depth++; else if (*p == '}') depth--; p++; }
         while (*p && depth > 0);
+        const char *oend = p;   /* this entry's own end */
         char key[512];
         if (klen >= sizeof(key)) continue;
         memcpy(key, ks, klen); key[klen] = '\0';
@@ -288,7 +289,7 @@ static int shard_open(Shard *sh, const char *path)
         const char *dt = strstr(obj, "\"dtype\"");
         const char *shp = strstr(obj, "\"shape\"");
         const char *off = strstr(obj, "\"data_offsets\"");
-        if (!dt || !shp || !off) continue;
+        if (!dt || !shp || !off || dt >= oend || shp >= oend || off >= oend) continue;   /* a field past oend is the next tensor's, not this one's */
         char dbuf[8] = { 0 };
         const char *q1 = strchr(dt + 8, '"');
         if (!q1) continue;
@@ -349,11 +350,14 @@ static int shard_open(Shard *sh, const char *path)
         }
         if (sh->n_tensors == cap) {
             cap *= 2;
-            sh->tensors = (TensorInfo *)realloc(sh->tensors,
+            TensorInfo *nt = (TensorInfo *)realloc(sh->tensors,
                                                 sizeof(TensorInfo) * cap);
+            if (!nt) { free(hdr); return -1; }
+            sh->tensors = nt;
         }
         TensorInfo *t = &sh->tensors[sh->n_tensors++];
         t->name = (char *)malloc(strlen(key) + 1);
+        if (!t->name) { free(hdr); return -1; }
         strcpy(t->name, key);
         t->dtype = dtype; t->count = count;
         t->begin = begin; t->end = end;

@@ -25,7 +25,9 @@ int nemo_attn_cache_init(nemo_attn_cache *c, int n_q, int n_kv, int d,
     c->d = d;
     c->max_pos = max_pos;
     c->len = 0;
-    size_t n = (size_t)max_pos * (size_t)n_kv * (size_t)d;
+    size_t nkv_d = (size_t)n_kv * (size_t)d;
+    if ((size_t)max_pos > (SIZE_MAX / sizeof(uint16_t)) / nkv_d) return -1;
+    size_t n = (size_t)max_pos * nkv_d;
     c->k = (uint16_t *)malloc(n * sizeof(uint16_t));
     c->v = (uint16_t *)malloc(n * sizeof(uint16_t));
     if (!c->k || !c->v) {

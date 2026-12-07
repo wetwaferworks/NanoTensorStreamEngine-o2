@@ -189,7 +189,7 @@ static float *load_tensor(const char **paths, int n_paths,
         uint64_t hlen = rd64le(lb);
         if (hlen == 0 || hlen > (1ull << 28)) { fclose(f); continue; }
         char *hdr = (char *)malloc(hlen + 1);
-        if (!hdr || fread(hdr, 1, hlen, f) != hlen) { fclose(f); continue; }
+        if (!hdr || fread(hdr, 1, hlen, f) != hlen) { free(hdr); fclose(f); continue; }
         hdr[hlen] = 0;
         char pat[512];
         snprintf(pat, sizeof(pat), "\"%s\"", name);
@@ -197,14 +197,18 @@ static float *load_tensor(const char **paths, int n_paths,
         if (!hit) { free(hdr); fclose(f); continue; }
         const char *obj = strchr(hit + strlen(pat), '{');
         if (!obj) { free(hdr); fclose(f); continue; }
+        /* this entry's own end (brace walk): a field found past it is the next tensor's */
+        const char *oend = obj; { int depth = 0; do { if (*oend == '{') depth++; else if (*oend == '}') depth--; oend++; } while (*oend && depth > 0); }
         char dtype[16] = "";
-        const char *dp = strstr(obj, "\"dtype\"");
+        const char *dp = strstr(obj, "\"dtype\""); if (dp && dp >= oend) dp = NULL;
         if (dp) sscanf(dp, "\"dtype\": \"%15[^\"]\"", dtype);
         uint64_t count = 1;
-        const char *shp = strstr(obj, "\"shape\"");
+        const char *shp = strstr(obj, "\"shape\""); if (shp && shp >= oend) shp = NULL;
         if (shp) {
             const char *b = strchr(shp, '[');
+            if (b && b >= oend) b = NULL;
             const char *e = b ? strchr(b, ']') : NULL;
+            if (e && e >= oend) e = NULL;
             if (b && e) {
                 char buf[256];
                 size_t l = (size_t)(e - b - 1);
@@ -218,9 +222,10 @@ static float *load_tensor(const char **paths, int n_paths,
             }
         }
         uint64_t o0 = 0, o1 = 0;
-        const char *off = strstr(obj, "\"data_offsets\"");
+        const char *off = strstr(obj, "\"data_offsets\""); if (off && off >= oend) off = NULL;
         if (off) {
             const char *b = strchr(off, '[');
+            if (b && b >= oend) b = NULL;
             if (b) sscanf(b + 1, "%llu, %llu",
                           (unsigned long long *)&o0,
                           (unsigned long long *)&o1);
@@ -238,9 +243,9 @@ static float *load_tensor(const char **paths, int n_paths,
         }
         uint8_t *raw = (uint8_t *)malloc(nbytes);
         float *out = (float *)malloc(count * sizeof(float));
-        if (!raw || !out) { fclose(f); return NULL; }
+        if (!raw || !out) { free(raw); free(out); fclose(f); return NULL; }
         fseeko(f, (off_t)(8 + hlen + o0), SEEK_SET);
-        if (fread(raw, 1, nbytes, f) != nbytes) { fclose(f); return NULL; }
+        if (fread(raw, 1, nbytes, f) != nbytes) { free(raw); free(out); fclose(f); return NULL; }
         fclose(f);
         if (strcmp(dtype, "BF16") == 0)
             for (uint64_t i = 0; i < count; i++)
