@@ -45,7 +45,7 @@
 /* ---- one settings record an engine can fill and print ---- */
 typedef struct {
     int dtc;                 /* 0/1 */
-    const char *stream;      /* "auto", "cuda", "vk" or "off" */
+    const char *stream;      /* "auto", "cuda", "vk", "off", or "cpu-fallback" (wanted, but no backend came up) */
     int readahead;           /* 0/1 */
     int mirror_auto;         /* 0 = fixed split or no mirror */
     int cpu_chunk_mb;

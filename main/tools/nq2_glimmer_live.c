@@ -2002,6 +2002,24 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
     if (g_spec > 0) printf("  drafts: %lld proposed, %lld kept, %lld weight sweeps\n", g_spec_tried, g_spec_taken, g_spec_passes);
 }
 
+/* The one-line summary of what this run uses, printed once the run has settled it: the stream backend that
+ * actually came up, whether Lane 1 survived the pack check and the self-checks, and whether direct I/O opened. */
+static void print_speedups(int gs_on, const char *kvpath, int direct_on, int has_mirror) {
+    ntse_speed_settings ss; ntse_speed_defaults(&ss);
+    ss.dtc = g_dtc; ss.readahead = !g_no_readahead; ss.mirror_auto = has_mirror ? g_mirror_auto : 0;
+    ss.cpu_chunk_mb = (int)(g_fp_chunk >> 20); ss.reader_chunk_mb = g_rd_chunk_mb; ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = direct_on;
+    ss.stream = !g_gpu_stream || !g_gpu ? "off" : "cpu-fallback";   /* wanted, but no backend came up */
+#ifdef NQ2_GSTREAM
+    if (gs_on && g_gs) ss.stream = "cuda";
+#endif
+#ifdef NQ2_GSTREAM_VK
+    if (gs_on && g_gsv) ss.stream = "vk";
+#endif
+    (void)gs_on;
+    ss.kv = kvpath;
+    ntse_speed_print(stdout, &ss);
+}
+
 int main(int argc, char **argv) {
     const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
     const char *reffile = NULL, *dumpref = NULL, *dumplogits = NULL, *kvpath = NULL, *mirror = NULL;
@@ -2123,14 +2141,6 @@ int main(int argc, char **argv) {
 #else
     int direct_on = 0;
 #endif
-    {   /* what this run will use, in the shared one-line form (see ntse_speed.h) */
-        ntse_speed_settings ss; ntse_speed_defaults(&ss);
-        ss.dtc = g_dtc; ss.readahead = !g_no_readahead; ss.mirror_auto = g_mirror_auto;
-        ss.cpu_chunk_mb = (int)(g_fp_chunk >> 20); ss.reader_chunk_mb = g_rd_chunk_mb; ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = g_direct;
-        ss.stream = (!g_gpu_stream || !g_gpu) ? "off" : g_gs_backend == GSB_CUDA ? "cuda" : g_gs_backend == GSB_VK ? "vk" : "auto";
-        ss.kv = kvpath;
-        ntse_speed_print(stdout, &ss);
-    }
     printf("fast path: kernel %s, reads %s\n",
            !g_fused ? "original decode-then-dot" : g_avx2 ? "fused AVX2" : "fused portable C",
            !g_fused ? "original 4 MB pread blocks" : direct_on ? "direct, two in flight per thread" : "pread, one at a time per thread");
@@ -2143,8 +2153,9 @@ int main(int argc, char **argv) {
         if (M.have_pack) printf("dtc: Lane 1 is U8 only; this pack (bits %d) takes the fused path as before\n", M.pk.bits);
         g_dtc = 0;
     }
+    int gs_on = 0;
+    if (!strcmp(mode, "validate")) print_speedups(0, kvpath, direct_on, mirror != NULL);
     if (strcmp(mode, "validate")) {
-        int gs_on = 0;
 #ifdef NQ2_GREADER
         {   /* settings for the stream driver's reader, read when it opens */
             grd_opts ro; grd_default_opts(&ro);
@@ -2200,6 +2211,7 @@ int main(int argc, char **argv) {
                 gr_set_dtc(g_gr, 0); g_dtc = 0;
             } else if (bad == 0) printf("dtc: resident GPU tail on Lane 1 (rows of resident layers match the CPU Lane 1 bit for bit)\n");
         }
+        print_speedups(gs_on, kvpath, direct_on, mirror != NULL);   /* after every choice above is made */
 #ifdef NQ2_GSTREAM_VK
         /* (Vulkan repeats Lane 1 too since gsv_set_dtc: nothing to force off here.) */
         if (g_gsv) for (int i = 0; i < g_nrrmap; i++) {   /* returns -1 (ignored): the copy goes through the staging ring */
