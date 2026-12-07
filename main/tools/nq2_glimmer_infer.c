@@ -16,7 +16,9 @@
  *               is accepted the same way through plusone/u_dec.h
  *               (ud_open / ud_decode_row); --pack picks the family from the
  *               file's flags word, and validate takes --packdec12 /
- *               --packdec16 alongside --pack4/6/8.
+ *               --packdec16 alongside --pack4/6/8/12. A U12 pack (uniform,
+ *               bits = 12) decodes through the same up_decode_row path;
+ *               its width is read from the pack header, not the flag name.
  * The 209 RMSNorm gains are not in the packs (matrices-only convention);
  * they are loaded from the checkpoint in BOTH modes.
  *
@@ -73,7 +75,7 @@
  *   nq2_glimmer_infer --ckpt DIR tokenize "text"
  *   nq2_glimmer_infer --ckpt DIR [--pack FILE] [--gen N] run "prompt text"
  *   nq2_glimmer_infer --ckpt DIR [--pack FILE] [--gen N] runids 200000,954,...
- *   nq2_glimmer_infer --ckpt DIR validate [--pack4 F] [--pack6 F] [--pack8 F] [--packdec12 F] [--packdec16 F]
+ *   nq2_glimmer_infer --ckpt DIR validate [--pack4 F] [--pack6 F] [--pack8 F] [--pack12 F] [--packdec12 F] [--packdec16 F]
  * switches: --threads N (default 4), --qk-scale F, --rope half|interleaved,
  *           --gate normed|raw
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
@@ -862,7 +864,7 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
 }
 
 int main(int argc, char **argv) {
-    const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
+    const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL, *pack12 = NULL;
     const char *packd12 = NULL, *packd16 = NULL;
     const char *reffile = NULL, *dumpref = NULL;
     const char *mode = NULL, *arg = NULL;
@@ -874,6 +876,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--pack4") && i + 1 < argc) pack4 = argv[++i];
         else if (!strcmp(a, "--pack6") && i + 1 < argc) pack6 = argv[++i];
         else if (!strcmp(a, "--pack8") && i + 1 < argc) pack8 = argv[++i];
+        else if (!strcmp(a, "--pack12") && i + 1 < argc) pack12 = argv[++i];
         else if (!strcmp(a, "--packdec12") && i + 1 < argc) packd12 = argv[++i];
         else if (!strcmp(a, "--packdec16") && i + 1 < argc) packd16 = argv[++i];
         else if (!strcmp(a, "--ref") && i + 1 < argc) reffile = argv[++i];
@@ -1020,9 +1023,9 @@ int main(int argc, char **argv) {
             }
         }
         double ts;
-        const char *names[5] = { "U4", "U6", "U8", "UDEC12", "UDEC16" };
-        const char *paths[5] = { pack4, pack6, pack8, packd12, packd16 };
-        for (int w = 0; w < 5; w++) {
+        const char *names[6] = { "U4", "U6", "U8", "U12", "UDEC12", "UDEC16" };
+        const char *paths[6] = { pack4, pack6, pack8, pack12, packd12, packd16 };
+        for (int w = 0; w < 6; w++) {
             if (!paths[w]) { printf("%s: no pack given, skipped\n", names[w]); continue; }
             model MP;
             if (model_load(&MP, ckpt_dir, paths[w], why, sizeof why)) { fprintf(stderr, "%s model: %s\n", names[w], why); return 1; }
