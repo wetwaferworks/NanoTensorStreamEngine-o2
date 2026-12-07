@@ -1,0 +1,91 @@
+/* glimmer_stream.h - --gpu-stream: every U8 matrix of the Glimmer engine is
+ * multiplied on the GPU. Matrices that fit stay resident in VRAM (lm_head
+ * first, then whole layers from the last one down); the rest are streamed
+ * from the pack (or copied from the RAM tier) into staging slots, one sweep
+ * per slot, while the GPU works on the previous sweep.
+ *
+ * Bits: the kernels repeat plusone/u_fused.h's order exactly (8 lanes, a
+ * fused multiply-add per element, one fused scale multiply-add per 128-wide
+ * group, the same fixed 8-way reduction), as k_u8dot in glimmer_resident.c
+ * does. New here: the fp16 group scales are widened on the device by an
+ * exact integer copy of up_h2f, and a multi-vector variant loads each code
+ * once for a tile of up to 8 vectors without changing any (row, vector) sum.
+ * NVRTC options: --fmad=false --ftz=false --prec-div=true --prec-sqrt=true.
+ * No atomics on the GPU; every output is written by exactly one lane.
+ *
+ * Only the norms, RoPE, attention, softmax, gates, SiLU, soft-cap and argmax
+ * stay on the CPU (in the engine, unchanged). Nothing links against CUDA:
+ * nvcuda.dll and NVRTC are loaded at run time. If anything is missing, or
+ * the start-up self-test finds one differing bit, gs_setup fails and the
+ * engine keeps its existing path (the C fallback).
+ *
+ * Threads: the engine's main thread makes every gs_* call. One reader thread
+ * (interim; the I/O pipeline is Keyes's lane and replaces it) reads the pack
+ * into a pinned ring and queues the copies. Hand-off is by C11 atomics on
+ * per-slot states. No mutexes in this code.
+ *
+ * Direction: JD. Builds on Cortana's GPU tail (3718e9a, k_u8dot) on Elfie's
+ * engine and pack format. Submit/finish split and 4 KiB blocks: ideas from
+ * MFlashKV (MiniMax-AI, MIT). Implementation: Seven. */
+#ifndef GLIMMER_STREAM_H
+#define GLIMMER_STREAM_H
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct gs_ctx gs_ctx;
+
+/* One U8 matrix of a sweep, as the engine knows it. coff/soff are the pack
+ * offsets of its codes (rows x cols bytes) and fp16 scales (rows x cols/128 x 2).
+ * ramc/rams: its RAM-tier copy, or NULL. ys: nv output vectors (rows floats
+ * each), or NULL when the matrix is only named (no output wanted). */
+typedef struct {
+    uint64_t coff, soff;
+    int rows, cols;
+    const uint8_t *ramc;
+    const uint16_t *rams;
+    float **ys;
+} gs_mat;
+
+/* Open the GPU, allocate nslots staging slots (each the largest sweep of the
+ * pack), make lm_head and then whole layers from the last one down resident
+ * while they fit, start the reader and run gs_selftest.
+ * pk is a const up_pack * (plusone/u_pack.h), passed as void * so this header
+ * does not pull the pack reader in. vram_mb < 0: all free VRAM less 448 MiB.
+ * canary != 0 swaps the reduction tree in the self-test kernels (test only:
+ * the self-test must then fail). Returns 0 and *out, or -1 with why filled
+ * and *out NULL (the caller keeps its existing path). */
+int gs_setup(gs_ctx **out, const void *pk, const char *pack_path, int nslots, long long vram_mb, int canary,
+             char *why, size_t wl);
+void gs_close(gs_ctx *s);
+
+/* Pin a RAM-tier buffer so its copies run at full DMA speed. Failure is fine
+ * (returns -1; the copy still works from pageable memory). */
+int gs_host_register(gs_ctx *s, void *p, size_t n);
+
+/* The stream-path matrix-vector entry: for every m with mats[m].ys != NULL,
+ * mats[m].ys[v][r] = dot(row r of matrix m, xs[v]) for v < nv. All matrices
+ * of one call share the inputs (the same cols). Returns 0, or -1 on a CUDA
+ * or read error (the engine stops, as it does for the resident lane). */
+int gs_sweep(gs_ctx *s, const gs_mat *mats, int nm, const float *const *xs, int nv);
+
+/* The start-up self-test (gs_setup runs it): all 65,536 fp16 patterns, edge
+ * matrices and vectors against uf_dot (C and AVX2), and a real chunk of the
+ * pack through the reader, ring, copy stream and slot. Returns the number of
+ * mismatches (0 = pass) or -1 on an error; why gets a one-line report. */
+int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl);
+
+/* One line for the engine's start-up report. */
+const char *gs_describe(const gs_ctx *s);
+
+/* ---- test hooks (test_glimmer_stream.c only) ---- */
+/* Run the kernel on a host matrix (codes rows x cols, fp16 scales) through a
+ * staging slot. canary selects the swapped-tree kernels. */
+int gs_test_gemv_host(gs_ctx *s, const uint8_t *codes, const uint16_t *sc, int rows, int cols,
+                      const float *const *xs, int nv, float *const *ys, int canary);
+/* Load one matrix into a free slot through the reader with the given chunk
+ * size, then copy the slot's bytes back (codes then scales, as in the file). */
+int gs_test_roundtrip(gs_ctx *s, const gs_mat *m, size_t chunk_bytes, uint8_t *codes_out, uint16_t *sc_out);
+/* Counters: sweeps run, sweeps that found their bytes already loaded (prefetch
+ * hits), resident matrix calls. */
+void gs_test_counters(const gs_ctx *s, long long *sweeps, long long *hits, long long *resident);
+#endif

@@ -1,0 +1,9 @@
+canary in gs_setup: FIRES, setup refused, engine would fall back (self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 897 of 36072 differ (first 37x128 row 5 vec 3: gpu c49df84a c c49df846), real chunk 563 of 1024 differ)
+gpu-stream: NVIDIA GeForce RTX 3050 Ti Laptop GPU, lm_head resident, 1 whole layers resident (51-51), 2 slots x 270.5 MB, ring 256 MB pinned, 2.46 GB VRAM used of 3.46 GB free; self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path)
+canary in gs_selftest: FIRES (1460 mismatches) self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 897 of 36072 differ (first 37x128 row 5 vec 3: gpu c49df84a c c49df846), real chunk 563 of 1024 differ
+self-test again (normal tree): self-test PASS: fp16 65536 of 65536 equal, edge 36072 outputs equal, real chunk 1024 outputs equal (async path)
+lm_head: 0 of 404096 differ
+real sweeps (layers 0, 1 streamed; 2 RAM tier; 51 resident if it fit; lm_head): 2386560 outputs, 0 differ, 71 sweeps, 38 prefetch hits, 33 resident matrix calls; hash 88e8615c4392bd45
+fuzz: 1000 cases (seed 20261206), 1336803 outputs, 0 differ, 371668 NaN-class pairs (both NaN); hash 180402a550de19e2
+slot assembly: 24 cases, 0 differ
+PASS: 0 failing checks

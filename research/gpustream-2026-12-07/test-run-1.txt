@@ -1,0 +1,2 @@
+canary in gs_setup: FIRES, setup refused, engine would fall back (self-test FAIL (canary tree): fp16 0 of 65536 differ, edge 897 of 36072 differ (first 37x128 row 5 vec 3: gpu c49df84a c c49df846), real chunk 563 of 1024 differ)
+FAIL gs_setup: pack read failed (lm_head)
