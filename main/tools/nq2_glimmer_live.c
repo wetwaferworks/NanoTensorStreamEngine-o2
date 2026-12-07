@@ -1148,7 +1148,7 @@ static const char *const LAYER_MATS[8] = { "self_attn.q_proj", "self_attn.k_proj
  * bit for bit (NaN by class), with the table-free CPU Lane 1. Returns the number of differing values, or -1 if there was nothing to check. */
 static long gr_dtc_check(model *M) {
     if (!g_gr || g_ngrmap < 1 || M->pk.bits != 8) return -1;
-    long bad = 0, checked = 0; int did = 0;
+    long bad = 0; int did = 0;
     for (int i = 0; i < g_ngrmap && did < 3; i++) {
         const up_tensor *ut = (const up_tensor *)g_grmap_ut[i];
         int cols = (int)ut->cols, ng = cols / UP_G, nr = 8 < (int)ut->rows ? 8 : (int)ut->rows, nv = 2;
@@ -1167,12 +1167,13 @@ static long gr_dtc_check(model *M) {
         else for (int r = 0; r < nr; r++) {
             float o[2];
             u8f_dot(g_avx2, cb + (size_t)r * cols, sb + (size_t)r * ng, cols, (const float *const *)x, nv, o);
-            for (int v = 0; v < nv; v++) { checked++; if (memcmp(&y[v][r], &o[v], 4) && !(y[v][r] != y[v][r] && o[v] != o[v])) bad++; }
+            for (int v = 0; v < nv; v++) { if (memcmp(&y[v][r], &o[v], 4) && !(y[v][r] != y[v][r] && o[v] != o[v])) bad++; }
         }
         free(cb); free(sb); free(x[0]); free(x[1]); free(y[0]); free(y[1]); did++;
     }
     return did ? bad : -1;
-}/* lm_head first (the biggest single matrix, read every token), then whole
+}
+/* lm_head first (the biggest single matrix, read every token), then whole
  * layers from the last one down, while they fit. */
 static void gr_setup(model *M) {
     if (!g_gpu) { printf("gpu: off (--no-gpu); every matrix on the C path\n"); return; }
