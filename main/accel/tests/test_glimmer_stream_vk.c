@@ -13,6 +13,14 @@
  *    the case depends on denormals being kept).
  * 6. Slot assembly fuzz: random tensors, row counts and chunk sizes; the slot's
  *    bytes must equal the file's.
+ * 7. DTC Lane 1 (gsv_set_dtc(s, 1); runs last, so sections 1-6 and their hashes
+ *    are the old mode's, unchanged): the set/get API; the self-test in Lane 1
+ *    passes and its swapped-tree canary fires; every matrix of layer 0 and of the
+ *    last layer, nv 1 and 3, lm_head, and random-shape fuzz, against the engine's
+ *    u8t_row_c / u8t_row (tools/u8_dtc.h: the product x * level rounded, then the
+ *    add); canaries: the Lane 1 and old kernels must differ on the same inputs,
+ *    and the Lane 1 checker must reject the old kernels' outputs (it sees a
+ *    wrong summation order).
  * NaN results compare by class. Exit 0 = every check passed. Prints FNV-1a 64
  * hashes of the GPU outputs. Seven. */
 #define _FILE_OFFSET_BITS 64
@@ -28,6 +36,7 @@
 #endif
 #include "plusone/u_fused.h"
 #include "glimmer_stream_vk.h"
+#include "u8_dtc.h"
 
 static uint32_t rng = 12345u;
 static uint32_t rnext(void) { rng = rng * 1664525u + 1013904223u; return rng; }
@@ -51,6 +60,32 @@ static long long check(const uint8_t *cb, const uint16_t *sb, int rows, int cols
     }
     free(q); free(sd); free(o1); free(o2);
     return bad;
+}
+/* DTC Lane 1 reference: the engine's u8t_row (AVX2 when present) and, with do_c, u8t_row_c */
+static long long check_t(const uint8_t *cb, const uint16_t *sb, int rows, int cols, float **x, int nv, float **yg, int do_c, long long *nan_class) {
+    int ng = cols / UP_G, avx2 = uf_have_avx2(); long long bad = 0;
+    float *T = malloc(u8t_floats(cols) * 4);
+    if (!T) return (long long)rows * nv;
+    const float *tp[1] = { T };
+    for (int v = 0; v < nv; v++) {
+        u8t_build(x[v], 0, cols, T);
+        for (int r = 0; r < rows; r++) {
+            float o1 = 0.0f, o2;
+            u8t_row(avx2, cb + (size_t)r * cols, sb + (size_t)r * ng, cols, tp, 1, &o2);
+            if (do_c) u8t_row_c(cb + (size_t)r * cols, sb + (size_t)r * ng, cols, tp, 1, &o1);
+            int same = !memcmp(&o2, &yg[v][r], 4) && (!do_c || !memcmp(&o1, &yg[v][r], 4));
+            if (!same && isnanbits(&o2) && isnanbits(&yg[v][r]) && (!do_c || isnanbits(&o1))) { if (nan_class) (*nan_class)++; continue; }
+            if (!same) bad++;
+        }
+    }
+    free(T);
+    return bad;
+}
+/* values whose bits differ (both NaN counts as equal) */
+static long long ndiff(const float *a, const float *b, int n) {
+    long long d = 0;
+    for (int i = 0; i < n; i++) if (memcmp(&a[i], &b[i], 4) && !(isnanbits(&a[i]) && isnanbits(&b[i]))) d++;
+    return d;
 }
 static int read_rows(int fd, const up_tensor *u, int rows, uint8_t **cb, uint16_t **sb) {
     size_t c = (size_t)rows * u->cols, s = (size_t)rows * (u->cols / UP_G) * 2;
@@ -290,6 +325,116 @@ int main(int argc, char **argv) {
         }
         printf("slot assembly: %d cases, %d differ (copies %s)\n", cases, bad, gsv_test_threaded(s) ? "on their own queue" : "inline");
         if (bad) fails++;
+    }
+    /* 7: DTC Lane 1 */
+    {
+        int f0 = fails;
+        if (gsv_get_dtc(s) != 0 || gsv_set_dtc(s, 1) || gsv_get_dtc(s) != 1 || gsv_set_dtc(s, 2) != -1 || gsv_get_dtc(s) != 1 ||
+            gsv_set_dtc(NULL, 1) != -1 || gsv_get_dtc(NULL) != 0) { printf("FAIL: gsv_set_dtc / gsv_get_dtc\n"); fails++; }
+        gsv_set_dtc(s, 1);
+        int m = gsv_selftest(s, 0, why, sizeof why);
+        printf("Lane 1 self-test: %s\n", why); if (m != 0) fails++;
+        m = gsv_selftest(s, 1, why, sizeof why);
+        printf("Lane 1 canary (swapped tree) in gsv_selftest: %s (%d mismatches)\n", m > 0 ? "FIRES" : "DID NOT FIRE", m); if (m <= 0) fails++;
+        m = gsv_selftest(s, 0, why, sizeof why);
+        if (m != 0) { printf("FAIL: Lane 1 self-test after the canary: %s\n", why); fails++; }
+        long long souts = 0, sbad = 0, sdiff = 0, srej = 0; uint64_t hs = 1469598103934665603ull;
+        const int Ls7[2] = { 0, layers - 1 };
+        for (int li = 0; li < 2; li++) for (int k = 0; k < 8; k++) {
+            const up_tensor *u = lt(&pk, Ls7[li], k);
+            if (!u) { printf("FAIL: layer %d %s missing\n", Ls7[li], LM[k]); return 1; }
+            int rows = (int)u->rows, cols = (int)u->cols;
+            uint8_t *cb; uint16_t *sb;
+            if (read_rows(fd, u, rows, &cb, &sb)) { printf("FAIL: read\n"); return 1; }
+            for (int pass = 0; pass < 2; pass++) {
+                int nv = pass ? 3 : 1;
+                float *x[3], *y1[3], *y0[3];
+                for (int v = 0; v < nv; v++) { x[v] = malloc((size_t)cols * 4); y1[v] = malloc((size_t)rows * 4); y0[v] = malloc((size_t)rows * 4); for (int i = 0; i < cols; i++) x[v][i] = frand(); }
+                gs_mat mm = { u->coff, u->soff, rows, cols, NULL, NULL, y1 };
+                gsv_set_dtc(s, 1); int r1 = gsv_sweep(s, &mm, 1, (const float *const *)x, nv);
+                mm.ys = y0; gsv_set_dtc(s, 0); int r0 = gsv_sweep(s, &mm, 1, (const float *const *)x, nv);
+                gsv_set_dtc(s, 1);
+                if (r1 || r0) { printf("FAIL: Lane 1 sweep layer %d %s nv %d (%d, %d)\n", Ls7[li], LM[k], nv, r1, r0); return 1; }
+                long long b = check_t(cb, sb, rows, cols, x, nv, y1, 1, NULL);
+                if (b) printf("  Lane 1 layer %d %s nv %d: %lld of %lld differ\n", Ls7[li], LM[k], nv, b, (long long)rows * nv);
+                sbad += b; souts += (long long)rows * nv;
+                if (k == 0) srej += check_t(cb, sb, rows, cols, x, nv, y0, 0, NULL);
+                for (int v = 0; v < nv; v++) { hs = fnv(hs, y1[v], (size_t)rows * 4); sdiff += ndiff(y1[v], y0[v], rows); free(x[v]); free(y1[v]); free(y0[v]); }
+            }
+            free(cb); free(sb);
+        }
+        printf("Lane 1 real sweeps (all 8 matrices of layers 0 and %d, nv 1 and 3): %lld outputs, %lld differ from u8t_row_c/u8t_row; hash %016llx\n",
+               layers - 1, souts, sbad, (unsigned long long)hs);
+        if (sbad) fails++;
+        long long lout = 0, lbad = 0, ldiff = 0; uint64_t hl = 1469598103934665603ull;
+        const up_tensor *u = up_find(&pk, "lm_head.weight");
+        if (u) {
+            float *x[2], *y1[2], *y0[2];
+            for (int v = 0; v < 2; v++) { x[v] = malloc((size_t)u->cols * 4); y1[v] = malloc((size_t)u->rows * 4); y0[v] = malloc((size_t)u->rows * 4); for (int i = 0; i < (int)u->cols; i++) x[v][i] = frand(); }
+            gs_mat mm = { u->coff, u->soff, (int)u->rows, (int)u->cols, NULL, NULL, y1 };
+            gsv_set_dtc(s, 1); int r1 = gsv_sweep(s, &mm, 1, (const float *const *)x, 2);
+            mm.ys = y0; gsv_set_dtc(s, 0); int r0 = r1 ? r1 : gsv_sweep(s, &mm, 1, (const float *const *)x, 2);
+            gsv_set_dtc(s, 1);
+            if (r1 == -2) printf("Lane 1 lm_head: not resident and larger than a slot (gsv_sweep -2: engine keeps its own path)\n");
+            else if (r1 || r0) { printf("FAIL: Lane 1 lm_head sweep (%d, %d)\n", r1, r0); return 1; }
+            else {
+                uint8_t *cb; uint16_t *sb;
+                if (read_rows(fd, u, (int)u->rows, &cb, &sb)) { printf("FAIL: read lm_head\n"); return 1; }
+                lbad = check_t(cb, sb, (int)u->rows, (int)u->cols, x, 2, y1, 0, NULL); lout = (long long)u->rows * 2;
+                for (int v = 0; v < 2; v++) { hl = fnv(hl, y1[v], (size_t)u->rows * 4); ldiff += ndiff(y1[v], y0[v], (int)u->rows); }
+                printf("Lane 1 lm_head: %lld of %lld differ from u8t_row; hash %016llx\n", lbad, lout, (unsigned long long)hl);
+                if (lbad) fails++;
+                free(cb); free(sb);
+            }
+            for (int v = 0; v < 2; v++) { free(x[v]); free(y1[v]); free(y0[v]); }
+        }
+        int nc7 = ncase / 4 > 50 ? ncase / 4 : 50;
+        long long fouts = 0, fbad = 0, fnan = 0, fdiff = 0, frej = 0; uint64_t hf = 1469598103934665603ull;
+        for (int c = 0; c < nc7; c++) {
+            int cols = 128 * (1 + (int)(rnext() % 156));
+            int nv = 1 + (int)(rnext() % 64);
+            int rows = 1 + (int)(rnext() % 20000);
+            while (rows > 1 && ((long long)rows * cols * nv > 6000000ll || (long long)rows * cols > 48000000ll)) rows = rows / 2;
+            int ng = cols / UP_G;
+            uint8_t *cb = malloc((size_t)rows * cols); uint16_t *sb = malloc((size_t)rows * ng * 2);
+            for (size_t i = 0; i < (size_t)rows * cols; i++) cb[i] = (uint8_t)(rnext() >> 24);
+            for (size_t i = 0; i < (size_t)rows * ng; i++) {
+                uint32_t z = rnext(), cls = z % 100; uint16_t sgn = (uint16_t)((z >> 7) & 1u) << 15, mm = (uint16_t)((z >> 12) & 1023u);
+                uint16_t e = (uint16_t)(5 + (z >> 22) % 16);
+                if (cls < 5) e = 0; else if (cls < 7) { e = 0; mm = 0; } else if (cls == 7) { e = 31; mm = 0; } else if (cls == 8) { e = 31; mm |= 1; } else if (cls == 9) { e = 30; mm = 1023; }
+                sb[i] = (uint16_t)(sgn | (e << 10) | mm);
+            }
+            float **x = malloc(sizeof(float *) * nv), **y1 = malloc(sizeof(float *) * nv), **y0 = malloc(sizeof(float *) * nv);
+            for (int v = 0; v < nv; v++) {
+                x[v] = malloc((size_t)cols * 4); y1[v] = malloc((size_t)rows * 4); y0[v] = malloc((size_t)rows * 4);
+                for (int k = 0; k < cols; k++) {
+                    uint32_t z = rnext() % 100; x[v][k] = frand();
+                    if (z < 2) x[v][k] = (z & 1) ? -0.0f : 0.0f; else if (z == 2) x[v][k] = 1e-40f; else if (z == 3) x[v][k] *= 1e15f;
+                }
+            }
+            gsv_set_dtc(s, 1); int r1 = gsv_test_gemv_host(s, cb, sb, rows, cols, (const float *const *)x, nv, y1, 0);
+            gsv_set_dtc(s, 0); int r0 = gsv_test_gemv_host(s, cb, sb, rows, cols, (const float *const *)x, nv, y0, 0);
+            gsv_set_dtc(s, 1);
+            if (r1 || r0) { printf("FAIL: Lane 1 fuzz case %d run (%d, %d) rows %d cols %d nv %d\n", c, r1, r0, rows, cols, nv); return 1; }
+            long long b = check_t(cb, sb, rows, cols, x, nv, y1, (c % 4) == 0, &fnan);
+            if (b && !fbad) printf("  Lane 1 fuzz case %d differs: rows %d cols %d nv %d, %lld values\n", c, rows, cols, nv, b);
+            fbad += b; fouts += (long long)rows * nv;
+            if (c < 16) frej += check_t(cb, sb, rows, cols, x, nv, y0, 0, NULL);
+            for (int v = 0; v < nv; v++) { hf = fnv(hf, y1[v], (size_t)rows * 4); fdiff += ndiff(y1[v], y0[v], rows); free(x[v]); free(y1[v]); free(y0[v]); }
+            free(x); free(y1); free(y0); free(cb); free(sb);
+        }
+        gsv_set_dtc(s, 0);
+        printf("Lane 1 fuzz: %d cases, %lld outputs, %lld differ from u8t_row_c/u8t_row, %lld NaN-class pairs; hash %016llx\n",
+               nc7, fouts, fbad, fnan, (unsigned long long)hf);
+        if (fbad) fails++;
+        long long dn = sdiff + ldiff + fdiff, dtot = souts + lout + fouts;
+        printf("Lane 1 canary (Lane 1 vs old kernels, same inputs): %lld of %lld outputs differ (sweeps %lld, lm_head %lld, fuzz %lld) -> %s\n",
+               dn, dtot, sdiff, ldiff, fdiff, dn > 0 ? "DIFFER, as they must" : "IDENTICAL: Lane 1 is not running");
+        if (dn <= 0) fails++;
+        printf("Lane 1 canary (Lane 1 checker on the old kernels' outputs): %lld rejected (q_proj sweeps %lld, first 16 fuzz cases %lld) -> %s\n",
+               srej + frej, srej, frej, srej + frej > 0 ? "CAUGHT, the check sees a wrong summation order" : "NOT CAUGHT: the check is blind");
+        if (srej + frej <= 0) fails++;
+        printf("Lane 1 section: %s\n", fails == f0 ? "PASS" : "FAIL");
     }
     gsv_close(s);
     printf("%s: %d failing checks\n", fails ? "FAIL" : "PASS", fails);

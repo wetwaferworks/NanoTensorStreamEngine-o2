@@ -5,7 +5,8 @@
 # 2. Check: the SPIR-V declares no float type, no atomics and no subgroup ops
 #    (the shader does fmaf and add in integer arithmetic; see the .comp).
 # 3. The SPIR-V becomes shaders/glimmer_stream_vk_spv.h (a C array, generated).
-# 4. gcc builds volk (zeux/volk, MIT), glimmer_stream_vk.c and the test.
+# 4. gcc builds volk (zeux/volk, MIT), glimmer_stream_vk.c and the test, and the
+#    CUDA-vs-Vulkan cross test (test_gs_cross_vk.c with glimmer_stream.c).
 # Toolchain: D:\scratch\vk-toolchain-2026-12-06 (portable; nothing installed).
 $ErrorActionPreference = 'Continue'
 $env:Path = "C:\msys64\ucrt64\bin;" + $env:Path
@@ -48,7 +49,9 @@ $rc1 = $LASTEXITCODE
 $rc2 = $LASTEXITCODE
 & gcc @flags -o "$out\test_glimmer_stream_vk.exe" ..\accel\tests\test_glimmer_stream_vk.c "$out\glimmer_stream_vk.o" "$out\volk.o" -lm -lpthread *> "$out\build-test.txt"
 $rc3 = $LASTEXITCODE
+& gcc @flags -o "$out\test_gs_cross_vk.exe" ..\accel\tests\test_gs_cross_vk.c ..\accel\src\glimmer_stream.c "$out\glimmer_stream_vk.o" "$out\volk.o" -lm -lpthread *> "$out\build-cross.txt"
+$rc4 = $LASTEXITCODE
 $t1 = Get-Date
-Get-Content "$out\build-volk.txt", "$out\build-obj.txt", "$out\build-test.txt"
-"spv $($bytes.Length) bytes sha256 $hash; volk exit $rc1, object exit $rc2, test exit $rc3, {0:N1} s" -f ($t1 - $t0).TotalSeconds
+Get-Content "$out\build-volk.txt", "$out\build-obj.txt", "$out\build-test.txt", "$out\build-cross.txt"
+"spv $($bytes.Length) bytes sha256 $hash; volk exit $rc1, object exit $rc2, test exit $rc3, cross test exit $rc4, {0:N1} s" -f ($t1 - $t0).TotalSeconds
 if ($rc3 -eq 0) { (Get-FileHash "$out\test_glimmer_stream_vk.exe").Hash }

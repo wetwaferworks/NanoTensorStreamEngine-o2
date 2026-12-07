@@ -1,0 +1,45 @@
+# Vulkan DTC Lane 1 (glimmer_stream_vk): what is in, results, hook notes (Seven, 2026-12-07 ET)
+
+Direction: JD's rulings 2026-12-07 1:30-1:32 AM ET (relayed by Cortana): Vulkan streaming is an engine option (auto: CUDA, then Vulkan, then CPU),
+and DTC Lane 1 is the default on CPU, CUDA and Vulkan. Lane 1 sequence: Cortana (DTC-LANE1-SEQUENCE.md). Implementation: Seven. Local commits only.
+
+## What changed
+- shaders/glimmer_stream_vk.comp: specialization constant DTC (constant_id 2). DTC 1 inner step: part = faddb(part, fmulb(x, level)), where fmulb is a
+  new integer RNE multiply (signs of zero, inf and NaN as the CPU's float multiply; denormals kept; not fma(x, level, 0), whose zero signs differ).
+  Per group acc = fmab(scale, part, acc) and the tree ((a0+a4)+(a2+a6))+((a1+a5)+(a3+a7)) are shared. SPIR-V still has no float type (build check).
+- glimmer_stream_vk.c/.h: two more pipelines (dot and canary dot with DTC 1); int gsv_set_dtc(gsv_ctx *, int on) and int gsv_get_dtc(const gsv_ctx *),
+  as gs_set_dtc. The old mode is the same pipeline as before (DTC 0), so its bits cannot move. gsv_selftest checks against the engine's u8t_row_c / u8t_row
+  (tools/u8_dtc.h) when the flag is 1 and says "[DTC Lane 1]". glimmer_stream_vk.c now includes "u8_dtc.h" (same -I main/tools as glimmer_stream.c).
+- test_glimmer_stream_vk.c section 7 (runs last; sections 1-6 and their hashes stay old-mode): API, Lane 1 self-test, swapped-tree canary, every matrix of
+  layer 0 and the last layer at nv 1 and 3, lm_head, fuzz (fuzz_cases/4, at least 50), canary "Lane 1 vs old kernels differ", and canary "the Lane 1
+  checker rejects the old kernels' outputs" (proves the check sees a wrong summation order).
+- test_gs_cross_vk.c (new): CUDA and Vulkan in one process on the same inputs, lanes 0 and 1: engine-group sweeps of layer 0 and the last layer, nv 1
+  and 3, and fuzz; counts differing values, prints a hash per backend. This is how "Vulkan Lane 1 = CUDA Lane 1 bit for bit" is checked: the CUDA
+  test's 37767b00f2f329f2 comes from its own input stream (its rng state after its sections 1-5), so the Vulkan test cannot reproduce it alone.
+- softfloat_check.c: fmulb against the CPU multiply (fuzz, all-pairs edge table, every x for two levels, every denormal x for six levels, strided all levels)
+  and the Lane 1 step against CPU mul then add. build-gs-vk.ps1 also builds the cross test. run-lane1-gpu.ps1 runs the GPU checks (GPU-BUSY protocol).
+
+## Results
+- softfloat_check (CPU, BelowNormal): see softfloat-check-run-lane1.txt. PASS.
+- GPU runs: test-run-lane1.txt and test-run-cross.txt (filled in by the run).
+
+## Hook notes for Cortana (your files; I did not edit them)
+1. Where the gsv_ctx is created and gsv_setup has passed (its start-up self-test runs the old mode): if DTC is on for the run, call gsv_set_dtc(g_gsv, 1)
+   once, before the first gsv_sweep, then gsv_selftest(g_gsv, 0, why, sizeof why) again (it now checks Lane 1).
+2. On a nonzero or -1 result: print why, then either gsv_close and fall to the next backend in the auto chain (CPU with DTC on), or keep Vulkan with
+   gsv_set_dtc(g_gsv, 0) and force --no-dtc for the whole run. Never run Vulkan old-order while the CPU or a CUDA resident tail runs Lane 1.
+3. Same rule as CUDA: set the lane once per run, never per sweep; anything else doing U8 dots on a GPU in that run (glimmer_resident.c) must be on the same lane.
+4. The forced --no-dtc on the Vulkan path can go once 1-2 are in.
+5. Bits: Vulkan Lane 1 should equal CUDA Lane 1 and the CPU table-free form bit for bit: all three do an RNE multiply x * level (exact level, one rounding),
+   an RNE add into part (part starts at +0), fma(scale, part, acc) once per group and the same 8-way tree. NaN results agree by class, not payload.
+   test_gs_cross_vk checks this directly.
+
+## Tiled table vs table-free on Vulkan (Elfie's brief): opinion, no benchmark
+Table-free should win here. (a) Bits: a table entry is exactly mul_rn(x, level), so both forms give the same bits; the choice is speed only.
+(b) Cost of a table: per x element the table needs 256 products; a 256-thread workgroup covers 32 rows, so it uses each x 32 times. Building the
+table spends 256 emulated multiplies to save 32. A table shared across workgroups (a separate kernel into global memory) is cols x 256 x 4 bytes per
+vector (5 to 20 MB), read 4 bytes at a random code-indexed address per 1-byte weight: more memory traffic than the weights themselves.
+(c) Shared memory: a 128-wide group is 128 KB per vector; tiling k by 32 is 32 KB per vector, so tiles would have to be rebuilt per vector and per tile
+for up to 64 tile vectors. (d) The stream path is disk and PCIe bound (26.9 GB per token through about 3.5 GB of VRAM), so shader ALU matters only for
+resident layers. Better uses of effort, if the shader ever shows up in a profile: a multiply that knows level has 8 significant bits and is never inf
+or NaN, and decoding x once per workgroup into shared memory (all 32 rows use the same x) instead of once per weight per thread.

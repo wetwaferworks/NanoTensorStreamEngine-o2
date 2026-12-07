@@ -1,0 +1,7 @@
+softfloat model: 30000000 cases; fmaf 0 differ, add 0 differ, code-fmaf 0 differ; 2300778 fmaf results denormal
+Lane 1 fuzz: 30000000 cases; mul 0 differ (1504107 products denormal), lane1 step 0 differ; hash 53f7c43d124a451c
+edge table: 572 values, 327184 pairs; mul 0 differ, lane1 step 0 differ (levels -128,-77,-26,25,76,127); hash 1d834ecde68a8d94
+denormal x, every pattern (both signs) for levels -128,-127,-3,1,5,127: 100663296 products, 0 differ
+all 256 levels, x stride 4093 over 2^32: 268632320 products, 0 differ
+every x bit pattern (2^32) for levels -127 and 3: 8589934592 products, 0 differ
+softfloat_check: PASS

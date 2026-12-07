@@ -19,6 +19,7 @@ static void gv_relax(int *spins) { if (++*spins < 20000) sched_yield(); else { s
 #endif
 #include "volk.h"
 #include "plusone/u_fused.h"
+#include "u8_dtc.h"            /* DTC Lane 1 reference: the engine's u8t_row_c / u8t_row */
 #include "glimmer_stream_vk_spv.h"   /* gsv_spv[]: SPIR-V of shaders/glimmer_stream_vk.comp, made by the build */
 
 #define GV_KEEP ((size_t)448 << 20)
@@ -57,7 +58,8 @@ struct gsv_ctx {
     uint32_t qf_c, qf_x; VkQueue qc, qx; int threaded;
     VkCommandPool pool_c, pool_x; VkCommandBuffer cb_c, cb_ring[GV_RING_N];
     VkSemaphore tl_c, tl_x; uint64_t v_c, v_x, ring_val[GV_RING_N]; int ring_next;
-    VkShaderModule sm; VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline p_dot, p_dotc, p_h2f;
+    VkShaderModule sm; VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline p_dot, p_dotc, p_h2f, p_dot_t, p_dotc_t;   /* _t: DTC Lane 1 */
+    int dtc;                                                /* 0 = fma sequence (default), 1 = DTC Lane 1; gsv_set_dtc */
     VkDescriptorPool dp;
     gv_buf ring, dX, dY, hX, hY; uint8_t *ringp; VkDeviceSize ring_off; size_t xcap, ycap;  /* caps in floats */
     gv_slot sl[GV_MAXSLOT]; int nslots; size_t slot_bytes; long long seq;
@@ -345,7 +347,7 @@ static int gv_run(gsv_ctx *s, int n, gv_buf *const *bufs, const size_t *co, cons
     int tile = GV_TV; while (tile > 1 && (size_t)tile * R > s->ycap) tile--;
     if ((size_t)tile * R > s->ycap || (size_t)tile * cols > s->xcap) return -2;
     for (int m = 0; m < n; m++) if (((size_t)rows[m] * 8 + GV_WG - 1) / GV_WG > s->max_groups) return -2;
-    VkPipeline pp = canary ? s->p_dotc : s->p_dot;
+    VkPipeline pp = s->dtc ? (canary ? s->p_dotc_t : s->p_dot_t) : (canary ? s->p_dotc : s->p_dot);
     VkCommandBuffer cb = s->cb_c;
     for (int v0 = 0; v0 < nv; v0 += tile) {
         int k = nv - v0 < tile ? nv - v0 : tile;
@@ -482,6 +484,8 @@ void gsv_close(gsv_ctx *s) {
         if (s->p_dot) vkDestroyPipeline(s->dev, s->p_dot, NULL);
         if (s->p_dotc) vkDestroyPipeline(s->dev, s->p_dotc, NULL);
         if (s->p_h2f) vkDestroyPipeline(s->dev, s->p_h2f, NULL);
+        if (s->p_dot_t) vkDestroyPipeline(s->dev, s->p_dot_t, NULL);
+        if (s->p_dotc_t) vkDestroyPipeline(s->dev, s->p_dotc_t, NULL);
         if (s->pl) vkDestroyPipelineLayout(s->dev, s->pl, NULL);
         if (s->dsl) vkDestroyDescriptorSetLayout(s->dev, s->dsl, NULL);
         if (s->sm) vkDestroyShaderModule(s->dev, s->sm, NULL);
@@ -589,11 +593,12 @@ static int gv_open(gsv_ctx *s, char *why, size_t wl) {
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     pli.setLayoutCount = 1; pli.pSetLayouts = &s->dsl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(s->dev, &pli, NULL, &s->pl) != VK_SUCCESS) { s->pl = VK_NULL_HANDLE; snprintf(why, wl, "pipeline layout failed"); return -1; }
-    static const VkSpecializationMapEntry me[2] = { { 0, 0, 4 }, { 1, 4, 4 } };
-    static const uint32_t spec[3][2] = { { 0, 0 }, { 0, 1 }, { 1, 0 } };   /* dot, dot with the canary tree, fp16 table */
-    VkPipeline *dst[3] = { &s->p_dot, &s->p_dotc, &s->p_h2f };
-    for (int i = 0; i < 3; i++) {
-        VkSpecializationInfo si = { 2, me, sizeof spec[i], spec[i] };
+    static const VkSpecializationMapEntry me[3] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 } };   /* MODE, CANARY, DTC */
+    static const uint32_t spec[5][3] = { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 }, { 0, 1, 1 } };
+    /* dot, dot with the canary tree, fp16 table, then the same two dots in DTC Lane 1 */
+    VkPipeline *dst[5] = { &s->p_dot, &s->p_dotc, &s->p_h2f, &s->p_dot_t, &s->p_dotc_t };
+    for (int i = 0; i < 5; i++) {
+        VkSpecializationInfo si = { 3, me, sizeof spec[i], spec[i] };
         VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
         pci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; pci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         pci.stage.module = s->sm; pci.stage.pName = "main"; pci.stage.pSpecializationInfo = &si; pci.layout = s->pl;
@@ -766,8 +771,29 @@ static int gv_isden(uint32_t u) { return (u & 0x7f800000u) == 0 && (u & 0x7fffff
 /* compare GPU outputs with uf_dot (C and AVX2); NaN results compare by class.
  * Returns mismatching values; *nden counts CPU outputs that are denormal. */
 static long long gv_check(const uint8_t *codes, const uint16_t *sc, int rows, int cols, const float *const *xs, int nv,
-                          float *const *yg, int *fr, int *fv, uint32_t *gbits, uint32_t *cbits, long long *nden) {
+                          float *const *yg, int *fr, int *fv, uint32_t *gbits, uint32_t *cbits, long long *nden, int dtc) {
     int ng = cols / UP_G, avx2 = uf_have_avx2(); long long bad = 0;
+    if (dtc) {                                 /* DTC Lane 1: the engine's own u8t_row_c and u8t_row, one table per vector */
+        float *T = (float *)malloc(u8t_floats(cols) * 4);
+        if (!T) return (long long)rows * nv;
+        for (int v = 0; v < nv; v++) {
+            const float *tp[1] = { T }; u8t_build(xs[v], 0, cols, T);
+            for (int r = 0; r < rows; r++) {
+                float o1, o2; uint32_t g, c1, c2;
+                u8t_row_c(codes + (size_t)r * cols, sc + (size_t)r * ng, cols, tp, 1, &o1);
+                u8t_row(avx2, codes + (size_t)r * cols, sc + (size_t)r * ng, cols, tp, 1, &o2);
+                memcpy(&g, &yg[v][r], 4); memcpy(&c1, &o1, 4); memcpy(&c2, &o2, 4);
+                int same = (g == c1 && g == c2) || (gv_isnan(g) && gv_isnan(c1) && gv_isnan(c2));
+                if (!same) {
+                    if (!bad) { *fr = r; *fv = v; *gbits = g; *cbits = c1; }
+                    bad++;
+                }
+                if (nden && gv_isden(c1)) (*nden)++;
+            }
+        }
+        free(T);
+        return bad;
+    }
     int8_t *q = (int8_t *)malloc((size_t)cols); float *sd = (float *)malloc((size_t)ng * 4), *o1 = (float *)malloc((size_t)nv * 4), *o2 = (float *)malloc((size_t)nv * 4);
     for (int r = 0; r < rows; r++) {
         uf_unpack_row(codes + (size_t)r * cols, sc + (size_t)r * ng, cols, 8, q, sd);
@@ -786,6 +812,12 @@ static long long gv_check(const uint8_t *codes, const uint16_t *sc, int rows, in
     free(q); free(sd); free(o1); free(o2);
     return bad;
 }
+
+int gsv_set_dtc(gsv_ctx *s, int on) {
+    if (!s || on < 0 || on > 1) return -1;
+    s->dtc = on; return 0;
+}
+int gsv_get_dtc(const gsv_ctx *s) { return s ? s->dtc : 0; }
 
 int gsv_selftest(gsv_ctx *s, int canary, char *why, size_t wl) {
     /* 1: all 65,536 fp16 patterns against up_h2f */
@@ -859,7 +891,7 @@ int gsv_selftest(gsv_ctx *s, int canary, char *why, size_t wl) {
                 int r = gsv_test_gemv_host(s, cb, sb, rows, cols, (const float *const *)x, nv, y, canary);
                 if (r) { snprintf(why, wl, "self-test: kernel run failed (%d)", r); return -1; }
                 int fr = -1, fv = -1; uint32_t g = 0, c = 0;
-                long long b = gv_check(cb, sb, rows, cols, (const float *const *)x, nv, y, &fr, &fv, &g, &c, den ? &den_out : NULL);
+                long long b = gv_check(cb, sb, rows, cols, (const float *const *)x, nv, y, &fr, &fv, &g, &c, den ? &den_out : NULL, s->dtc);
                 if (b && !edge_bad && !den_bad) { er = fr; ev = fv; eg = g; ec = c; eshape = shn[si]; }
                 shape_bad[si] += b;
                 if (den) { den_bad += b; den_n += (long long)rows * nv; } else { edge_bad += b; edge_n += (long long)rows * nv; }
@@ -890,17 +922,17 @@ int gsv_selftest(gsv_ctx *s, int canary, char *why, size_t wl) {
             int r = gv_sweep_impl(s, &m, 1, (const float *const *)x, n, canary, 0, 1);
             if (r) { snprintf(why, wl, "self-test: async path failed (%d)", r); return -1; }
             int fr, fv; uint32_t g, c;
-            real_bad += gv_check(cb, sb, rows, cols, (const float *const *)x, n, y, &fr, &fv, &g, &c, NULL); real_n += (long long)rows * n;
+            real_bad += gv_check(cb, sb, rows, cols, (const float *const *)x, n, y, &fr, &fv, &g, &c, NULL, s->dtc); real_n += (long long)rows * n;
         }
         for (int v = 0; v < nv; v++) { free(x[v]); free(y[v]); }
         free(cb); free(sb);
     }
     long long mis = h2f_bad + edge_bad + den_bad + real_bad;
     if (mis)
-        snprintf(why, wl, "self-test FAIL%s: fp16 %lld of 65536 differ, edge %lld of %lld differ, denormal stress %lld of %lld differ (per shape %lld/%lld/%lld/%lld/%lld/%lld; first %s row %d vec %d: gpu %08x c %08x), real chunk %lld of %lld differ",
-                 canary ? " (canary tree)" : "", h2f_bad, edge_bad, edge_n, den_bad, den_n, shape_bad[0], shape_bad[1], shape_bad[2], shape_bad[3], shape_bad[4], shape_bad[5], eshape, er, ev, eg, ec, real_bad, real_n);
+        snprintf(why, wl, "self-test FAIL%s%s: fp16 %lld of 65536 differ, edge %lld of %lld differ, denormal stress %lld of %lld differ (per shape %lld/%lld/%lld/%lld/%lld/%lld; first %s row %d vec %d: gpu %08x c %08x), real chunk %lld of %lld differ",
+                 canary ? " (canary tree)" : "", s->dtc ? " [DTC Lane 1]" : "", h2f_bad, edge_bad, edge_n, den_bad, den_n, shape_bad[0], shape_bad[1], shape_bad[2], shape_bad[3], shape_bad[4], shape_bad[5], eshape, er, ev, eg, ec, real_bad, real_n);
     else
-        snprintf(why, wl, "self-test PASS%s: fp16 65536 of 65536 equal, edge %lld outputs equal, denormal stress %lld outputs equal (%lld denormal), real chunk %lld outputs equal (async path)",
-                 canary ? " (canary tree)" : "", edge_n, den_n, den_out, real_n);
+        snprintf(why, wl, "self-test PASS%s%s: fp16 65536 of 65536 equal, edge %lld outputs equal, denormal stress %lld outputs equal (%lld denormal), real chunk %lld outputs equal (async path)",
+                 canary ? " (canary tree)" : "", s->dtc ? " [DTC Lane 1]" : "", edge_n, den_n, den_out, real_n);
     return mis > 0x7fffffff ? 0x7fffffff : (int)mis;
 }

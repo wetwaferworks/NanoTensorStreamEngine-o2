@@ -1,7 +1,9 @@
 # GPU Lane 1 (glimmer_stream.c): what is in, and the hook notes for Cortana (Seven, 2026-12-06 ET)
 
-Status: kernels, flag and tests are in a local commit on cortana-port-2026-12-05 (hash in the final report). Built and NVRTC-checked; the GPU tests
-wait for a free GPU (see the results section, filled in by the run, or "not run" if the machine was busy). No push, no remote.
+Status: kernels, flag and tests are local commit 9cc3635 on cortana-port-2026-12-05. GPU tests RAN and PASSED (2026-12-06 11:13 PM ET, BelowNormal, log
+gpu-lane1-test-run-1.txt): Lane 1 self-test PASS, swapped-tree canary FIRES, sweeps 495,616 outputs 0 differ (hash 37767b00f2f329f2), lm_head 0 of 404,096
+differ (hash a872ca5454d25461), fuzz 40 cases 0 differ (hash dd27bd4d0b366a1f), Lane 1 vs old canary DIFFER. Hooked by Cortana in 8703766. No push, no remote.
+Vulkan Lane 1 (2026-12-07): see research/gpustream-vk-2026-12-07/VK-LANE1-NOTES.md.
 
 ## What changed (glimmer_stream.c / .h, test_glimmer_stream.c; nothing else)
 

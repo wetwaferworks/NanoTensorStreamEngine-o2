@@ -18,12 +18,19 @@
 //
 // MODE 0: the dot product. MODE 1: the fp16 table (all 65,536 patterns).
 // CANARY 1: the reduction tree swapped (test only; the self-test must fail).
-// Implementation: Seven. Order and kernel lineage: Cortana's k_u8dot (3718e9a).
+// DTC 0: the inner step above (fmaf, matches uf_dot and the engine's --no-dtc).
+// DTC 1: DTC Lane 1, part[j] = part[j] + (x[k+j] * level): the product rounded
+// once (integer RNE multiply, fmulb, not an fma with zero, whose zero signs
+// differ), then the RNE add. Same as the CUDA k_u8dot_h_t / k_u8dot_hv_t and
+// u8t_row_c in tools/u8_dtc.h. Everything else (fma per group, tree) is shared.
+// Implementation: Seven. Order and kernel lineage: Cortana's k_u8dot (3718e9a);
+// Lane 1 sequence: Cortana's DTC-LANE1-SEQUENCE.md, on JD's ruling (2026-12-07).
 #version 450
 #extension GL_ARB_gpu_shader_int64 : require
 layout(local_size_x = 256) in;
 layout(constant_id = 0) const uint MODE = 0u;
 layout(constant_id = 1) const uint CANARY = 0u;
+layout(constant_id = 2) const uint DTC = 0u;
 layout(std430, set = 0, binding = 0) readonly buffer WB { uint w[]; };
 layout(std430, set = 0, binding = 1) readonly buffer XB { uint xb[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer YB { uint yb[]; };
@@ -96,6 +103,16 @@ uint fmab(F a, F b, uint cb) {
     if (c.cls == 0u) return rpack(sp, mp, ep);
     return addfin(sp, mp, ep, c.s, c.m, c.e);
 }
+// a * b on bit patterns (the CPU's float multiply, one RNE rounding)
+uint fmulb(F a, F b) {
+    if (a.cls == 3u || b.cls == 3u) return 0x7FC00000u;
+    uint sp = a.s ^ b.s;
+    bool pinf = a.cls == 2u || b.cls == 2u;
+    if (pinf && (a.cls == 0u || b.cls == 0u)) return 0x7FC00000u;
+    if (pinf) return (sp << 31) | 0x7F800000u;
+    if (a.cls == 0u || b.cls == 0u) return sp << 31;
+    return rpack(sp, a.m * b.m, a.e + b.e);
+}
 // a + b on bit patterns
 uint faddb(uint ab, uint bb) {
     F a = dec(ab), b = dec(bb);
@@ -135,7 +152,9 @@ void main() {
                     uint i = cbase + g * 128u + k + j;
                     int code = int((w[i >> 2] >> ((i & 3u) * 8u)) & 255u) - 128;
                     F a; a.cls = code == 0 ? 0u : 1u; a.s = code < 0 ? 1u : 0u; a.m = uint64_t(uint(abs(code))); a.e = 0;
-                    part = fmab(a, dec(xb[xo + g * 128u + k + j]), part);
+                    F xf = dec(xb[xo + g * 128u + k + j]);
+                    if (DTC != 0u) part = faddb(part, fmulb(xf, a));
+                    else part = fmab(a, xf, part);
                 }
                 uint hi = sbase + g, hw = (w[hi >> 1] >> ((hi & 1u) * 16u)) & 0xFFFFu;
                 acc = fmab(dec(h2f(hw)), dec(part), acc);

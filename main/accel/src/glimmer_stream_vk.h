@@ -57,6 +57,24 @@ int gsv_selftest(gsv_ctx *s, int canary, char *why, size_t wl);
 
 const char *gsv_describe(const gsv_ctx *s);
 
+/* Summation order of the U8 matvec, chosen at run time (default 0), exactly
+ * as gs_set_dtc / gs_get_dtc in glimmer_stream.h:
+ *   0  today's fused order (uf_dot, the engine's --no-dtc path):
+ *        part[j] = fma(level, x, part[j]).
+ *   1  DTC Lane 1 (u8t_row_c in tools/u8_dtc.h, the CUDA _t kernels):
+ *        part[j] = part[j] + (x * level), an integer RNE multiply, then the RNE add.
+ * Both keep acc[j] = fma(scale, part[j], acc[j]) per group and the tree
+ * ((a0+a4)+(a2+a6))+((a1+a5)+(a3+a7)). Each mode is its own pipeline (a
+ * specialization constant), so mode 0 runs the same code as before. The
+ * setting applies to every later gsv_sweep and gsv_selftest (resident
+ * matrices too); change it only between sweeps, from the thread that makes
+ * the gsv_* calls. A run must not mix lanes: the engine calls
+ * gsv_set_dtc(s, 1) before the first sweep and then gsv_selftest(s, 0, ...),
+ * and on a nonzero result uses its other path. Returns 0, or -1 for a NULL
+ * context or a value other than 0 or 1. */
+int gsv_set_dtc(gsv_ctx *s, int on);
+int gsv_get_dtc(const gsv_ctx *s);
+
 /* ---- test hooks (test_glimmer_stream_vk.c only) ---- */
 int gsv_test_gemv_host(gsv_ctx *s, const uint8_t *codes, const uint16_t *sc, int rows, int cols,
                        const float *const *xs, int nv, float *const *ys, int canary);
