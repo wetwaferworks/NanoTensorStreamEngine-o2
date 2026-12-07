@@ -20,7 +20,8 @@
  *     tries CUDA, then Vulkan (accel/src/glimmer_stream_vk.c, any Vulkan 1.2 GPU; NTSE_VK_DEVICE=N
  *     picks the device), then the CPU path, printing why at each step. --gpu-stream-vk is
  *     --gpu-stream with Vulkan only; --gpu-stream-vk-canary is for tests. --gpu-stream-slots
- *     applies to both.
+ *     applies to both. --no-readahead turns off next-sweep read-ahead on the stream driver
+ *     (on by default after setup).
  *     --dump-logits FILE writes the next-token logits after prefill.
  *   - --kv FILE keeps the attention keys and values between turns, so a
  *     growing chat only prefills its new tokens (bit-identical result).
@@ -286,6 +287,7 @@ static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; stati
  * says so and the engine runs exactly as without it. Any failure in setup or the self-test
  * closes the driver and falls back to the resident lane (gr_setup) as today. */
 static int g_gpu_stream = 0, g_gs_slots = 2, g_gs_canary = 0, g_gsv_canary = 0;
+static int g_no_readahead = 0;  /* --no-readahead: off; default is on after gs_setup / gsv_setup */
 enum { GSB_AUTO = 0, GSB_CUDA = 1, GSB_VK = 2 };
 static int g_gs_backend = GSB_AUTO;   /* --gpu-stream-backend */
 #if defined(NQ2_GSTREAM) || defined(NQ2_GSTREAM_VK)
@@ -1225,6 +1227,11 @@ static int gs_engine_setup(model *M, const char *pack) {
         printf("gpu-stream: DTC Lane 1 on the GPU (self-test passed)\n");
     }
     printf("gpu-stream: %s\n", gs_describe(g_gs));
+    /* --no-readahead: once after a successful setup, before the first sweep. Default is on. */
+    if (g_no_readahead) {
+        if (gs_set_readahead(g_gs, 0)) printf("gpu-stream: could not turn read-ahead off\n");
+        else printf("gpu-stream: read-ahead off\n");
+    }
     return 0;
 }
 /* A sweep on the stream driver; the outputs land in the same ys arrays as on the CPU path. */
@@ -1260,6 +1267,10 @@ static int gsv_engine_setup(model *M, const char *pack) {
         printf("gpu-stream: DTC Lane 1 on Vulkan (self-test passed)\n");
     }
     printf("gpu-stream: %s\n", gsv_describe(g_gsv));
+    if (g_no_readahead) {
+        if (gsv_set_readahead(g_gsv, 0)) printf("gpu-stream: could not turn read-ahead off\n");
+        else printf("gpu-stream: read-ahead off\n");
+    }
     return 0;
 }
 /* A sweep on the Vulkan driver; returns what gsv_sweep returns (-2: the engine's path takes it). */
@@ -2050,6 +2061,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = g_gsv_canary = 1;
         else if (!strcmp(a, "--gpu-stream-vk")) { g_gpu_stream = 1; g_gs_backend = GSB_VK; }
         else if (!strcmp(a, "--gpu-stream-vk-canary")) g_gsv_canary = 1;
+        else if (!strcmp(a, "--no-readahead")) g_no_readahead = 1;
         else if (!strcmp(a, "--gpu-stream-backend") && i + 1 < argc) {
             const char *b = argv[++i];
             if (!strcmp(b, "auto")) g_gs_backend = GSB_AUTO; else if (!strcmp(b, "cuda")) g_gs_backend = GSB_CUDA; else if (!strcmp(b, "vk")) g_gs_backend = GSB_VK;
