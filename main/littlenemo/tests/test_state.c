@@ -147,6 +147,17 @@ static void with_checkpoint(const char *dir, int layers) {
 }
 
 int main(int argc, char **argv) {
+    /* U8 and bf16 extras must never collide, including across AVX2 and across pack generations. No checkpoint needed. */
+    {
+        uint64_t bf = nemo_state_extra(0, 0, 0), u8 = nemo_state_extra(0, 1, 0xD425C0EA47F63B1Eull);
+        CHECK(bf != u8, "U8 and bf16 extras differ");
+        CHECK(nemo_state_extra(1, 0, 0) != nemo_state_extra(1, 1, 0xD425C0EA47F63B1Eull), "U8 and bf16 extras differ when AVX2 is on");
+        CHECK(nemo_state_extra(0, 1, 1) != nemo_state_extra(0, 1, 2), "two packs produce different extras");
+        CHECK(nemo_state_extra(0, 1, 0) != nemo_state_extra(0, 0, 0), "U8 with generation 0 still differs from bf16");
+        CHECK(nemo_state_extra(0, 0, 99) == nemo_state_extra(0, 0, 0), "a generation is ignored when no pack is in use");
+        CHECK(nemo_state_extra(0, 1, 7) != nemo_state_extra(1, 1, 7), "AVX2 on and off differ under the same pack");
+        CHECK(nemo_state_extra(0, 0, 0) == nemo_state_extra(0, 0, 0), "extra is stable");
+    }
     synthetic();
     if (argc > 1) with_checkpoint(argv[1], argc > 2 ? atoi(argv[2]) : 16);
     printf("RESULT: %s\n", fails ? "FAILURES" : "ALL PASS");

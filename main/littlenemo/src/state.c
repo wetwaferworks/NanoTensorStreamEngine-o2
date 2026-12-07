@@ -41,7 +41,18 @@ static uint64_t shard_edges(uint64_t h, const char *path, long long size) {
 
 /* NEMO_STATE_MATH changes whenever the numbers a step computes change (a new kernel, a different order of
  * additions), so a state saved before the change is never loaded after it. */
-#define NEMO_STATE_MATH "littlenemo-state-math-2"
+#define NEMO_STATE_MATH "littlenemo-state-math-3"
+
+uint64_t nemo_state_extra(int simd, int u8_on, uint64_t pack_gen) {
+    /* A hash of the three fields, not an XOR, so a crafted pack generation cannot cancel a flag. */
+    uint64_t h = ntse_fnv64(NTSE_FNV_SEED, "littlenemo-state-extra-1", 24);
+    int32_t s = simd ? 1 : 0, u = u8_on ? 1 : 0;
+    uint64_t g = u ? pack_gen : 0ull;   /* a generation is only meaningful when a pack is in use */
+    h = ntse_fnv64(h, &s, sizeof s);
+    h = ntse_fnv64(h, &u, sizeof u);
+    h = ntse_fnv64(h, &g, sizeof g);
+    return h;
+}
 
 uint64_t nemo_state_fingerprint(const nemo_checkpoint *cp, int layer_limit, uint64_t extra) {
     uint64_t h = ntse_fnv64(NTSE_FNV_SEED, NEMO_STATE_MATH, sizeof NEMO_STATE_MATH);

@@ -754,8 +754,7 @@ int main(int argc, char **argv) {
     e.head_bytes = tensor_bytes(&cp, "lm_head.weight");
     if (state_path) {
         e.state_path = state_path;
-        e.state_fp = nemo_state_fingerprint(&cp, layers,
-                                           (u8 ? nemo_u8pack_gen(u8) * 0x9E3779B97F4A7C15ull : 0ull) ^ (u8 ? 2ull : 0ull) ^ (uint64_t)nemo_simd_active());   /* the pack and Lane 1 (U8) are part of the math */
+        e.state_fp = nemo_state_fingerprint(&cp, layers, nemo_state_extra(nemo_simd_active(), u8 != NULL, u8 ? nemo_u8pack_gen(u8) : 0ull));   /* the pack and Lane 1 (U8) are part of the math */
         e.hist_cap = max_pos;
         e.hist = (int *)malloc((size_t)max_pos * sizeof(int));
         if (!e.hist) { fprintf(stderr, "nemo-engine: out of memory\n"); return 1; }

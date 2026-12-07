@@ -25,9 +25,10 @@
 /* Identifies the weights and settings a state was made under: every tensor's name, shape and place in
  * its shard, each shard's size and its first and last MiB (so a re-quantised copy with the same shapes does
  * not match), the layer count, a math-version constant that changes whenever the numbers a step computes
- * change, and 'extra' (the caller's math switches: the engine passes AVX2 on or off, whether a U8 pack is in
- * use, and the pack's generation, so a state made on the U8 path never loads into a bf16 run or under another
- * pack). */
+ * change, and 'extra' (the caller's math switches). Use nemo_state_extra to fold AVX2, whether a U8 pack is
+ * in use, and the pack's generation into extra, so a state made on the U8 path never loads into a bf16 run
+ * or under another pack. */
+uint64_t nemo_state_extra(int simd, int u8_on, uint64_t pack_gen);
 uint64_t nemo_state_fingerprint(const nemo_checkpoint *cp, int layer_limit, uint64_t extra);
 
 /* Saves the model's state and the n_ids tokens it covers. n_ids must equal m->n_pos. 0 on success, -1
