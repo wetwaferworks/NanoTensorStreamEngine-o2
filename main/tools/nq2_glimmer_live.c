@@ -631,8 +631,46 @@ static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, co
     }
 }
 
+/* --pin-pcores: workers run on the performance cores only (on this i5-12450H, the
+ * logical processors of its 4 P-cores), one worker per logical processor in a fixed
+ * order, so the slower E-cores do not hold up the end of a sweep. Which thread computes
+ * a row never changes the row's sum: each row's dot product is done start to end by one
+ * thread in the kernel's own order. Idea credit: haschka (pinning cut barrier waits in qe). */
+static int g_pin = 0, g_npcpu = 0;
+static unsigned long long g_pcpu[64];
+static void pin_setup(void) {
+#ifdef _WIN32
+    if (!g_pin) return;
+    DWORD len = 0;
+    GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
+    unsigned char *b = (unsigned char *)malloc(len ? len : 1);
+    int best = -1;
+    if (b && GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)b, len, &len, GetCurrentProcess(), 0)) {
+        for (int pass = 0; pass < 2; pass++)
+            for (DWORD o = 0; o < len;) {
+                PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(b + o);
+                if (s->Type == CpuSetInformation && s->CpuSet.Group == 0) {
+                    int ec = s->CpuSet.EfficiencyClass;
+                    if (pass == 0 && ec > best) best = ec;
+                    if (pass == 1 && ec == best && g_npcpu < 64) g_pcpu[g_npcpu++] = 1ull << s->CpuSet.LogicalProcessorIndex;
+                }
+                o += s->Size;
+            }
+    }
+    free(b);
+    printf("pinning: %d performance-core logical processors (efficiency class %d)\n", g_npcpu, best);
+#endif
+}
+static void pin_self(int k) {
+#ifdef _WIN32
+    if (g_pin && g_npcpu > 0) SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)g_pcpu[k % g_npcpu]);
+#else
+    (void)k;
+#endif
+}
 static void *fp_worker(void *arg) {
     fp_job *J = (fp_job *)arg; fp_thread *T = &g_fp[J->tid]; const fp_plan *P = J->plan;
+    pin_self(J->tid);
     int maxcols = 0;
     for (int m = 0; m < J->nm; m++) if (J->mats[m].W->cols > maxcols) maxcols = J->mats[m].W->cols;
     int8_t *q = (int8_t *)malloc((size_t)maxcols); float *sd = (float *)malloc((size_t)(maxcols / UP_G) * sizeof(float));
@@ -704,9 +742,10 @@ static int rr_all(const fp_mat *mats, int nm) {
     return 1;
 }
 #define RR_BLK 32
-typedef struct { const fp_mat *mats; int nm; const float **xs; int nv; atomic_int *next; int bfirst[9]; } rr_job;
+typedef struct { const fp_mat *mats; int nm; const float **xs; int nv; atomic_int *next; int bfirst[9]; atomic_int who; } rr_job;
 static void *rr_worker(void *arg) {
     rr_job *J = (rr_job *)arg;
+    pin_self(atomic_fetch_add_explicit(&J->who, 1, memory_order_relaxed));
     int maxcols = 0;
     for (int m = 0; m < J->nm; m++) if (J->mats[m].W->cols > maxcols) maxcols = J->mats[m].W->cols;
     int8_t *q = (int8_t *)malloc((size_t)maxcols); float *sd = (float *)malloc((size_t)(maxcols / UP_G) * sizeof(float));
@@ -729,7 +768,7 @@ static void *rr_worker(void *arg) {
 }
 static void rr_gemm(const fp_mat *mats, int nm, const float **xs, int nv) {
     rr_job J; atomic_int nx; atomic_init(&nx, 0);
-    J.mats = mats; J.nm = nm; J.xs = xs; J.nv = nv; J.next = &nx; J.bfirst[0] = 0;
+    J.mats = mats; J.nm = nm; J.xs = xs; J.nv = nv; J.next = &nx; J.bfirst[0] = 0; atomic_init(&J.who, 0);
     for (int m = 0; m < nm; m++) J.bfirst[m + 1] = J.bfirst[m] + (mats[m].W->rows + RR_BLK - 1) / RR_BLK;
     int nt = g_threads < FP_MAXT ? g_threads : FP_MAXT; if (nt < 1) nt = 1;
     pthread_t th[FP_MAXT];
@@ -1657,6 +1696,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
         else if (!strcmp(a, "--stream")) g_stream = 1;
+        else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
         else if (!strcmp(a, "--spec") && i + 1 < argc) g_spec = atoi(argv[++i]);
         else if (!strcmp(a, "--no-spec")) g_spec = 0;
         else if (!strcmp(a, "--kv-seal") && i + 1 < argc) g_kv_seal = atoi(argv[++i]);
@@ -1700,6 +1740,7 @@ int main(int argc, char **argv) {
     if (rope_i >= 0) M.rope_interleaved = rope_i;
     if (gate_r >= 0) M.gate_raw = gate_r;
     M.threads = threads; g_threads = threads;
+    pin_setup();
     g_avx2 = uf_have_avx2();
 #ifdef _WIN32
     if (g_fused && g_direct && pack && strcmp(mode, "validate")) {
