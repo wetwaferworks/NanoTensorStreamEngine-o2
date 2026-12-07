@@ -6,6 +6,12 @@ Formerly the Nano Quant Engine (renamed 2026-11-25). The `nq2` tool names and th
 
 This is a research bench, not a finished product. The numbers below come from measurement receipts or from the code in this repository where one exists, anything we have not measured is marked pending, and figures that rest on a small sample say so.
 
+## Speed-ups (7 December 2026)
+
+These speed-ups are on by default, and each has a switch to turn it off. Their defaults and switch names are in `main/tools/ntse_speed.h`: Dense Tensor Compute Lane 1 (`--no-dtc`), the GPU stream in the order CUDA, then Vulkan, then the CPU (`--no-gpu-stream`), read-ahead (`--no-readahead`), second-drive mirror reads at auto depth 3 (`--mirror-auto 0`), 16 MB CPU and reader chunks (`--cpu-chunk-mb`, `--reader-chunk-mb`), up to 4 drafted tokens (`--no-spec`), fused kernels (`--no-fused`) and direct reads (`--no-direct-io`). Little Nemo runs Nemotron from a U8 pack by default and goes back to bf16 with `--no-u8`.
+
+Measured on the workstation: Glimmer 30B U8 went from 10.30 to 5.21 s/token, and Little Nemo from 15.35 s/token (bf16) to 8.40 s/token (U8). Elfie's UDEC decimal packs and the 12-bit U12 width are merged in. Details are in the [changelog](CHANGELOG.md).
+
 ## Where things stand (4 December 2026)
 
 | Piece | What works | Honest limit |

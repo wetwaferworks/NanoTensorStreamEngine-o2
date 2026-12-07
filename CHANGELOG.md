@@ -2,6 +2,38 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-07: speed-ups moved into the shared NTSE core, and Elfie's main merged in (unreleased)
+
+Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged.
+
+**Speed-ups, all on by default, each with a switch to turn it off.** The defaults and the switch names live in one header, `main/tools/ntse_speed.h`, which the Glimmer engine and the Nemotron engines share. After the backend is picked, the engine prints one `speed-ups:` line saying what it ran with.
+
+| Speed-up | Default | Switch |
+|---|---|---|
+| Dense Tensor Compute, Lane 1 (U8 packs) | on | `--no-dtc` |
+| GPU stream | auto: CUDA, then Vulkan, then the CPU path | `--no-gpu-stream`; `--gpu-stream-backend auto\|cuda\|vk` picks one |
+| Read-ahead on the next weight sweep | on | `--no-readahead` |
+| Second-drive mirror reads | auto depth 3 | `--mirror-auto 0` (`--mirror-share N` goes back to a fixed split) |
+| CPU read chunks | 16 MB | `--cpu-chunk-mb 4` |
+| Stream reader chunks | 16 MB | `--reader-chunk-mb N` |
+| Drafted tokens (speculative decoding) | up to 4 | `--no-spec` |
+| Fused U-pack kernels | on | `--no-fused` |
+| Direct (unbuffered) reads | on | `--no-direct-io` |
+| Little Nemo on a U8 pack (Nemotron) | on when a U8 pack is found | `--u8-pack FILE` names it; `--no-u8` keeps the bf16 weights |
+
+Every switch gives the same results, except `--no-dtc`, which goes back to the fused sequence. That sequence's hashes differ from Lane 1 by design.
+
+**Shared prefix helpers.** `main/tools/ntse_prefix.h` holds the checksum, the atomic file replace and the rule for how much of a saved prompt a new prompt may reuse. Little Nemo uses it to save and reload the conversation state (Mamba states plus attention KV) between runs.
+
+**Measured, one final before-and-after timing on the workstation (decode, real-world):**
+- Glimmer 30B U8: 10.30 s/token before, 5.21 s/token with the new defaults. The same 8 tokens came out both times.
+- Little Nemo (Nemotron Nano 9B v2): 15.35 s/token from bf16, 8.40 s/token from the U8 pack.
+
+**Elfie's main merged in (a7c30b5).** That brings in the UDEC decimal pack family, the 12-bit U12 width and its Radix-16 Split DTC lane, and the Dec 7 code-review fixes. No file was changed on both sides, so the merge had no conflicts.
+
+**Fixed:** the plus-one Makefile did not link `nn_u8.o`, which Little Nemo's `forward.c` now calls, so `make check` failed to link. It links it now, as `build-plusone.bat` already did. After the merge, `build.bat` and the plus-one `make check` pass (u_conv_test 72,108/0, pk_test 1,404/0, UDEC and U12 2/2).
+
+**Build flag:** fused multiply-add is off (`-ffp-contract=off`) on every numeric build line, including the hard-coded AVX2 ones.
 ## 2026-12-07: full code review, and the UDEC decode fix (unreleased)
 
 Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged. Full record: [docs/CODE-REVIEW-2026-12-07.md](research/docs/CODE-REVIEW-2026-12-07.md).
