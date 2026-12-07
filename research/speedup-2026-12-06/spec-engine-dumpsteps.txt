@@ -1,0 +1,47 @@
+@@@OLD
+static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl) {
+    char buf[1024]; int nb = 0;
+    buf[0] = 0;
+@@@NEW
+/* --dump-steps FILE: the next-token distribution after every kept token, in order
+ * (VOCAB floats each), so two runs can be compared bit for bit step by step. */
+static FILE *g_dump_steps = NULL;
+static void dump_step(const float *lg) { if (g_dump_steps) fwrite(lg, sizeof(float), VOCAB, g_dump_steps); }
+static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl) {
+    char buf[1024]; int nb = 0;
+    buf[0] = 0;
+    const int n_start = P->n;
+@@@OLD
+        add_text(T, nx, buf, &nb, sizeof buf); s++;
+        P->n = base + 1;
+        if (nd > 0) {
+            /* g_spec_logits[i] is the next-token distribution after position base+i */
+            int acc = 0;
+            while (acc < nd && argmax(g_spec_logits[acc]) == d[acc] && !is_stop(d[acc])) acc++;
+            for (int i = 0; i < acc; i++) add_text(T, d[i], buf, &nb, sizeof buf);
+@@@NEW
+        add_text(T, nx, buf, &nb, sizeof buf); s++;
+        P->n = base + 1;
+        if (nd == 0) dump_step(P->logits);
+        if (nd > 0) {
+            /* g_spec_logits[i] is the next-token distribution after position base+i */
+            int acc = 0;
+            while (acc < nd && argmax(g_spec_logits[acc]) == d[acc] && !is_stop(d[acc])) acc++;
+            for (int i = 0; i <= acc; i++) dump_step(g_spec_logits[i]);
+            for (int i = 0; i < acc; i++) add_text(T, d[i], buf, &nb, sizeof buf);
+@@@OLD
+    printf("  generated text: \"%s\"\n", buf);
+@@@NEW
+    printf("  generated text: \"%s\"\n", buf);
+    printf("  generated ids:");
+    for (int i = n_start; i < P->n; i++) printf(" %d", P->ids[i]);
+    printf("\n");
+@@@OLD
+        else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
+@@@NEW
+        else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
+        else if (!strcmp(a, "--dump-steps") && i + 1 < argc) {
+            g_dump_steps = fopen(argv[++i], "wb");
+            if (!g_dump_steps) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }
+        }
+@@@END
