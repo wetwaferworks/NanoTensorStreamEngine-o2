@@ -250,6 +250,8 @@ typedef struct {
     int pfd;                   /* pack file fd */
     int bits;
     int gpu;                   /* handle of a GPU-resident copy, or -1 */
+    const uint8_t *ramc;       /* RAM-tier copy: codes, laid out as in the pack, or NULL */
+    const uint16_t *rams;      /* RAM-tier copy: group scales, as in the pack */
 } wmat;
 
 /* ---- GPU-resident matrices (accel/src/glimmer_resident.c) ----
@@ -267,6 +269,19 @@ static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; stati
 static int gr_handle_of(const void *ut) {
     for (int i = 0; i < g_ngrmap; i++) if (g_grmap_ut[i] == ut) return g_grmap_h[i];
     return -1;
+}
+/* ---- the RAM tier ----
+ * Between the GPU tier and the SSD: whole layers held in system RAM, read once at
+ * start, sized so the machine keeps its 1.5 GB free-RAM floor (plus a 512 MB margin).
+ * Sweeps over them run the same fused C kernel straight from memory, so their bits
+ * match the disk path, and they read nothing from the SSD. --ram-mb N sets the size,
+ * --no-ram (or --ram-mb 0) turns it off. Idea credit: Magnitude's GPU/RAM/SSD tiers. */
+static long long g_ram_mb = -1;
+static const void *g_rrmap_ut[GRMAP_MAX]; static const uint8_t *g_rrmap_c[GRMAP_MAX]; static const uint16_t *g_rrmap_s[GRMAP_MAX];
+static int g_nrrmap = 0;
+static void rr_of(const void *ut, const uint8_t **c, const uint16_t **s) {
+    *c = NULL; *s = NULL;
+    for (int i = 0; i < g_nrrmap; i++) if (g_rrmap_ut[i] == ut) { *c = g_rrmap_c[i]; *s = g_rrmap_s[i]; return; }
 }
 /* drafted-token checking (see generate) and the sealed-block KV file */
 #define SPEC_MAX 8
@@ -352,6 +367,7 @@ static int wmat_open(model *M, wmat *W, const char *name, int rows, int cols, ch
         if (ut) {
             if ((int)ut->rows != rows || (int)ut->cols != cols) { snprintf(why, wl, "pack tensor %s shape %ux%u, expected %dx%d", name, ut->rows, ut->cols, rows, cols); return -1; }
             W->ut = ut; W->bits = M->pk.bits; W->pfd = M->pkfd; W->gpu = gr_handle_of(ut);
+            rr_of(ut, &W->ramc, &W->rams);
             M->n_packed++;
             return 0;
         }
@@ -681,12 +697,78 @@ static int gr_all(const fp_mat *mats, int nm) {
     for (int m = 0; m < nm; m++) if (mats[m].W->gpu < 0) return 0;
     return 1;
 }
+/* every matrix of this sweep has a RAM-tier copy */
+static int rr_all(const fp_mat *mats, int nm) {
+    if (!g_nrrmap || !mats || nm < 1 || nm > 8) return 0;
+    for (int m = 0; m < nm; m++) if (!mats[m].W->ramc || !fp_usable(mats[m].W)) return 0;
+    return 1;
+}
+#define RR_BLK 32
+typedef struct { const fp_mat *mats; int nm; const float **xs; int nv; atomic_int *next; int bfirst[9]; } rr_job;
+static void *rr_worker(void *arg) {
+    rr_job *J = (rr_job *)arg;
+    int maxcols = 0;
+    for (int m = 0; m < J->nm; m++) if (J->mats[m].W->cols > maxcols) maxcols = J->mats[m].W->cols;
+    int8_t *q = (int8_t *)malloc((size_t)maxcols); float *sd = (float *)malloc((size_t)(maxcols / UP_G) * sizeof(float));
+    float *out = (float *)malloc((size_t)J->nv * sizeof(float));
+    for (;;) {
+        int b = atomic_fetch_add_explicit(J->next, 1, memory_order_relaxed);
+        if (b >= J->bfirst[J->nm]) break;
+        int m = 0; while (b >= J->bfirst[m + 1]) m++;
+        const wmat *W = J->mats[m].W; float **ys = J->mats[m].ys;
+        int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits);
+        int r0 = (b - J->bfirst[m]) * RR_BLK, r1 = r0 + RR_BLK < W->rows ? r0 + RR_BLK : W->rows;
+        for (int r = r0; r < r1; r++) {
+            uf_unpack_row(W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, W->bits, q, sd);
+            uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out);
+            for (int v = 0; v < J->nv; v++) ys[v][r] = out[v];
+        }
+    }
+    free(q); free(sd); free(out);
+    return NULL;
+}
+static void rr_gemm(const fp_mat *mats, int nm, const float **xs, int nv) {
+    rr_job J; atomic_int nx; atomic_init(&nx, 0);
+    J.mats = mats; J.nm = nm; J.xs = xs; J.nv = nv; J.next = &nx; J.bfirst[0] = 0;
+    for (int m = 0; m < nm; m++) J.bfirst[m + 1] = J.bfirst[m] + (mats[m].W->rows + RR_BLK - 1) / RR_BLK;
+    int nt = g_threads < FP_MAXT ? g_threads : FP_MAXT; if (nt < 1) nt = 1;
+    pthread_t th[FP_MAXT];
+    for (int i = 1; i < nt; i++) pthread_create(&th[i], NULL, rr_worker, &J);
+    rr_worker(&J);
+    for (int i = 1; i < nt; i++) pthread_join(th[i], NULL);
+}
+/* While the GPU or the RAM tier works on this sweep, the SSD starts on the next one:
+ * each worker's first chunk of it is requested now, into the lookahead slot that
+ * sweep will look in (the same hand-off the disk sweeps use between themselves). */
+static void fp_lookahead_from_tier(const fp_mat *mats, const fp_mat *next, int nnext) {
+#ifdef _WIN32
+    if (!next || nnext < 1 || nnext > 8 || !g_direct || g_dio == INVALID_HANDLE_VALUE || !fp_all_usable(next, nnext) ||
+        next[0].W->pfd != g_dio_pfd || gr_all(next, nnext) || rr_all(next, nnext))
+        return;
+    (void)mats;
+    fp_init_all();
+    int la_next = 2 + (int)((g_sweep + 1u) & 1u);
+    g_sweep++;
+    int nnt = fp_nthreads(fp_total(next, nnext));
+    fp_plan NP; fp_make_plan(&NP, next, nnext, nnt);
+    for (int i = 0; i < nnt && i < NP.nchunks; i++) {
+        fp_thread *T = &g_fp[i];
+        if (T->inflight[la_next]) fp_wait(T, la_next, NULL, "lookahead");
+        fp_plan_chunk(&NP, i, &T->pend[la_next]);
+        fp_issue(T, la_next, &T->pend[la_next], next[T->pend[la_next].m].W->name);
+        T->pend_valid[la_next] = 1;
+    }
+#else
+    (void)mats; (void)next; (void)nnext;
+#endif
+}
 /* y_m = W_m x for several matrices that share the same inputs. next/nnext
  * name the sweep that comes after this one (or NULL): once the workers are
  * running, the main thread requests each worker's first chunk of that next
  * sweep, so the disk keeps working across the wait at the end of a sweep. */
 static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv, const fp_mat *next, int nnext) {
     if (gr_all(mats, nm)) {
+        fp_lookahead_from_tier(mats, next, nnext);
         for (int m = 0; m < nm; m++)
             if (mats[m].ys && gr_gemv(g_gr, mats[m].W->gpu, xs, nv, mats[m].ys)) {
                 fprintf(stderr, "gpu: dot products failed on %s\n", mats[m].W->name); exit(1);
@@ -694,13 +776,14 @@ static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv
         return;
     }
     if (!fp_all_usable(mats, nm) || nm > 8) { for (int m = 0; m < nm; m++) gemm_orig(mats[m].W, xs, mats[m].ys, nv); return; }
+    if (rr_all(mats, nm)) { fp_lookahead_from_tier(mats, next, nnext); rr_gemm(mats, nm, xs, nv); return; }
     fp_init_all();
     int direct = 0;
 #ifdef _WIN32
     direct = g_direct && g_dio != INVALID_HANDLE_VALUE && mats[0].W->pfd == g_dio_pfd;
 #endif
     if (!direct || nnext > 8 || !fp_all_usable(next, nnext) || next[0].W->pfd != mats[0].W->pfd) { next = NULL; nnext = 0; }
-    if (next && gr_all(next, nnext)) { next = NULL; nnext = 0; }   /* that sweep reads nothing from disk */
+    if (next && (gr_all(next, nnext) || rr_all(next, nnext))) { next = NULL; nnext = 0; }   /* that sweep reads nothing from disk */
     int la = 2 + (int)(g_sweep & 1u), la_next = 2 + (int)((g_sweep + 1u) & 1u);
     g_sweep++;
     int nt = fp_nthreads(fp_total(mats, nm));
@@ -852,6 +935,45 @@ static void gr_setup(model *M) {
     printf("gpu: %s, %.2f GB of weights resident (lm_head %s, %d whole layers%s%d-%d), %.1f s to load; %.2f GB VRAM was free\n",
            gr_device(g_gr), used / 1e9, lm ? "yes" : "no", layers, layers ? ", layers " : "", layers ? first : 0,
            layers ? LAYERS - 1 : 0, now_s() - t0, fr / 1e9);
+}
+
+/* The RAM tier: whole layers just below the GPU's, while they fit the budget. */
+static void rr_setup(model *M) {
+    if (!M->have_pack || g_ram_mb == 0 || !g_fused) { printf("ram tier: off\n"); return; }
+    long long avail = -1;
+#ifdef _WIN32
+    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+    if (GlobalMemoryStatusEx(&ms)) avail = (long long)ms.ullAvailPhys;
+#endif
+    const long long floor_b = 1536ll << 20, margin = 512ll << 20;
+    long long budget = g_ram_mb > 0 ? g_ram_mb << 20 : (avail > floor_b + margin ? avail - floor_b - margin : 0);
+    if (g_ram_mb > 0 && avail >= 0 && avail - budget < floor_b) budget = avail > floor_b ? avail - floor_b : 0;
+    double t0 = now_s(); long long used = 0; int layers = 0, first = -1, last = -1;
+    char nm[160];
+    for (int L = LAYERS - 1; L >= 0 && g_nrrmap + 8 <= GRMAP_MAX; L--) {
+        const up_tensor *u[8]; long long lb = 0; int ok = 1, on_gpu = 0;
+        for (int k = 0; k < 8; k++) {
+            snprintf(nm, sizeof nm, "model.language_model.layers.%d.%s.weight", L, LAYER_MATS[k]);
+            u[k] = up_find(&M->pk, nm); if (!u[k] || u[k]->cols % UP_G) { ok = 0; break; }
+            if (gr_handle_of(u[k]) >= 0) on_gpu = 1;
+            lb += (long long)u[k]->rows * (u[k]->cols / UP_G) * (long long)(up_gbytes(M->pk.bits) + 2);
+        }
+        if (!ok) break;
+        if (on_gpu) continue;
+        if (used + lb > budget) break;
+        for (int k = 0; k < 8 && ok; k++) {
+            size_t ng = u[k]->cols / UP_G, cl = (size_t)u[k]->rows * ng * up_gbytes(M->pk.bits), sl = (size_t)u[k]->rows * ng * 2;
+            uint8_t *c = (uint8_t *)malloc(cl); uint16_t *s = (uint16_t *)malloc(sl);
+            if (!c || !s || pread(M->pkfd, c, cl, (off_t)u[k]->coff) != (ssize_t)cl || pread(M->pkfd, s, sl, (off_t)u[k]->soff) != (ssize_t)sl) {
+                free(c); free(s); ok = 0; break;
+            }
+            g_rrmap_ut[g_nrrmap] = u[k]; g_rrmap_c[g_nrrmap] = c; g_rrmap_s[g_nrrmap] = s; g_nrrmap++;
+        }
+        if (!ok) { fprintf(stderr, "ram tier: could not read layer %d; stopping there\n", L); break; }
+        used += lb; layers++; if (last < 0) last = L; first = L;
+    }
+    printf("ram tier: %.2f GB of weights in system RAM (%d whole layers%s%d-%d), %.1f s to load; %.2f GB RAM was free, floor 1.50 GB\n",
+           used / 1e9, layers, layers ? ", layers " : "", layers ? first : 0, layers ? last : 0, now_s() - t0, avail / 1e9);
 }
 
 /* ================= prompt state ================= */
@@ -1517,6 +1639,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--mirror-share") && i + 1 < argc) g_mirror_share = atoi(argv[++i]);
         else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
+        else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
+        else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
         else if (!strcmp(a, "--spec") && i + 1 < argc) g_spec = atoi(argv[++i]);
         else if (!strcmp(a, "--no-spec")) g_spec = 0;
         else if (!strcmp(a, "--kv-seal") && i + 1 < argc) g_kv_seal = atoi(argv[++i]);
@@ -1573,6 +1697,7 @@ int main(int argc, char **argv) {
         else g_dio2 = CreateFileA(mirror, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
         if (g_dio2 != INVALID_HANDLE_VALUE) printf("mirror: %s reads %d of every 8 chunks\n", mirror, g_mirror_share);
     }
+
     int direct_on = g_dio != INVALID_HANDLE_VALUE;
 #else
     int direct_on = 0;
@@ -1585,7 +1710,10 @@ int main(int argc, char **argv) {
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
            pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
-    if (strcmp(mode, "validate")) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
+    if (strcmp(mode, "validate")) {
+        gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut);
+        rr_setup(&M);
+    }
 
     if (!strcmp(mode, "debug")) {
         /* fixed probe pair: identical except one context token, same last token */
