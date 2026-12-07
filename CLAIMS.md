@@ -20,3 +20,4 @@ who holds it, since when, and why; remove the line when the work is merged.
 | research/gpustream-vk-2026-12-07/ | Seven | 2026-12-06 9:59 PM ET | build script and results for --gpu-stream-vk |
 | main/accel/third_party/ | Cortana | 2026-12-07 1:35 AM ET | vendored volk 1.4.350 (MIT) and Vulkan-Headers 1.4.350.0 (Apache-2.0) with their licence files, for the Vulkan stream driver (new folder; JD's toolchain decision 1:30 AM ET) |
 | research/speedup-2026-12-06/build-live.ps1 | Cortana | 2026-12-07 1:35 AM ET | engine build script: Vulkan driver, volk and header include paths |
+| main/tools/u8_dtc_free.h | Cortana | 2026-12-07 1:50 AM ET | DTC Lane 1 without a table (the CPU Lane 1 path), and its checks in test_u8_dtc.c (new file) |
