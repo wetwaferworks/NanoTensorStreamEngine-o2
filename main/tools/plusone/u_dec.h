@@ -45,9 +45,10 @@
  * offset/bytes, scale offset/bytes). Generation chain: FNV-1a from UP_FNV0 over the tag "NQ2D",
  * bits, tensor count, then per tensor (name, rows, cols), then per tensor its codes and scales.
  *
- * DTC: a UDEC code is a count of decimal digits, h = sum over places of digit * place, so the
- * Dense Tensor Compute table factors by digit place (u_dtc_dec.c): 2 / 3 / 4 tables of 10
- * entries per activation (20 / 30 / 40 entries) instead of one table of 199 / 1999 / 19999.
+ * DTC: a UDEC code is a count of decimal digits, h = sum over places of digit * place, so Split
+ * Dense Tensor Compute (Split DTC, u_dtc_dec.c) factors the table by digit place: 2 / 3 / 4
+ * tables of 10 entries per activation (20 / 30 / 40 entries) instead of one table of
+ * 199 / 1999 / 19999.
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
 #ifndef U_DEC_H
 #define U_DEC_H

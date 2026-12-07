@@ -1,5 +1,5 @@
 /* u_dtc_dec.c - the UDEC Dense Tensor Compute lane (see u_dtc_sgn.c) applied to JD's decimal packs (UDEC8 / UDEC12 /
- * UDEC16, u_dec.h), pure C CPU, with a full-table CPU lane, a digit-split lane, and the same parity harness beside it.
+ * UDEC16, u_dec.h), pure C CPU, with a full-table CPU lane, a Split DTC lane, and the same parity harness beside it.
  * The packs are opened read-only ("rb") and never written.
  *
  * Why it applies. A UDEC code is a signed decimal count in offset binary, c in 0 .. 2*hmax with h = c - hmax, and the
@@ -10,13 +10,13 @@
  * TP[p][k*10 + d] = x_k * place_p * d for digit d in 0 .. 9, with places {10, 1} (UDEC8), {100, 10, 1} (UDEC12) or
  * {1000, 100, 10, 1} (UDEC16): 10 * nplaces entries per activation (20 / 30 / 40) instead of 199 / 1999 / 19999.
  * Per-code digit and sign lookups are precomputed once over c in 0 .. 2*hmax (sign = h < 0 ? -1 : +1; h == 0 has
- * all-zero digits, so its sign never contributes), and per weight the split lane sums
+ * all-zero digits, so its sign never contributes), and per weight the Split DTC lane sums
  *     sb += sgn[c] * sum_p TP[p][k*10 + dig_p[c]],      y[r] = sum_g (sd_g / step) * sb,
- * the group scale applied once per group, exactly as in the measured digit-split prototype. For UDEC16 the full
+ * the group scale applied once per group, exactly as in the measured Split DTC prototype. For UDEC16 the full
  * table is 19999 entries per activation (about 508 MiB per vector at C = 6656); it is still run, but if its
- * allocation fails the lane is reported skipped for that tensor and the split lane carries the tensor alone.
- *   lane full : one table TF[k][c] = x_k * (c - hmax), 2*hmax + 1 entries per activation, one lookup per weight.
- *   lane split: TP digit-place tables, 10 * nplaces entries per activation, nplaces lookups per weight.
+ * allocation fails the lane is reported skipped for that tensor and the Split DTC lane carries the tensor alone.
+ *   lane full    : one table TF[k][c] = x_k * (c - hmax), 2*hmax + 1 entries per activation, one lookup per weight.
+ *   lane Split DTC: TP digit-place tables, 10 * nplaces entries per activation, nplaces lookups per weight.
  * Controls: an fp32 dense GEMV on the matrix expanded by u_dec.h's own ud_decode_row (summed per 128-weight group) and an
  * fp64 reference on the same matrix. Per tensor PASS: each lane that ran within 1e-6 rel L2 of fp64 and of the dense
  * control, and the B = 3 and B = 2 batched passes equal the B = 1 passes bit for bit. Rows are split over threads with
@@ -93,9 +93,9 @@ int main(int argc, char **argv) {
     if (!lsg || !ldg) { fprintf(stderr, "out of memory building the digit lookups\n"); free(lsg); free(ldg); ud_close(&P); return 1; }
     for (int c = 0; c < NC; c++) { int h = c - hmax, a = h < 0 ? -h : h; lsg[c] = h < 0 ? -1.f : 1.f;
         for (int pl = 0; pl < NP; pl++) ldg[(size_t)c * NP + pl] = (uint8_t)((a / places[pl]) % 10); }
-    printf("u_dtc_dec: UDEC%d pack, generation %016llx, %u tensors, threads %d; table entries per activation: full %d, digit-split %d (%d places x 10); controls: fp64 reference + fp32 dense (ud_decode_row)\n",
+    printf("u_dtc_dec: UDEC%d pack, generation %016llx, %u tensors, threads %d; table entries per activation: full %d, Split DTC %d (%d places x 10); controls: fp64 reference + fp32 dense (ud_decode_row)\n",
            bits, (unsigned long long)P.gen, P.n, nt, NC, NE, NP);
-    if (bits == 16) printf("  note: the UDEC16 full table is %d entries per activation, %.1f MiB per vector at C = 6656; if that allocation fails the full lane is skipped per tensor and the digit-split lane runs alone\n",
+    if (bits == 16) printf("  note: the UDEC16 full table is %d entries per activation, %.1f MiB per vector at C = 6656; if that allocation fails the full lane is skipped per tensor and the Split DTC lane runs alone\n",
                            NC, (double)NC * 6656 * 4 / 1048576.0);
     int npass = 0, nrun = 0, lrun[2] = {0, 0}, lskip[2] = {0, 0}; double worst[2] = {0, 0}, worstd[2] = {0, 0}, tb[2] = {0, 0}, ta[2] = {0, 0}; uint64_t H[2] = {UP_FNV0, UP_FNV0};
     for (uint32_t i = 0; i < P.n && nrun < maxt; i++) {
@@ -109,13 +109,13 @@ int main(int argc, char **argv) {
         for (int v = 0; v < NV; v++) { xs[v] = malloc((size_t)C * 4); for (int k = 0; k < C; k++) xs[v][k] = frand(); y64[v] = malloc((size_t)R * 8); yd[v] = malloc((size_t)R * 4); RC.X[v] = xs[v]; RC.Y64[v] = y64[v]; RC.YD[v] = yd[v]; }
         pk_parallel(nt, R, rjob, &RC);
         int ok = 1; char line[1024]; int lp = snprintf(line, sizeof line, "%3u %-44s %6dx%-6d", i, T->name, R, C);
-        for (int L = 0; L < 2; L++) {   /* L 0 = full, L 1 = digit-split */
+        for (int L = 0; L < 2; L++) {   /* L 0 = full, L 1 = Split DTC */
             float *TFv[NV], *TPv[NV], *y1[NV], *yb[NV]; int skipped = 0;
             for (int v = 0; v < NV; v++) { TFv[v] = L ? NULL : malloc((size_t)C * NC * 4); TPv[v] = L ? malloc((size_t)C * NE * 4) : NULL; y1[v] = NULL; yb[v] = NULL; if (L ? !TPv[v] : !TFv[v]) skipped = 1; }
             if (skipped) {   /* only the full table can plausibly fail; never crash, the other lane still runs */
                 for (int v = 0; v < NV; v++) { free(TFv[v]); free(TPv[v]); }
                 lskip[L]++;
-                lp += snprintf(line + lp, sizeof line - lp, "  %s lane skipped (table too large)", L ? "split" : "full");
+                lp += snprintf(line + lp, sizeof line - lp, "  %s lane skipped (table too large)", L ? "Split DTC" : "full");
                 continue;
             }
             for (int v = 0; v < NV; v++) { y1[v] = malloc((size_t)R * 4); yb[v] = malloc((size_t)R * 4); }
@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
             if (e64 > worst[L]) worst[L] = e64;
             if (ed > worstd[L]) worstd[L] = ed;
             int lok = binv && e64 <= 1e-6 && ed <= 1e-6; ok &= lok; lrun[L]++;
-            lp += snprintf(line + lp, sizeof line - lp, "  %s %s B-inv %s vs fp64 %.2e vs dense %.2e", L ? "split" : "full", lok ? "PASS" : "FAIL", binv ? "bit-identical" : "DIFFERS", e64, ed);
+            lp += snprintf(line + lp, sizeof line - lp, "  %s %s B-inv %s vs fp64 %.2e vs dense %.2e", L ? "Split DTC" : "full", lok ? "PASS" : "FAIL", binv ? "bit-identical" : "DIFFERS", e64, ed);
             for (int v = 0; v < NV; v++) { free(TFv[v]); free(TPv[v]); free(y1[v]); free(yb[v]); }
         }
         printf("%s  %s\n", line, ok ? "PASS" : "FAIL"); fflush(stdout);
@@ -142,9 +142,9 @@ int main(int argc, char **argv) {
     }
     printf("RESULT UDEC%d: %d/%d PASS\n", bits, npass, nrun);
     for (int L = 0; L < 2; L++) {
-        if (!lrun[L]) printf("  lane %-5s (%d entries): skipped on every tensor (table too large), no tensors checked\n", L ? "split" : "full", L ? NE : NC);
-        else printf("  lane %-5s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)%s\n",
-                    L ? "split" : "full", L ? NE : NC, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt, lskip[L] ? " (skipped on some tensors: table too large)" : "");
+        if (!lrun[L]) printf("  lane %-9s (%d entries): skipped on every tensor (table too large), no tensors checked\n", L ? "Split DTC" : "full", L ? NE : NC);
+        else printf("  lane %-9s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)%s\n",
+                    L ? "Split DTC" : "full", L ? NE : NC, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt, lskip[L] ? " (skipped on some tensors: table too large)" : "");
     }
     free(lsg); free(ldg); ud_close(&P); return npass == nrun ? 0 : 1;
 }

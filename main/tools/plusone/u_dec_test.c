@@ -6,8 +6,8 @@
  * 3) Fidelity: grouped quantization (groups of 128, one binary16 scale per group, the u_pack.h
  *    structure) on real bf16 weights, UDEC8/12/16 vs U8 vs U6 relative L2; a bf16 round-trip
  *    comparison on a full-precision synthetic signal (the weights file is already bf16, where
- *    a bf16 round trip would be exact by construction and prove nothing); and a digit-split
- *    DTC table-build micro-measurement.
+ *    a bf16 round trip would be exact by construction and prove nothing); and a Split DTC
+ *    table-build micro-measurement.
  * usage: u_dec_test [weights.bf16] [pack-prefix]
  *   weights.bf16: raw bf16 stream (default "udec_weights.bf16"; the bench copy lives at
  *   ~/workspace/bench-tmp/udec_weights.bf16). Missing file: fidelity is skipped, unit and
@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
       printf("  UDEC16 error is %.1fx below the bf16 round-trip error on the same signal\n", sqrt(eB / rf) / sqrt(e16 / rf));
       free(sig); free(dec); free(cd); free(sc); }
 
-    /* ---- digit-split DTC table build cost (C = 4096) ---- */
+    /* ---- Split DTC table build cost (C = 4096) ---- */
     { const int C = 4096, REP = 200;
       float *x = malloc((size_t)C * 4), *tab = malloc((size_t)C * 256 * 4);
       lcg_s = 0x452821e638d01377ull; for (int k = 0; k < C; k++) x[k] = frand1() - 0.5f;

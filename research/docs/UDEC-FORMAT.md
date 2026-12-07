@@ -2,7 +2,7 @@
 
 *Status as of 7 December 2026. This is a research record, not a product sheet: every number below comes from a measurement listed under [Evidence](#evidence), anything not yet measured is marked pending, and results resting on small samples say so. The model-agreement battery for UDEC12 was still running when this record was written; its section is a marked placeholder, not a result.*
 
-**In one paragraph.** UDEC is JD's decimal number family for NTSE packs: a signed value written the way a person writes it, an integer part and decimal places, every step an exact decimal step. UDEC8 is ±9.9 in steps of 0.1, UDEC12 is ±9.99 in steps of 0.01, UDEC16 is ±99.99 in steps of 0.01. The three widths share the U family's container discipline (groups of 128 weights, one binary16 scale per group, `.nq2` version 3) under their own family flag (32). What the decimal digits buy is exactness of the steps themselves (0.1 and 0.01 are exact here; a binary float only approximates them, and its step grows with magnitude) and, for Dense Tensor Compute, a table that factors by digit place: 20, 30 or 40 table entries per activation instead of 199, 1,999 or 19,999. What they cost is levels: a decimal count uses 199 of 256 codes at 8 bits, 1,999 of 4,096 at 12, and 19,999 of 65,536 at 16, so at equal width an integer format carries more levels and less quantization error. UDEC16's codes are the same size as bf16, so it has no compression case at all; its case is fidelity (measured conversion error about 19× below bf16's own round-trip noise on a full-precision signal) and exact decimal steps. The ladder stops at 16 bits by JD's direction.
+**In one paragraph.** UDEC is JD's decimal number family for NTSE packs: a signed value written the way a person writes it, an integer part and decimal places, every step an exact decimal step. UDEC8 is ±9.9 in steps of 0.1, UDEC12 is ±9.99 in steps of 0.01, UDEC16 is ±99.99 in steps of 0.01. The three widths share the U family's container discipline (groups of 128 weights, one binary16 scale per group, `.nq2` version 3) under their own family flag (32). What the decimal digits buy is exactness of the steps themselves (0.1 and 0.01 are exact here; a binary float only approximates them, and its step grows with magnitude) and, for Dense Tensor Compute, the Split DTC table, factored by digit place: 20, 30 or 40 table entries per activation instead of 199, 1,999 or 19,999. What they cost is levels: a decimal count uses 199 of 256 codes at 8 bits, 1,999 of 4,096 at 12, and 19,999 of 65,536 at 16, so at equal width an integer format carries more levels and less quantization error. UDEC16's codes are the same size as bf16, so it has no compression case at all; its case is fidelity (measured conversion error about 19× below bf16's own round-trip noise on a full-precision signal) and exact decimal steps. The ladder stops at 16 bits by JD's direction.
 
 ---
 
@@ -92,7 +92,7 @@ UDEC16's conversion error is 18.6× below bf16's own round-trip noise floor on t
 
 ---
 
-## 4. Dense Tensor Compute: the digit-split lane
+## 4. Dense Tensor Compute: Split DTC
 
 A UDEC count is a sum of decimal digit places: h = 100·D + 10·T + U at UDEC12, h = 1000·A + 100·B + 10·T + U at UDEC16. A weight times an activation therefore factors by place:
 
@@ -100,7 +100,7 @@ A UDEC count is a sum of decimal digit places: h = 100·D + 10·T + U at UDEC12,
 w·x = (sd/step) · sign · Σ_places (place · digit) · x
 ```
 
-Instead of one table of every count, the digit-split lane builds one 10-entry table per place (`x · place · d` for digit d), and applies each weight as one lookup per place, the adds between them, and one sign multiply, with the group scale applied once per group. Entries per activation: UDEC8 20 (2 places), UDEC12 30 (3), UDEC16 40 (4), against 199 / 1,999 / 19,999 for the full tables and 256 for the U8 full table.
+The technique is **Split Dense Tensor Compute (Split DTC)**, JD's name for it (Gizmo proposed RSDTC, Radix-Split Direct Tensor Compute; JD declined it in favor of his own name). Instead of one table of every count, the Split DTC lane builds one 10-entry table per place (`x · place · d` for digit d), and applies each weight as one lookup per place, the adds between them, and one sign multiply, with the group scale applied once per group. Entries per activation: UDEC8 20 (2 places), UDEC12 30 (3), UDEC16 40 (4), against 199 / 1,999 / 19,999 for the full tables and 256 for the U8 full table.
 
 **Prototype measurements** (bench harness, 8 tensors of 64 × 4,096 cut from the same weights file, single thread, warm caches; full report in the evidence):
 
@@ -109,11 +109,11 @@ Instead of one table of every count, the digit-split lane builds one 10-entry ta
 | U8 full | 256 | 303–370 µs | 155–163 Mw/s | 132–136 Mw/s | 6.50 MiB |
 | U8 sign-sum | 132 | 201 µs | 148–156 Mw/s | 133–134 Mw/s | 3.35 MiB |
 | UDEC12 full | 1,999 | 6,139–8,380 µs | 37–54 Mw/s | 20–22 Mw/s | 50.76 MiB |
-| **UDEC12 digit-split** | **30** | **47–70 µs** | **147–153 Mw/s** | **145–149 Mw/s** | **0.76 MiB** |
+| **UDEC12 Split DTC** | **30** | **47–70 µs** | **147–153 Mw/s** | **145–149 Mw/s** | **0.76 MiB** |
 
-Parity in the prototype: every lane within 1e-6 relative L2 of both an fp64 reference and an fp32 dense control on the format's own decode, batched applies bit-identical to single applies; the digit-split lane's worst readings were 2.99e-07 (vs fp64) and 4.60e-07 (vs dense), the same class as the U8 lanes.
+Parity in the prototype: every lane within 1e-6 relative L2 of both an fp64 reference and an fp32 dense control on the format's own decode, batched applies bit-identical to single applies; the Split DTC lane's worst readings were 2.99e-07 (vs fp64) and 4.60e-07 (vs dense), the same class as the U8 lanes.
 
-**Production lane.** `main/tools/plusone/u_dtc_dec.c` carries both lanes (full-table control and digit-split) for all three widths under the same discipline as `u_dtc_sgn.c`: fp64 reference, fp32 dense control, 1e-6, batch invariance, thread-invariant output hash. On the synthetic packs written by `u_dec_test` it passes at every width; worst digit-split readings 3.56e-07 vs dense (UDEC12) and 4.25e-07 vs dense (UDEC16). A table-build micro-measurement in `u_dec_test` (C = 4096, shared bench, treat as class not gospel): U8 full ≈ 350–490 µs per vector, UDEC12 split ≈ 33 µs, UDEC16 split ≈ 26 µs.
+**Production lane.** `main/tools/plusone/u_dtc_dec.c` carries both lanes (full-table control and Split DTC) for all three widths under the same discipline as `u_dtc_sgn.c`: fp64 reference, fp32 dense control, 1e-6, batch invariance, thread-invariant output hash. On the synthetic packs written by `u_dec_test` it passes at every width; worst Split DTC readings 3.56e-07 vs dense (UDEC12) and 4.25e-07 vs dense (UDEC16). A table-build micro-measurement in `u_dec_test` (C = 4096, shared bench, treat as class not gospel): U8 full ≈ 350–490 µs per vector, UDEC12 split ≈ 33 µs, UDEC16 split ≈ 26 µs.
 
 **Where the win is, plainly.** The split lane's advantage is structural: table build cost and table memory collapse (30 multiplies per activation against 256; 0.76 MiB against 6.50 MiB at Glimmer width), and the full decode sweep (build + apply, the decode regime where tables are rebuilt per token) is the best of any table lane measured, about 8% ahead of both U8 lanes, the entire margin from the build side. Raw apply with tables prebuilt is a **tie** with the U8 lanes, not a win: the extra lookups, adds, sign multiply and code unpack consume the cache advantage at C = 4096. Whether the tie breaks in split's favor at larger widths is plausible and untested.
 
@@ -121,9 +121,10 @@ Parity in the prototype: every lane within 1e-6 relative L2 of both an fp64 refe
 
 ## 5. The honest costs
 
+- **Exactness ends at the code.** The decimal codes are exact, but the group scale is binary16 and DTC accumulation is fp32, so the complete scaled tensor representation is not decimal-exact end to end: decoding multiplies each exact count by an approximated binary scale, and every sum after that is binary floating point. What is exact is the counts themselves, their step structure, and their re-quantization; the fp32 values a tensor decodes to are approximations, as in every other family here. (This catch came out of Gizmo's review and is recorded here at JD's direction.)
 - **Levels.** The decimal count uses 199 of 256 codes at 8 bits (78%), 1,999 of 4,096 at 12 (49%), 19,999 of 65,536 at 16 (31%). Against a hypothetical integer format at the same width the levels penalty is 1.28× / 2.05× / 3.28×, and quantization error scales with it (measured at 8 bits: exactly 1.28×). The unused codes are the price of exact decimal steps; they are not recovered by anything.
-- **Apply cost.** Per weight, the digit-split lane costs 2 lookups + 1 add (UDEC8), 3 + 2 (UDEC12), 4 + 3 (UDEC16), plus a sign multiply and the code unpack, against 1 lookup + 1 add for the U8 full table. Measured consequence: apply throughput ties the U8 lanes rather than beating them (§4).
-- **The full-table lanes are controls, not lanes.** UDEC12 full costs 6–8 ms of table build per vector and 50.76 MiB per vector at C = 6656; its sweep runs 7× slower than split's. UDEC16 full is 19,999 entries: 507.8 MiB per vector at C = 6656 and roughly 0.6–0.8 s of build per vector in the production tool. Digit factoring is not an optimization for UDEC DTC; it is what makes UDEC DTC possible at all.
+- **Apply cost.** Per weight, the Split DTC lane costs 2 lookups + 1 add (UDEC8), 3 + 2 (UDEC12), 4 + 3 (UDEC16), plus a sign multiply and the code unpack, against 1 lookup + 1 add for the U8 full table. Measured consequence: apply throughput ties the U8 lanes rather than beating them (§4).
+- **The full-table lanes are controls, not lanes.** UDEC12 full costs 6–8 ms of table build per vector and 50.76 MiB per vector at C = 6656; its sweep runs 7× slower than split's. UDEC16 full is 19,999 entries: 507.8 MiB per vector at C = 6656 and roughly 0.6–0.8 s of build per vector in the production tool. Splitting by digit place is not an optimization for UDEC DTC; it is what makes UDEC DTC possible at all.
 - **UDEC16 does not compress.** At 16.125 bits per weight it is slightly larger than the bf16 it converts from. Its case is §3's fidelity and the decimal steps, nothing else.
 - **Range.** There is no tiny end and no huge end: a UDEC value saturates at its written range in units of the group scale. Dynamic range lives in the per-group binary16 scale, exactly as in the U family; a group whose weights span more than the format's ratio (about 200:1 at UDEC8, 2,000:1 at UDEC12, 20,000:1 at UDEC16, max to smallest representable step) quantizes its small end to zero.
 
@@ -140,7 +141,7 @@ What exists so far: a UDEC12 pack of the Muse Glimmer 30B text stack is being co
 ## 7. What's next
 
 - Fill §6 when the model test lands; run the same battery for UDEC16 if a pack is built.
-- A DTC seat for the Glimmer engine (the engine currently decodes rows densely; the digit-split lane is proven in the plusone toolset, not yet wired into the forward pass).
+- A DTC seat for the Glimmer engine (the engine currently decodes rows densely; the Split DTC lane is proven in the plusone toolset, not yet wired into the forward pass).
 - Nothing above 16 bits. The ladder stops at UDEC16 by JD's direction.
 
 ## Evidence
