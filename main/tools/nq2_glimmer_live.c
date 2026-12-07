@@ -14,14 +14,14 @@
  *     GPU tail, and the CUDA and Vulkan stream drivers, same bits everywhere. --no-dtc keeps the fused
  *     path and its older hash. --dtc-table is the table version (u8_dtc.h). --codes-in-place reads U8 codes in place on that
  *     path (u8_direct.h, same bits as unpacking first).
- *     --gpu-stream [--gpu-stream-slots N] [--gpu-stream-canary]: Seven's streaming GPU driver
- *     (off by default; compiled in only when accel/src/glimmer_stream.c exists).
- *     --gpu-stream-backend auto|cuda|vk picks the driver: auto (the default with --gpu-stream)
- *     tries CUDA, then Vulkan (accel/src/glimmer_stream_vk.c, any Vulkan 1.2 GPU; NTSE_VK_DEVICE=N
- *     picks the device), then the CPU path, printing why at each step. --gpu-stream-vk is
- *     --gpu-stream with Vulkan only; --gpu-stream-vk-canary is for tests. --gpu-stream-slots
- *     applies to both. --no-readahead turns off next-sweep read-ahead on the stream driver
- *     (on by default after setup).
+ *     --gpu-stream is on by default: auto tries CUDA, then Vulkan, then the CPU path, printing
+ *     why at each step (compiled in only when accel/src/glimmer_stream.c exists). --no-gpu-stream
+ *     turns it off (resident lane and CPU path only). --gpu-stream-backend auto|cuda|vk picks the
+ *     driver; auto is the default. Vulkan is accel/src/glimmer_stream_vk.c, any Vulkan 1.2 GPU;
+ *     NTSE_VK_DEVICE=N picks the device. --gpu-stream-vk is --gpu-stream with Vulkan only;
+ *     --gpu-stream-vk-canary is for tests. --gpu-stream-slots applies to both. --no-readahead
+ *     turns off next-sweep read-ahead on the stream driver (on by default after setup).
+ *     --gpu-stream-canary turns the canary on for CUDA and Vulkan.
  *     --dump-logits FILE writes the next-token logits after prefill.
  *   - --kv FILE keeps the attention keys and values between turns, so a
  *     growing chat only prefills its new tokens (bit-identical result).
@@ -282,11 +282,12 @@ static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; stati
 /* ---- streaming GPU compute (Seven's driver, accel/src/glimmer_stream.c) ----
  * --gpu-stream: every U8 matrix-vector product goes to the GPU, the weights that do not
  * stay in VRAM streamed into staging slots (design: SEVEN-GPUSTREAM-DESIGN-2026-12-06.md).
- * Off by default; without the flag none of this runs. The hook is compiled only when the
- * build finds Seven's files (build-live.ps1 defines NQ2_GSTREAM); otherwise --gpu-stream
- * says so and the engine runs exactly as without it. Any failure in setup or the self-test
- * closes the driver and falls back to the resident lane (gr_setup) as today. */
-static int g_gpu_stream = 0, g_gs_slots = 2, g_gs_canary = 0, g_gsv_canary = 0;
+ * On by default (CUDA, then Vulkan, then the CPU path). --no-gpu-stream turns it off.
+ * The hook is compiled only when the build finds Seven's files (build-live.ps1 defines
+ * NQ2_GSTREAM); otherwise the engine prints why and uses the resident lane and the CPU path.
+ * Any failure in setup or the self-test closes the driver and falls back to the resident
+ * lane (gr_setup) as today. */
+static int g_gpu_stream = 1, g_gs_slots = 2, g_gs_canary = 0, g_gsv_canary = 0;
 static int g_no_readahead = 0;  /* --no-readahead: off; default is on after gs_setup / gsv_setup */
 enum { GSB_AUTO = 0, GSB_CUDA = 1, GSB_VK = 2 };
 static int g_gs_backend = GSB_AUTO;   /* --gpu-stream-backend */
@@ -2057,6 +2058,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--dtc-table")) { g_dtc = 1; g_dtc_table = 1; }
         else if (!strcmp(a, "--codes-in-place")) g_inplace = 1;
         else if (!strcmp(a, "--gpu-stream")) g_gpu_stream = 1;
+        else if (!strcmp(a, "--no-gpu-stream")) g_gpu_stream = 0;
         else if (!strcmp(a, "--gpu-stream-slots") && i + 1 < argc) g_gs_slots = atoi(argv[++i]);
         else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = g_gsv_canary = 1;
         else if (!strcmp(a, "--gpu-stream-vk")) { g_gpu_stream = 1; g_gs_backend = GSB_VK; }
@@ -2157,10 +2159,13 @@ int main(int argc, char **argv) {
             grd_set_engine_defaults(mirror, &ro);
         }
 #endif
-        /* --gpu-stream: auto tries CUDA, then Vulkan, then the CPU path, and says why at each step. */
+        /* Default: auto tries CUDA, then Vulkan, then the CPU path, and says why at each step.
+         * --no-gpu-stream keeps the resident lane and the CPU path only. */
         if (g_gpu_stream && g_gpu) {
+            if (g_gs_backend == GSB_AUTO) printf("gpu-stream: auto (CUDA, then Vulkan, then CPU)\n");
             if (g_gs_backend != GSB_VK) {
 #ifdef NQ2_GSTREAM
+                if (g_gs_backend == GSB_AUTO) printf("gpu-stream: trying CUDA\n");
                 gs_on = gs_engine_setup(&M, pack) == 0;
 #else
                 printf("gpu-stream: CUDA not used (not in this build: accel/src/glimmer_stream.c not present)\n");
@@ -2175,6 +2180,8 @@ int main(int argc, char **argv) {
 #endif
             }
             if (!gs_on) printf("gpu-stream: not running; resident lane and CPU path as usual\n");
+        } else if (!g_gpu_stream) {
+            printf("gpu-stream: off (--no-gpu-stream); resident lane and CPU path\n");
         }
         if (!gs_on && g_fused) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
