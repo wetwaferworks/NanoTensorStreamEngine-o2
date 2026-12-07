@@ -7,6 +7,8 @@ if (Test-Path ..\accel\src\glimmer_resident.c) { $srcs += "..\accel\src\glimmer_
 $defs = @()
 # Seven's streaming GPU driver (--gpu-stream): compiled in only when his files exist
 if ((Test-Path ..\accel\src\glimmer_stream.c) -and (Test-Path ..\accel\src\glimmer_stream.h)) { $srcs += "..\accel\src\glimmer_stream.c"; $defs += "-DNQ2_GSTREAM" }
+# Keyes's pack reader for the stream driver: compiled in when the file exists
+if (Test-Path glimmer_reader.c) { $srcs += "glimmer_reader.c"; $defs += "-DNQ2_GREADER" }
 & gcc -O3 -march=native -std=gnu11 -Wall -Wno-misleading-indentation -I . -I ..\accel\src @defs -o $o @srcs -lm -lpthread *> "$env:TEMP\glive-build.txt"
 $rc = $LASTEXITCODE
 Get-Content "$env:TEMP\glive-build.txt"

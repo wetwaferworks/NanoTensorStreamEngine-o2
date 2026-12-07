@@ -283,6 +283,17 @@ static int g_gpu_stream = 0, g_gs_slots = 2, g_gs_canary = 0;
 #include "glimmer_stream.h"
 static gs_ctx *g_gs = NULL;
 #endif
+/* Keyes's pack reader for --gpu-stream (main/tools/glimmer_reader.c): many unbuffered,
+ * overlapped reads in flight on one completion port, from the pack and the --mirror copy,
+ * run ahead across tokens into the driver's pinned ring. Compiled in when build-live.ps1
+ * finds the file (it defines NQ2_GREADER). --mirror-auto N (shared with the CPU sweeps): a
+ * read goes to the mirror whenever fewer than N of its reads are in flight (the reader's
+ * default is 2); --reader-qd N: reads in flight on the main copy; --reader-chunk-mb N: read
+ * size. Which drive a byte comes from never changes a result. */
+static int g_rd_mirror_auto = 2, g_rd_qd = 4, g_rd_chunk_mb = 16;
+#ifdef NQ2_GREADER
+#include "glimmer_reader.h"
+#endif
 static int gr_handle_of(const void *ut) {
     for (int i = 0; i < g_ngrmap; i++) if (g_grmap_ut[i] == ut) return g_grmap_h[i];
     return -1;
@@ -1896,7 +1907,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
         else if (!strcmp(a, "--io-prof")) g_ioprof = 1;
-        else if (!strcmp(a, "--mirror-auto") && i + 1 < argc) { g_mirror_auto = atoi(argv[++i]); if (g_mirror_auto < 0) g_mirror_auto = 0; }
+        else if (!strcmp(a, "--reader-qd") && i + 1 < argc) g_rd_qd = atoi(argv[++i]);
+        else if (!strcmp(a, "--reader-chunk-mb") && i + 1 < argc) g_rd_chunk_mb = atoi(argv[++i]);
+        else if (!strcmp(a, "--mirror-auto") && i + 1 < argc) { g_mirror_auto = atoi(argv[++i]); if (g_mirror_auto < 0) g_mirror_auto = 0; g_rd_mirror_auto = g_mirror_auto; }
         else if (!strcmp(a, "--io-depth") && i + 1 < argc) { g_iodepth = atoi(argv[++i]); if (g_iodepth < 1) g_iodepth = 1; if (g_iodepth > 2) g_iodepth = 2; }
         else if (!strcmp(a, "--stream")) g_stream = 1;
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
@@ -1982,6 +1995,16 @@ int main(int argc, char **argv) {
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
     if (strcmp(mode, "validate")) {
         int gs_on = 0;
+#ifdef NQ2_GREADER
+        {   /* settings for the stream driver's reader, read when it opens */
+            grd_opts ro; grd_default_opts(&ro);
+            ro.chunk_bytes = (size_t)(g_rd_chunk_mb > 0 ? g_rd_chunk_mb : 16) << 20; ro.qd_main = g_rd_qd > 0 ? g_rd_qd : 4;
+            ro.qd_mirror = g_rd_mirror_auto > 0 ? g_rd_mirror_auto : 2;
+            ro.mirror_mode = !mirror ? GRD_MIRROR_OFF : g_rd_mirror_auto > 0 ? GRD_MIRROR_AUTO : GRD_MIRROR_SHARE;
+            ro.share_permille = g_mirror_share * 125; ro.cyclic = 1;
+            grd_set_engine_defaults(mirror, &ro);
+        }
+#endif
 #ifdef NQ2_GSTREAM
         if (g_gpu_stream && g_gpu) gs_on = gs_engine_setup(&M, pack) == 0;
 #else
