@@ -1198,7 +1198,8 @@ static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv
     }
     if (gs_sweep(g_gs, g, nm, (const float *const *)xs, nv)) { fprintf(stderr, "gpu-stream: dot products failed on %s\n", mats[0].W->name); exit(1); }
 }
-#endif#ifdef NQ2_GSTREAM_VK
+#endif
+#ifdef NQ2_GSTREAM_VK
 /* Vulkan twin of gs_engine_setup (Seven's glimmer_stream_vk.c): same arguments, same self-test,
  * same fallback. 0 = Vulkan streaming on. */
 static int gsv_engine_setup(model *M, const char *pack) {
@@ -2116,7 +2117,8 @@ int main(int argc, char **argv) {
         if (g_dtc && g_gr && gr_set_dtc(g_gr, 1)) {
             printf("dtc: off for this run (the resident GPU tail could not switch to Lane 1)\n");
             g_dtc = 0;
-        }#ifdef NQ2_GSTREAM_VK
+        }
+#ifdef NQ2_GSTREAM_VK
         /* The Vulkan shader repeats the fma order only (no Lane 1): never mix it with DTC. */
         if (g_dtc && g_gsv) { printf("dtc: off for this run (the Vulkan stream driver has no Lane 1 shader yet, so it keeps the fused sequence; --gpu-stream-backend cuda or --no-gpu run DTC)\n"); g_dtc = 0; }
         if (g_gsv) for (int i = 0; i < g_nrrmap; i++) {   /* returns -1 (ignored): the copy goes through the staging ring */
