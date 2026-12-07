@@ -2176,8 +2176,11 @@ int main(int argc, char **argv) {
             g_dtc = 0;
         } else if (g_dtc && g_gr) {
             long bad = gr_dtc_check(&M);
-            if (bad > 0) {
-                printf("dtc: off for this run (resident Lane 1 differs from the CPU Lane 1 in %ld of the checked values)\n", bad);
+            if (bad > 0 || (bad < 0 && g_ngrmap > 0)) {
+                if (bad > 0)
+                    printf("dtc: off for this run (resident Lane 1 differs from the CPU Lane 1 in %ld of the checked values)\n", bad);
+                else
+                    printf("dtc: off for this run (the resident GPU tail's Lane 1 could not be checked against the CPU)\n");
                 gr_set_dtc(g_gr, 0); g_dtc = 0;
             } else if (bad == 0) printf("dtc: resident GPU tail on Lane 1 (rows of resident layers match the CPU Lane 1 bit for bit)\n");
         }
