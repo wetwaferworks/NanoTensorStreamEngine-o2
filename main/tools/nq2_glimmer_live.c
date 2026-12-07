@@ -519,6 +519,7 @@ static int g_inplace = 0;
  * table version (u8_dtc.h): tables are built once per sweep per input vector and every CPU row
  * of the sweep is lookups and adds. Both give the same bits; the table was measured 17x slower. */
 static int g_dtc = 0, g_dtc_table = 0;
+static int g_gs_lane1_failed = 0;   /* a stream driver's Lane 1 self-test failed on this device (review M3) */
 static float *g_tab = NULL; static size_t g_tab_cap = 0;     /* floats */
 static const float **g_tabv = NULL; static int g_tabv_cap = 0;
 static int g_tab_live = 0;                                   /* tables of this sweep are ready */
@@ -1141,7 +1142,35 @@ static int gr_put(model *M, const char *name) {
 }
 static const char *const LAYER_MATS[8] = { "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
                                            "self_attn.gate_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj" };
-/* lm_head first (the biggest single matrix, read every token), then whole
+/* Review M3: before the first sweep, run real rows of resident layers through the Lane 1 kernel and compare them,
+ * bit for bit (NaN by class), with the table-free CPU Lane 1. Returns the number of differing values, or -1 if there was nothing to check. */
+static long gr_dtc_check(model *M) {
+    if (!g_gr || g_ngrmap < 1 || M->pk.bits != 8) return -1;
+    long bad = 0, checked = 0; int did = 0;
+    for (int i = 0; i < g_ngrmap && did < 3; i++) {
+        const up_tensor *ut = (const up_tensor *)g_grmap_ut[i];
+        int cols = (int)ut->cols, ng = cols / UP_G, nr = 8 < (int)ut->rows ? 8 : (int)ut->rows, nv = 2;
+        if (!u8f_ok(8, cols)) continue;
+        uint8_t *cb = (uint8_t *)malloc((size_t)nr * cols); uint16_t *sb = (uint16_t *)malloc((size_t)nr * ng * 2);
+        float *x[2], *y[2];
+        x[0] = (float *)malloc((size_t)cols * 4); x[1] = (float *)malloc((size_t)cols * 4);
+        y[0] = (float *)malloc((size_t)ut->rows * 4); y[1] = (float *)malloc((size_t)ut->rows * 4);
+        if (!cb || !sb || !x[0] || !x[1] || !y[0] || !y[1]) { free(cb); free(sb); free(x[0]); free(x[1]); free(y[0]); free(y[1]); return -1; }
+        uint32_t s = 0x9E3779B9u + (uint32_t)i;
+        for (int v = 0; v < nv; v++) for (int k = 0; k < cols; k++) { s = s * 1664525u + 1013904223u; x[v][k] = ((int)(s >> 8) - (1 << 23)) / (float)(1 << 22); }
+        int ok = pread(M->pkfd, cb, (size_t)nr * cols, (off_t)ut->coff) == (ssize_t)((size_t)nr * cols) &&
+                 pread(M->pkfd, sb, (size_t)nr * ng * 2, (off_t)ut->soff) == (ssize_t)((size_t)nr * ng * 2) &&
+                 gr_gemv(g_gr, g_grmap_h[i], (const float *const *)x, nv, y) == 0;
+        if (!ok) { bad += 1; }
+        else for (int r = 0; r < nr; r++) {
+            float o[2];
+            u8f_dot(g_avx2, cb + (size_t)r * cols, sb + (size_t)r * ng, cols, (const float *const *)x, nv, o);
+            for (int v = 0; v < nv; v++) { checked++; if (memcmp(&y[v][r], &o[v], 4) && !(y[v][r] != y[v][r] && o[v] != o[v])) bad++; }
+        }
+        free(cb); free(sb); free(x[0]); free(x[1]); free(y[0]); free(y[1]); did++;
+    }
+    return did ? bad : -1;
+}/* lm_head first (the biggest single matrix, read every token), then whole
  * layers from the last one down, while they fit. */
 static void gr_setup(model *M) {
     if (!g_gpu) { printf("gpu: off (--no-gpu); every matrix on the C path\n"); return; }
@@ -1187,7 +1216,7 @@ static int gs_engine_setup(model *M, const char *pack) {
      * self-test checks that lane; a failure is handled like a failed gs_setup. */
     if (g_dtc) {
         if (gs_set_dtc(g_gs, 1) || gs_selftest(g_gs, 0, why, sizeof why)) {
-            printf("gpu-stream: CUDA not used (DTC Lane 1 self-test failed: %s)\n", why);
+            printf("gpu-stream: CUDA not used (DTC Lane 1 self-test failed: %s)\n", why); g_gs_lane1_failed = 1;
             gs_close(g_gs); g_gs = NULL; return -1;
         }
         printf("gpu-stream: DTC Lane 1 on the GPU (self-test passed)\n");
@@ -1222,7 +1251,7 @@ static int gsv_engine_setup(model *M, const char *pack) {
      * Set once, before the first sweep, then the self-test checks that lane; a failure is handled like a failed gsv_setup. */
     if (g_dtc) {
         if (gsv_set_dtc(g_gsv, 1) || gsv_selftest(g_gsv, 0, why, sizeof why)) {
-            printf("gpu-stream: Vulkan not used (DTC Lane 1 self-test failed: %s)\n", why);
+            printf("gpu-stream: Vulkan not used (DTC Lane 1 self-test failed: %s)\n", why); g_gs_lane1_failed = 1;
             gsv_close(g_gsv); g_gsv = NULL; return -1;
         }
         printf("gpu-stream: DTC Lane 1 on Vulkan (self-test passed)\n");
@@ -2133,9 +2162,18 @@ int main(int argc, char **argv) {
         /* No mixing: a run never uses two sequences in one forward pass. --gpu-stream repeats
          * Lane 1 on the GPU (set and self-tested in gs_engine_setup), and so does the resident
          * tail's k_u8dot_t (glimmer_resident.c), switched here once, before the first sweep. */
-        if (g_dtc && g_gr && gr_set_dtc(g_gr, 1)) {
+        if (g_dtc && g_gr && !gs_on && g_gs_lane1_failed) {
+            printf("dtc: off for this run (a stream driver's Lane 1 self-test failed on this device; the resident tail is not tried)\n");
+            g_dtc = 0;
+        } else if (g_dtc && g_gr && gr_set_dtc(g_gr, 1)) {
             printf("dtc: off for this run (the resident GPU tail could not switch to Lane 1)\n");
             g_dtc = 0;
+        } else if (g_dtc && g_gr) {
+            long bad = gr_dtc_check(&M);
+            if (bad > 0) {
+                printf("dtc: off for this run (resident Lane 1 differs from the CPU Lane 1 in %ld of the checked values)\n", bad);
+                gr_set_dtc(g_gr, 0); g_dtc = 0;
+            } else if (bad == 0) printf("dtc: resident GPU tail on Lane 1 (rows of resident layers match the CPU Lane 1 bit for bit)\n");
         }
 #ifdef NQ2_GSTREAM_VK
         /* (Vulkan repeats Lane 1 too since gsv_set_dtc: nothing to force off here.) */
