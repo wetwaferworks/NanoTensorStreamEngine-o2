@@ -132,15 +132,27 @@ Parity in the prototype: every lane within 1e-6 relative L2 of both an fp64 refe
 
 ## 6. Model agreement
 
-**PLACEHOLDER, 7 December 2026: the UDEC12 Glimmer model test was still running when this record was written. No model-agreement result is claimed here yet.**
+**Measured 7 December 2026: UDEC12 first-token agreement 5/5, against both the bf16 reference logits and the U8 pack, on the five fixed validate prompts. The claim is transitive and is labelled as such below; no lossless claim of any kind is made for any UDEC width.**
 
-What exists so far: a UDEC12 pack of the Muse Glimmer 30B text stack is being converted from the validated U8 pack's decode (the raw bf16 checkpoint was discarded on 5 December, so this test is UDEC12 against U8, transitive against the U8 pack's own 5/5 first-token agreement with bf16; it will be labelled exactly that, never as a direct bf16 comparison). Conversion receipts so far: per-tensor relative L2 of the UDEC12 decode against the U8 decode between 0.000828 and 0.000922 over the first 111 tensors, with the conversion at tensor 246 of 418 when last checked. The agreement battery (first-token agreement and logit cosine against the bf16 reference standard, run in a scratch copy of `nq2_glimmer_infer`) will fill this section when it lands. Until then: **no lossless claim of any kind is made for any UDEC width.** The engine in this repository already reads UDEC packs (`nq2_glimmer_infer --pack`, family chosen from the flags word; `validate --packdec12 / --packdec16`), so the battery can be re-run from the shipped tools once a full pack exists.
+The pack: a UDEC12 pack of the Muse Glimmer 30B text stack (418 tensors, 27,853,389,824 weights, 42,215,338,752 bytes, generation `96e6721a9fe5d7d4`, recomputed from the file's own bytes by an independent verifier: MATCH), converted from the validated U8 pack's decode (the raw bf16 checkpoint was discarded on 5 December, so there is no direct bf16 conversion of UDEC12; that is the reason for the transitive label). Per-tensor relative L2 of the UDEC12 decode against the U8 decode over all 418 tensors: aggregate **0.000884**, worst 0.001304 (layers.51 v_proj), best 0.000825; about 7.9× tighter than the U8 pack's own distance to bf16 (0.00696, §3's standard).
+
+The battery: the engine's standard `validate`, the five fixed prompts, one batched pass per side, reference the bf16 logits dumped 4 December (`glimmer_ref.bin`). Both sides ran against the checkpoint with its RMSNorm gains restored as a norms-only extract (the gains are the only checkpoint tensors the engine reads in pack mode; provenance recorded with the extract). The U8 side (stock engine) reproduced its 4 December values digit for digit in the same session (agreement 5/5; logit cos 0.999959 / 0.999989 / 0.999994 / 0.999998 / 0.999994), which also proves the restored norms drive the engine identically to the original checkpoint. The UDEC12 side ran in a scratch copy of `nq2_glimmer_infer` carrying the flags-32 patch that later shipped as this repository's engine support:
+
+| Prompt | bf16 ref | U8 | UDEC12 | UDEC12 logit cos / rel L2 vs ref |
+|---|---|---|---|---|
+| "The capital of France is" | 13796 " Paris" | 13796 " Paris" | 13796 " Paris" | 0.999953 / 0.0097 |
+| "The first person to walk on the moon was" | 71559 " Neil" | 71559 " Neil" | 71559 " Neil" | 0.999989 / 0.0059 |
+| "Water is made of hydrogen and" | 18841 " oxygen" | 18841 " oxygen" | 18841 " oxygen" | 0.999994 / 0.0038 |
+| "In a shocking turn of events, the small town of" | 612 " [" | 612 " [" | 612 " [" | 0.999997 / 0.0029 |
+| "The mitochondria is known as the powerhouse of the" | 3487 " cell" | 3487 " cell" | 3487 " cell" | 0.999994 / 0.0036 |
+
+Top-5 overlap against the reference: 5/5 on every prompt. UDEC12's logit distances to the bf16 reference sit at the U8 pack's own distance scale (rel L2 0.0029–0.0097 against U8's 0.0022–0.0091), exactly as expected for a pack converted from the U8 decode: the battery proves the UDEC12 conversion preserved the U8 pack's first-token behaviour on these five prompts, and measures UDEC12's distance to bf16 only through the U8 pack. It is not a direct bf16 conversion test, first-token agreement on five prompts is not a lossless proof, and **no UDEC width is called lossless on the strength of this battery.** UDEC8 and UDEC16 have no model pack and no model-agreement result; their records are §§3–5. The full test record (conversion, verification, battery logs) is the bench model-test report cited in Evidence. The engine in this repository reads UDEC packs (`nq2_glimmer_infer --pack`, family chosen from the flags word; `validate --packdec12 / --packdec16`), so the battery can be re-run from the shipped tools wherever a full pack and the checkpoint norms exist.
 
 ---
 
 ## 7. What's next
 
-- Fill §6 when the model test lands; run the same battery for UDEC16 if a pack is built.
+- Run the same battery for UDEC16 if a pack is built; a direct-from-bf16 UDEC12 conversion (the checkpoint is no longer on the bench) would retire §6's transitive label.
 - A DTC seat for the Glimmer engine (the engine currently decodes rows densely; the Split DTC lane is proven in the plusone toolset, not yet wired into the forward pass).
 - Nothing above 16 bits. The ladder stops at UDEC16 by JD's direction.
 
@@ -187,6 +199,7 @@ The unfactored controls frame both: a full 4,096-entry table costs 6,432 µs of 
 - `main/tools/plusone/u_dtc_r16.c` — the production Radix-16 Split DTC lane (§8); `make check` runs its parity battery on the synthetic U12 pack written by `main/tools/plusone/u12_test.c`.
 - Bench experiment report for §8's table and the centered-place finding: `udec-experiments/REPORT.md` experiment 1 in the bench working files (2026-12-07), harness `udec_exp.c` alongside it.
 - Bench prototype report for §4's table: `udec12-dtc-lane/REPORT.md` in the bench working files (2026-12-07), harness `udec_dtc.c` alongside it.
+- Model test for §6: `udec12-model-test/REPORT.md` in the bench working files (2026-12-07): the converter and verifier sources, the per-tensor L2 table, and the validate logs (`val_u8_2026-12-07.log`, `val_udec12_2026-12-07.log`) alongside it. The UDEC12 pack itself is a bench artifact, not in this repository.
 - Fidelity weights: 512 × 4,096 bf16 values extracted from a Nemotron Omni audio-encoder tensor (shard 1) by its safetensors `data_offsets`; bench file `udec_weights.bf16`.
 
 ## Credits
