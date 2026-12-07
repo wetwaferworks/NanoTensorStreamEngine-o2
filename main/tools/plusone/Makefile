@@ -34,7 +34,7 @@ endif
 
 # Little Nemo engine objects the pack tools link against, in the same
 # order the old build-plusone.sh used.
-LIB      := $(OBJ)/forward.o $(OBJ)/attn.o $(OBJ)/mamba.o $(OBJ)/nn.o $(OBJ)/nn_simd.o \
+LIB      := $(OBJ)/forward.o $(OBJ)/nn_u8.o $(OBJ)/attn.o $(OBJ)/mamba.o $(OBJ)/nn.o $(OBJ)/nn_simd.o \
             $(OBJ)/loader.o $(OBJ)/json.o $(OBJ)/pool.o $(OBJ)/tokenizer.o
 
 TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_glimmer $(OUT)/pk_mconv \
