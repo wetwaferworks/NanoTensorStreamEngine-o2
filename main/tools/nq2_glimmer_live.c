@@ -9,6 +9,7 @@
  *   - generation also stops on <|eom|> (end of message), not only <|eot|>.
  *   - fast path: fused U-pack kernels and planned direct reads (see the
  *     block above gemm_multi). --no-fused and --no-direct-io turn them off.
+ *     --dtc reads U8 codes in place (u8_direct.h, same bits); --no-dtc unpacks first.
  *     --dump-logits FILE writes the next-token logits after prefill.
  *   - --kv FILE keeps the attention keys and values between turns, so a
  *     growing chat only prefills its new tokens (bit-identical result).
@@ -463,8 +464,12 @@ static void gemm_orig(const wmat *W, const float **xs, float **ys, int nv) {
  * thread in a fixed order, so results do not depend on the thread count or
  * on which thread took which chunk. No locks. */
 #include "plusone/u_fused.h"
+#include "u8_direct.h"
 #include <stdatomic.h>
 static int g_fused = 1;
+/* --no-dtc: U8 rows are unpacked into a scratch buffer first (uf_unpack_row + uf_dot) instead of
+ * being read in place (u8_direct.h). Same bits either way; see test_u8_direct.c. */
+static int g_dtc = 0;
 static int g_direct = 1;
 static int g_avx2 = 0;
 #define FP_MAXT 64
@@ -625,8 +630,8 @@ static void fp_compute(const fp_job *J, const fp_chunk *c, const uint8_t *cb, co
     for (int i = 0; i < c->n; i++) {
         const uint8_t *cp = cb + c->cdelta + (size_t)i * rb;
         const uint16_t *sp = (const uint16_t *)(sbuf + c->sdelta + (size_t)i * sb);
-        uf_unpack_row(cp, sp, W->cols, W->bits, q, sd);
-        uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out);
+        if (g_dtc && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, cp, sp, W->cols, (const float *const *)J->xs, J->nv, out);
+        else { uf_unpack_row(cp, sp, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
         for (int v = 0; v < J->nv; v++) ys[v][c->r0 + i] = out[v];
     }
 }
@@ -758,8 +763,8 @@ static void *rr_worker(void *arg) {
         int ng = W->cols / UP_G; size_t rb = (size_t)ng * up_gbytes(W->bits);
         int r0 = (b - J->bfirst[m]) * RR_BLK, r1 = r0 + RR_BLK < W->rows ? r0 + RR_BLK : W->rows;
         for (int r = r0; r < r1; r++) {
-            uf_unpack_row(W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, W->bits, q, sd);
-            uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out);
+            if (g_dtc && u8d_ok(W->bits, W->cols)) u8d_dot(g_avx2, W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, (const float *const *)J->xs, J->nv, out);
+            else { uf_unpack_row(W->ramc + (size_t)r * rb, W->rams + (size_t)r * ng, W->cols, W->bits, q, sd); uf_dot(g_avx2, q, sd, W->cols, (const float *const *)J->xs, J->nv, out); }
             for (int v = 0; v < J->nv; v++) ys[v][r] = out[v];
         }
     }
@@ -1731,6 +1736,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
         else if (!strcmp(a, "--stream")) g_stream = 1;
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
+        else if (!strcmp(a, "--dtc")) g_dtc = 1;
+        else if (!strcmp(a, "--no-dtc")) g_dtc = 0;
         else if (!strcmp(a, "--dump-steps") && i + 1 < argc) {
             g_dump_steps = fopen(argv[++i], "wb");
             if (!g_dump_steps) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }

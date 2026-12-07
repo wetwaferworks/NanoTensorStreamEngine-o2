@@ -9,3 +9,4 @@ who holds it, since when, and why; remove the line when the work is merged.
 | main/accel/src/glimmer_resident.c, main/accel/src/glimmer_resident.h | Cortana | 2026-12-06 | the GPU-resident U8 lane (new files) |
 | main/accel/tests/test_glimmer_resident.c | Cortana | 2026-12-06 | its bit-identity test (new file) |
 | research/speedup-2026-12-06/ | Cortana | 2026-12-06 | scripts, probes and measurements for the speed-ups |
+| main/tools/u8_direct.h, main/tools/test_u8_direct.c | Cortana | 2026-12-06 9:00 PM ET | the DTC indexing lane: U8 dot product read straight from the packed codes, and its bit-identity test (new files) |
