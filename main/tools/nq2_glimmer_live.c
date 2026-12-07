@@ -827,8 +827,9 @@ static void *fp_worker(void *arg) {
     return 1;
 }
 /* every matrix of this sweep has a GPU-resident copy */
+static int g_gr_dead = 0;   /* the resident tail failed at run time: its matrices take the CPU path from then on */
 static int gr_all(const fp_mat *mats, int nm) {
-    if (!g_gr || !mats || nm < 1) return 0;
+    if (!g_gr || g_gr_dead || !mats || nm < 1) return 0;
     for (int m = 0; m < nm; m++) if (mats[m].W->gpu < 0) return 0;
     return 1;
 }
@@ -956,11 +957,14 @@ static void gemm_multi_next_raw(const fp_mat *mats, int nm, const float **xs, in
 #endif
     if (gr_all(mats, nm)) {
         fp_lookahead_from_tier(mats, next, nnext);
-        for (int m = 0; m < nm; m++)
+        int gr_ok = 1;
+        for (int m = 0; m < nm && gr_ok; m++)
             if (mats[m].ys && gr_gemv(g_gr, mats[m].W->gpu, xs, nv, mats[m].ys)) {
-                fprintf(stderr, "gpu: dot products failed on %s\n", mats[m].W->name); exit(1);
+                fprintf(stderr, "gpu: dot products failed on %s; the rest of this run uses the CPU path\n", mats[m].W->name);
+                g_gr_dead = 1; gr_ok = 0;   /* this sweep and every later one run on the CPU, same lane, same bits */
             }
-        return;
+        if (gr_ok) return;
+        next = NULL; nnext = 0;
     }
     if (!fp_all_usable(mats, nm) || nm > 8) { for (int m = 0; m < nm; m++) gemm_orig(mats[m].W, xs, mats[m].ys, nv); return; }
     if (dtc_sweep_ok(mats, nm) && !g_tab_live) {
@@ -1984,7 +1988,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-fused")) g_fused = 0;
         else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
         else if (!strcmp(a, "--mirror") && i + 1 < argc) mirror = argv[++i];
-        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) { g_mirror_share = atoi(argv[++i]); g_mirror_auto = 0; g_rd_mirror_auto = 0; }
+        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) { g_mirror_share = atoi(argv[++i]); g_mirror_auto = 0; }
         else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--ram-mb") && i + 1 < argc) g_ram_mb = atoll(argv[++i]);
