@@ -1408,36 +1408,40 @@ static int kv_save(const char *path, const model *M, const prompt_t *P) {
 /* Returns how many leading positions of P can reuse saved keys and values
  * (0 if the file is missing, damaged or from another pack), loaded into P. */
 static int kv_load(const char *path, const model *M, prompt_t *P) {
+    /* Streamed: the header is checked against the file size first, then the ids and one
+     * layer's keys or values at a time are read (at most MAXPOS x KVDIM floats, 4 MB),
+     * hashed, and the reusable positions copied in. If the checksum at the end does not
+     * match, nothing is reused: the copied positions are recomputed by the prefill. */
     FILE *f = fopen(path, "rb"); if (!f) return 0;
     fseek(f, 0, SEEK_END); long long sz = ftello(f); fseek(f, 0, SEEK_SET);
-    if (sz < 40 || sz > ((long long)1 << 31)) { fclose(f); return 0; }
-    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return 0; }
-    fclose(f);
-    int reuse = 0;
+    uint8_t head[40]; int32_t *ids = NULL; uint8_t *lay = NULL; int reuse = 0;
+    if (sz < 40 || fread(head, 1, 40, f) != 40) goto done;
     uint64_t gen, fp, h, want = M->have_pack ? M->pk.gen : 0; int32_t hdr[4];
-    memcpy(&gen, buf + 8, 8); memcpy(&fp, buf + 16, 8); memcpy(hdr, buf + 24, sizeof hdr);
+    memcpy(&gen, head + 8, 8); memcpy(&fp, head + 16, 8); memcpy(hdr, head + 24, sizeof hdr);
     int n = hdr[1];
-    size_t need = 40 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * (size_t)(n > 0 ? n : 0) * KVDIM * 4 + 8;
-    if (memcmp(buf, "NTSEKV3", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
-        || n < 1 || n > MAXPOS || (size_t)sz != need) goto done;
+    if (memcmp(head, "NTSEKV3", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
+        || n < 1 || n > MAXPOS) goto done;
+    const size_t lb = (size_t)n * KVDIM * 4;
+    if ((unsigned long long)sz != 40 + (unsigned long long)n * 4 + (unsigned long long)LAYERS * 2 * lb + 8) goto done;
     if (fp != kv_math_fp(M)) { printf("kv: %s was made under other math settings (qk-scale, rope, gate, embed-scale, fused, or norm gains); not used\n", path); goto done; }
-    memcpy(&h, buf + need - 8, 8);
-    if (kv_fnv(1469598103934665603ull, buf, need - 8) != h) goto done;
-    const int32_t *ids = (const int32_t *)(buf + 40);
+    ids = (int32_t *)malloc((size_t)n * 4); lay = (uint8_t *)malloc(lb);
+    if (!ids || !lay || fread(ids, 4, (size_t)n, f) != (size_t)n) goto done;
+    h = kv_fnv(kv_fnv(1469598103934665603ull, head, 40), ids, (size_t)n * 4);
     while (reuse < n && reuse < P->n && ids[reuse] == P->ids[reuse]) reuse++;
     if (reuse >= P->n) reuse = P->n - 1;   /* keep one position to produce logits */
     if (reuse < 0) reuse = 0;
-    const uint8_t *kvp = buf + 40 + (size_t)n * 4;
-    for (int L = 0; L < LAYERS; L++) {
-        memcpy(P->kc[L], kvp, (size_t)reuse * KVDIM * 4); kvp += (size_t)n * KVDIM * 4;
-        memcpy(P->vc[L], kvp, (size_t)reuse * KVDIM * 4); kvp += (size_t)n * KVDIM * 4;
-    }
+    for (int L = 0; L < LAYERS; L++)
+        for (int w = 0; w < 2; w++) {
+            if (fread(lay, 1, lb, f) != lb) { reuse = 0; goto done; }
+            h = kv_fnv(h, lay, lb);
+            memcpy(w ? P->vc[L] : P->kc[L], lay, (size_t)reuse * KVDIM * 4);
+        }
+    uint64_t want_h;
+    if (fread(&want_h, 8, 1, f) != 1 || want_h != h) reuse = 0;
 done:
-    free(buf);
+    fclose(f); free(ids); free(lay);
     return reuse;
 }
-
 /* ================= sealed-block KV file (opt-in, lossy) =================
  * --kv-seal 8|4 writes the kept keys and values in sealed blocks, after
  * SealKV (Yang, Dao, Netravali, Saha and Balin, arXiv 2612.02036): a block
