@@ -36,6 +36,10 @@ int gr_alloc(gr_ctx *g, int rows, int cols);
 /* Copy rows [r0, r0+n): codes as stored in the pack (cols bytes a row) and
  * the group scales already widened to fp32 (cols/128 a row). */
 int gr_upload(gr_ctx *g, int h, int r0, int n, const uint8_t *codes, const float *scales);
+/* 1 = DTC Lane 1: every weight is "part + (x * level)" (product rounded on its own, then added; no fma),
+ * the same sequence as the engine's u8_dtc_free.h; 0 = the default fused multiply-add. Set once per run,
+ * before the first gr_gemv. Returns 0, or -1 for a NULL context or another value. */
+int gr_set_dtc(gr_ctx *g, int on);
 /* ys[v][r] = dot(row r, xs[v]) for every row, v < nv (nv <= GR_MAXV). */
 #define GR_MAXV 64
 int gr_gemv(gr_ctx *g, int h, const float *const *xs, int nv, float *const *ys);

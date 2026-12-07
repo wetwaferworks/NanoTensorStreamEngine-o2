@@ -24,8 +24,8 @@ typedef struct _nvrtcProgram *nvrtcProgram;
 /* The kernel. One row is 8 consecutive threads; thread j of a row owns
  * elements k+j of every 8-wide step, exactly as AVX2 lane j does in
  * uf_dot_avx2 (and part[j] in uf_dot_c). */
-static const char *gr_src =
-"extern \"C\" __global__ void k_u8dot(const unsigned char *codes, const float *sc, int rows, int cols,\n"
+static const char *gr_body =
+"extern \"C\" __global__ void K_NAME(const unsigned char *codes, const float *sc, int rows, int cols,\n"
 "                                   const float *X, int nv, float *Y) {\n"
 "    int tid = blockIdx.x * blockDim.x + threadIdx.x;\n"
 "    int r = tid >> 3, j = tid & 7, NG = cols >> 7;\n"
@@ -39,7 +39,7 @@ static const char *gr_src =
 "            for (int g = 0; g < NG; g++) {\n"
 "                const unsigned char *qq = row + (size_t)g * 128; const float *xx = x + (size_t)g * 128;\n"
 "                float part = 0.0f;\n"
-"                for (int k = 0; k < 128; k += 8) part = __fmaf_rn((float)((int)qq[k + j] - 128), xx[k + j], part);\n"
+"                for (int k = 0; k < 128; k += 8) part = STEP((float)((int)qq[k + j] - 128), xx[k + j], part);\n"
 "                acc = __fmaf_rn(s[g], part, acc);\n"
 "            }\n"
 "        }\n"
@@ -52,6 +52,13 @@ static const char *gr_src =
 "                                                __fadd_rn(__fadd_rn(a1, a5), __fadd_rn(a3, a7)));\n"
 "    }\n"
 "}\n";
+
+/* The kernel above is compiled twice into one module, from this one text:
+ *   k_u8dot   : STEP = one fused multiply-add (the engine's default sequence, uf_dot's)
+ *   k_u8dot_t : STEP = part + (x * level), the product rounded on its own and then added (DTC Lane 1,
+ *               u8_dtc_free.h / DTC-LANE1-SEQUENCE.md). The only difference is that one line. */
+static const char *gr_head_a = "#define K_NAME k_u8dot\n#define STEP(q, x, p) __fmaf_rn(q, x, p)\n";
+static const char *gr_head_b = "\n#undef K_NAME\n#undef STEP\n#define K_NAME k_u8dot_t\n#define STEP(q, x, p) __fadd_rn(p, __fmul_rn(x, q))\n";
 
 #define GR_MAXM 160
 typedef struct { CUdeviceptr codes, sc; int rows, cols; } gr_mat;
@@ -81,7 +88,7 @@ struct gr_ctx {
     int (*nvrtcGetProgramLogSize)(nvrtcProgram, size_t *);
     int (*nvrtcGetProgramLog)(nvrtcProgram, char *);
     int (*nvrtcDestroyProgram)(nvrtcProgram *);
-    CUdevice dev; CUcontext ctx; CUmodule mod; CUfunction fn;
+    CUdevice dev; CUcontext ctx; CUmodule mod; CUfunction fn, fn_t; int dtc;
     char name[128];
     gr_mat m[GR_MAXM]; int nm;
     CUdeviceptr X, Y; size_t xcap, ycap;
@@ -141,7 +148,12 @@ int gr_open(gr_ctx **out, char *why, size_t wl) {
     g->cuDeviceGetAttribute(&maj, 75, g->dev); g->cuDeviceGetAttribute(&mnr, 76, g->dev);
     if (g->cuDevicePrimaryCtxRetain(&g->ctx, g->dev) || g->cuCtxSetCurrent(g->ctx)) { snprintf(why, wl, "no CUDA context"); goto fail; }
     nvrtcProgram p = NULL;
-    if (g->nvrtcCreateProgram(&p, gr_src, "glimmer_resident.cu", 0, NULL, NULL)) { snprintf(why, wl, "nvrtcCreateProgram failed"); goto fail; }
+    size_t bl = strlen(gr_body), al = strlen(gr_head_a), cl = strlen(gr_head_b);
+    char *full_src = (char *)malloc(al + bl + cl + bl + 1);
+    if (!full_src) { snprintf(why, wl, "out of memory"); goto fail; }
+    memcpy(full_src, gr_head_a, al); memcpy(full_src + al, gr_body, bl); memcpy(full_src + al + bl, gr_head_b, cl); memcpy(full_src + al + bl + cl, gr_body, bl); full_src[al + bl + cl + bl] = 0;
+    int cr = g->nvrtcCreateProgram(&p, full_src, "glimmer_resident.cu", 0, NULL, NULL); free(full_src);
+    if (cr) { snprintf(why, wl, "nvrtcCreateProgram failed"); goto fail; }
     char arch[64]; snprintf(arch, sizeof arch, "--gpu-architecture=sm_%d%d", maj, mnr);
     const char *opts[] = { arch, "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true" };
     if (g->nvrtcCompileProgram(p, 5, opts)) {
@@ -156,7 +168,7 @@ int gr_open(gr_ctx **out, char *why, size_t wl) {
     }
     g->nvrtcDestroyProgram(&p);
     CUresult r = g->cuModuleLoadData(&g->mod, img); free(img);
-    if (r || g->cuModuleGetFunction(&g->fn, g->mod, "k_u8dot")) { snprintf(why, wl, "cubin load failed (%d)", r); goto fail; }
+    if (r || g->cuModuleGetFunction(&g->fn, g->mod, "k_u8dot") || g->cuModuleGetFunction(&g->fn_t, g->mod, "k_u8dot_t")) { snprintf(why, wl, "cubin load failed (%d)", r); goto fail; }
     *out = g;
     return 0;
 fail:
@@ -206,6 +218,11 @@ static int gr_grow(gr_ctx *g, CUdeviceptr *p, size_t *cap, size_t need) {
     if (g->cuMemAlloc(p, need)) { *p = 0; return -1; }
     *cap = need; return 0;
 }
+int gr_set_dtc(gr_ctx *g, int on) {
+    if (!g || (on != 0 && on != 1)) return -1;
+    g->dtc = on; return 0;
+}
+
 int gr_gemv(gr_ctx *g, int h, const float *const *xs, int nv, float *const *ys) {
     gr_mat *M = &g->m[h];
     for (int v0 = 0; v0 < nv; v0 += GR_MAXV) {
@@ -218,7 +235,7 @@ int gr_gemv(gr_ctx *g, int h, const float *const *xs, int nv, float *const *ys) 
         int rows = M->rows, cols = M->cols;
         void *args[] = { &M->codes, &M->sc, &rows, &cols, &g->X, &n, &g->Y };
         unsigned threads = 256, blocks = (unsigned)(((size_t)rows * 8 + threads - 1) / threads);
-        if (g->cuLaunchKernel(g->fn, blocks, 1, 1, threads, 1, 1, 0, NULL, args, NULL)) return -1;
+        if (g->cuLaunchKernel(g->dtc ? g->fn_t : g->fn, blocks, 1, 1, threads, 1, 1, 0, NULL, args, NULL)) return -1;
         if (g->cuCtxSynchronize()) return -1;
         if (g->cuMemcpyDtoH(g->hy, g->Y, yb)) return -1;
         for (int v = 0; v < n; v++) memcpy(ys[v0 + v], g->hy + (size_t)v * rows, (size_t)rows * 4);
