@@ -14,6 +14,11 @@
  *     path (u8_direct.h, same bits as unpacking first).
  *     --gpu-stream [--gpu-stream-slots N] [--gpu-stream-canary]: Seven's streaming GPU driver
  *     (off by default; compiled in only when accel/src/glimmer_stream.c exists).
+ *     --gpu-stream-backend auto|cuda|vk picks the driver: auto (the default with --gpu-stream)
+ *     tries CUDA, then Vulkan (accel/src/glimmer_stream_vk.c, any Vulkan 1.2 GPU; NTSE_VK_DEVICE=N
+ *     picks the device), then the CPU path, printing why at each step. --gpu-stream-vk is
+ *     --gpu-stream with Vulkan only; --gpu-stream-vk-canary is for tests. --gpu-stream-slots
+ *     applies to both. --dtc is turned off (one line) when the Vulkan driver is the one running.
  *     --dump-logits FILE writes the next-token logits after prefill.
  *   - --kv FILE keeps the attention keys and values between turns, so a
  *     growing chat only prefills its new tokens (bit-identical result).
@@ -278,10 +283,18 @@ static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; stati
  * build finds Seven's files (build-live.ps1 defines NQ2_GSTREAM); otherwise --gpu-stream
  * says so and the engine runs exactly as without it. Any failure in setup or the self-test
  * closes the driver and falls back to the resident lane (gr_setup) as today. */
-static int g_gpu_stream = 0, g_gs_slots = 2, g_gs_canary = 0;
+static int g_gpu_stream = 0, g_gs_slots = 2, g_gs_canary = 0, g_gsv_canary = 0;
+enum { GSB_AUTO = 0, GSB_CUDA = 1, GSB_VK = 2 };
+static int g_gs_backend = GSB_AUTO;   /* --gpu-stream-backend */
+#if defined(NQ2_GSTREAM) || defined(NQ2_GSTREAM_VK)
+#include "glimmer_stream.h"   /* gs_mat is shared by both drivers */
+#endif
 #ifdef NQ2_GSTREAM
-#include "glimmer_stream.h"
 static gs_ctx *g_gs = NULL;
+#endif
+#ifdef NQ2_GSTREAM_VK
+#include "glimmer_stream_vk.h"
+static gsv_ctx *g_gsv = NULL;
 #endif
 /* Keyes's pack reader for --gpu-stream (main/tools/glimmer_reader.c): many unbuffered,
  * overlapped reads in flight on one completion port, from the pack and the --mirror copy,
@@ -914,9 +927,16 @@ static int dtc_sweep_ok(const fp_mat *mats, int nm) {
 #ifdef NQ2_GSTREAM
 static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
 #endif
+#ifdef NQ2_GSTREAM_VK
+static int gsv_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
+#endif
 static void gemm_multi_next_raw(const fp_mat *mats, int nm, const float **xs, int nv, const fp_mat *next, int nnext) {
 #ifdef NQ2_GSTREAM
     if (g_gs && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8) { gs_engine_sweep(mats, nm, xs, nv); return; }
+#endif
+#ifdef NQ2_GSTREAM_VK
+    /* -2: this sweep does not fit a Vulkan slot or the input buffers; the engine's own path does it */
+    if (g_gsv && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8 && gsv_engine_sweep(mats, nm, xs, nv) != -2) return;
 #endif
     if (gr_all(mats, nm)) {
         fp_lookahead_from_tier(mats, next, nnext);
@@ -1138,16 +1158,16 @@ static void gr_setup(model *M) {
  * last one down, 448 MiB headroom) and the start-up self-test. 0 = streaming on. */
 static int gs_engine_setup(model *M, const char *pack) {
     char why[480];
-    if (!M->have_pack || M->pk.bits != 8) { printf("gpu-stream: not used (U8 packs only); resident lane as usual\n"); return -1; }
+    if (!M->have_pack || M->pk.bits != 8) { printf("gpu-stream: CUDA not used (U8 packs only)\n"); return -1; }
     if (gs_setup(&g_gs, &M->pk, pack, g_gs_slots, g_gpu_mb, g_gs_canary, why, sizeof why)) {
-        g_gs = NULL; printf("gpu-stream: not used (%s); resident lane as usual\n", why); return -1;
+        g_gs = NULL; printf("gpu-stream: CUDA not used (%s)\n", why); return -1;
     }
     /* DTC Lane 1 on the stream path: Seven's k_u8dot_h_t / k_u8dot_hv_t repeat the Lane 1 step
      * (part += x * level, rounded separately). Set once per run, before the first sweep, then the
      * self-test checks that lane; a failure is handled like a failed gs_setup. */
     if (g_dtc) {
         if (gs_set_dtc(g_gs, 1) || gs_selftest(g_gs, 0, why, sizeof why)) {
-            printf("gpu-stream: not used (DTC Lane 1 self-test failed: %s); resident lane as usual\n", why);
+            printf("gpu-stream: CUDA not used (DTC Lane 1 self-test failed: %s)\n", why);
             gs_close(g_gs); g_gs = NULL; return -1;
         }
         printf("gpu-stream: DTC Lane 1 on the GPU (self-test passed)\n");
@@ -1165,7 +1185,32 @@ static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv
     }
     if (gs_sweep(g_gs, g, nm, (const float *const *)xs, nv)) { fprintf(stderr, "gpu-stream: dot products failed on %s\n", mats[0].W->name); exit(1); }
 }
-#endif/* The stream reader's counters after the run (re-syncs should be near zero). */
+#endif#ifdef NQ2_GSTREAM_VK
+/* Vulkan twin of gs_engine_setup (Seven's glimmer_stream_vk.c): same arguments, same self-test,
+ * same fallback. 0 = Vulkan streaming on. */
+static int gsv_engine_setup(model *M, const char *pack) {
+    char why[480];
+    if (!M->have_pack || M->pk.bits != 8) { printf("gpu-stream: Vulkan not used (U8 packs only)\n"); return -1; }
+    if (gsv_setup(&g_gsv, &M->pk, pack, g_gs_slots, g_gpu_mb, g_gsv_canary, why, sizeof why)) {
+        g_gsv = NULL; printf("gpu-stream: Vulkan not used (%s)\n", why); return -1;
+    }
+    printf("gpu-stream: %s\n", gsv_describe(g_gsv));
+    return 0;
+}
+/* A sweep on the Vulkan driver; returns what gsv_sweep returns (-2: the engine's path takes it). */
+static int gsv_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv) {
+    gs_mat g[8];
+    for (int m = 0; m < nm; m++) {
+        const wmat *W = mats[m].W;
+        g[m].coff = W->ut->coff; g[m].soff = W->ut->soff; g[m].rows = W->rows; g[m].cols = W->cols;
+        g[m].ramc = W->ramc; g[m].rams = W->rams; g[m].ys = mats[m].ys;
+    }
+    int rc = gsv_sweep(g_gsv, g, nm, (const float *const *)xs, nv);
+    if (rc == -1) { fprintf(stderr, "gpu-stream: Vulkan dot products failed on %s\n", mats[0].W->name); exit(1); }
+    return rc;
+}
+#endif
+/* The stream reader's counters after the run (re-syncs should be near zero). */
 static void gs_print_stats(void) {
 #ifdef NQ2_GSTREAM
     if (g_gs) { char b[512]; gs_reader_stats(g_gs, b, sizeof b); printf("gpu-stream reader: %s\n", b); }
@@ -1937,6 +1982,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--gpu-stream")) g_gpu_stream = 1;
         else if (!strcmp(a, "--gpu-stream-slots") && i + 1 < argc) g_gs_slots = atoi(argv[++i]);
         else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = 1;
+        else if (!strcmp(a, "--gpu-stream-vk")) { g_gpu_stream = 1; g_gs_backend = GSB_VK; }
+        else if (!strcmp(a, "--gpu-stream-vk-canary")) g_gsv_canary = 1;
+        else if (!strcmp(a, "--gpu-stream-backend") && i + 1 < argc) {
+            const char *b = argv[++i];
+            if (!strcmp(b, "auto")) g_gs_backend = GSB_AUTO; else if (!strcmp(b, "cuda")) g_gs_backend = GSB_CUDA; else if (!strcmp(b, "vk")) g_gs_backend = GSB_VK;
+            else { fprintf(stderr, "--gpu-stream-backend: auto, cuda or vk, not %s\n", b); return 2; }
+        }
         else if (!strcmp(a, "--dump-steps") && i + 1 < argc) {
             g_dump_steps = fopen(argv[++i], "wb");
             if (!g_dump_steps) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }
@@ -2023,11 +2075,25 @@ int main(int argc, char **argv) {
             grd_set_engine_defaults(mirror, &ro);
         }
 #endif
+        /* --gpu-stream: auto tries CUDA, then Vulkan, then the CPU path, and says why at each step. */
+        if (g_gpu_stream && g_gpu) {
+            if (g_gs_backend != GSB_VK) {
 #ifdef NQ2_GSTREAM
-        if (g_gpu_stream && g_gpu) gs_on = gs_engine_setup(&M, pack) == 0;
+                gs_on = gs_engine_setup(&M, pack) == 0;
 #else
-        if (g_gpu_stream) printf("gpu-stream: not in this build (accel/src/glimmer_stream.c not present); resident lane as usual\n");
+                printf("gpu-stream: CUDA not used (not in this build: accel/src/glimmer_stream.c not present)\n");
 #endif
+            }
+            if (!gs_on && g_gs_backend != GSB_CUDA) {
+#ifdef NQ2_GSTREAM_VK
+                if (g_gs_backend == GSB_AUTO) printf("gpu-stream: trying Vulkan\n");
+                gs_on = gsv_engine_setup(&M, pack) == 0;
+#else
+                printf("gpu-stream: Vulkan not used (not in this build: accel/src/glimmer_stream_vk.c not present)\n");
+#endif
+            }
+            if (!gs_on) printf("gpu-stream: not running; resident lane and CPU path as usual\n");
+        }
         if (!gs_on) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
         /* No mixing: a run never uses two sequences in one forward pass. --gpu-stream repeats
@@ -2038,6 +2104,15 @@ int main(int argc, char **argv) {
             printf("dtc: off for this run (the resident GPU tail has no Lane 1 kernel yet; use --gpu-stream or --no-gpu for DTC)\n");
             g_dtc = 0;
         }
+#ifdef NQ2_GSTREAM_VK
+        /* The Vulkan shader repeats the fma order only (no Lane 1): never mix it with DTC. */
+        if (g_dtc && g_gsv) { printf("dtc: off for this run (the Vulkan stream driver has no Lane 1 kernel; use --gpu-stream-backend cuda or --no-gpu for DTC)\n"); g_dtc = 0; }
+        if (g_gsv) for (int i = 0; i < g_nrrmap; i++) {   /* returns -1 (ignored): the copy goes through the staging ring */
+            const up_tensor *u = (const up_tensor *)g_rrmap_ut[i]; size_t ng = u->cols / UP_G;
+            gsv_host_register(g_gsv, (void *)g_rrmap_c[i], (size_t)u->rows * ng * up_gbytes(M.pk.bits));
+            gsv_host_register(g_gsv, (void *)g_rrmap_s[i], (size_t)u->rows * ng * 2);
+        }
+#endif
 #ifdef NQ2_GSTREAM
         if (g_gs) for (int i = 0; i < g_nrrmap; i++) {   /* failure is fine: the copy then goes through the pinned ring */
             const up_tensor *u = (const up_tensor *)g_rrmap_ut[i]; size_t ng = u->cols / UP_G;
