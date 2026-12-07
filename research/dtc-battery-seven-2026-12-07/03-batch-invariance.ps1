@@ -23,7 +23,7 @@ if ($a.Status -eq 'DRYRUN') { Add-Result $item '3a --no-spec vs --spec (verify b
 elseif ($a.Status -ne 'ran' -or $b.Status -ne 'ran') { Add-Result $item '3a --no-spec vs --spec (verify batches)' 'SKIPPED' "status $($a.Status) / $($b.Status) $($a.Why) $($b.Why)" }
 else { Add-Result $item '3a --no-spec vs --spec (verify batches)' $(if ($a.PrefillHash -eq $b.PrefillHash -and $a.StepsHash -eq $b.StepsHash) { 'PASS' } else { 'FAIL' }) "prefill $($a.PrefillHash) vs $($b.PrefillHash); steps $($a.StepsHash) vs $($b.StepsHash)" }
 # 3b
-$ids = $script:Ids.Split(','); $head = ($ids[0..29]) -join ','
+$idArr = $script:Ids.Split(','); $head = ($idArr[0..29]) -join ','   # not $ids: PowerShell names are case-insensitive and would overwrite $script:Ids
 $kv = Join-Path $script:Work 'runs\item3\kv-split.kv'
 if (-not $script:DryRun) { Remove-Item $kv -ErrorAction SilentlyContinue }
 $f = Invoke-Engine -Name 'dtc-full' -Extra @('--dtc', '--no-spec') -Exe $exe -Dir (Join-Path $script:Work 'runs\item3\dtc-full') -Gen $Gen
