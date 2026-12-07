@@ -15,16 +15,16 @@ FLAGS="-O2 -std=c99 -ffp-contract=off -Wall -Wextra -D_POSIX_C_SOURCE=200809L -D
 SIMD=""
 case "$(uname -m)" in x86_64|amd64) SIMD="-mavx2" ;; esac
 $CC $FLAGS $SIMD -c -o obj/nn_simd.o src/nn_simd.c
-for f in forward attn mamba loader json pool tokenizer nn state; do
+for f in forward attn mamba loader json pool tokenizer nn state nn_u8; do
     $CC $FLAGS -c -o obj/$f.o src/$f.c
 done
-LIB="obj/forward.o obj/attn.o obj/mamba.o obj/nn.o obj/nn_simd.o obj/loader.o obj/json.o obj/pool.o obj/tokenizer.o obj/state.o"
+LIB="obj/forward.o obj/attn.o obj/mamba.o obj/nn.o obj/nn_simd.o obj/loader.o obj/json.o obj/pool.o obj/tokenizer.o obj/state.o obj/nn_u8.o"
 $CC $FLAGS -o bin/nemo-engine src/engine.c $LIB -lm -pthread
 $CC $FLAGS -o bin/nemo-inspect src/nemo.c $LIB -lm -pthread
 for t in test_mamba test_attn test_loader test_forward test_tokenizer \
          test_tokenizer_split test_guards test_hostile test_coherence \
-         test_par test_simd test_prefill test_state mk_fixtures; do
+         test_par test_simd test_prefill test_state test_u8 mk_fixtures; do
     $CC $FLAGS -o bin/$t tests/$t.c $LIB -lm -pthread
 done
 $CC $FLAGS -o bin/test_tokeneval tests/test_tokeneval.c tests/tokeneval/score.c $LIB -lm -pthread
-echo "built bin/nemo-engine bin/nemo-inspect and 14 test suites plus the fixture builder mk_fixtures in bin/"
+echo "built bin/nemo-engine bin/nemo-inspect and 15 test suites plus the fixture builder mk_fixtures in bin/"
