@@ -1369,19 +1369,30 @@ static void embed_positions(prompt_t *P, int t0, int t1) {
  * same way whether it is prefilled alone or with others, so the result is
  * bit-identical to prefilling everything again. The file records the pack
  * generation and bit width and a checksum; any mismatch means a full prefill.
- * Layout: "NTSEKV1\0", u64 generation, i32 bits, n, layers, kv width,
+ * Layout: "NTSEKV3\0", u64 generation, u64 math fingerprint (kv_math_fp), i32 bits, n, layers, kv width,
  * i32 ids[n], then per layer fp32 keys[n][kv width] and values[n][kv width],
  * then u64 FNV-1a of everything before it. Written to FILE.tmp, then renamed. */
 static uint64_t kv_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } return h; }
+/* The math the keys and values were computed under: --qk-scale, --rope, --gate,
+ * --embed-scale, --no-fused, and every norm gain read from the checkpoint. Saved in
+ * the KV header (since NTSEKV3/NTSEKV4); a file made under other math is not reused. */
+static uint64_t kv_math_fp(const model *M) {
+    uint64_t h = kv_fnv(1469598103934665603ull, "glimmer-kv-math-1", 17);
+    int32_t sw[3] = { M->rope_interleaved, M->gate_raw, g_fused };
+    h = kv_fnv(h, &M->qk_scale, sizeof M->qk_scale); h = kv_fnv(h, &g_embed_scale, sizeof g_embed_scale); h = kv_fnv(h, sw, sizeof sw);
+    const size_t nl = (size_t)LAYERS * HID * sizeof(float);
+    h = kv_fnv(h, M->n_in, nl); h = kv_fnv(h, M->n_pa, nl); h = kv_fnv(h, M->n_pf, nl); h = kv_fnv(h, M->n_pff, nl);
+    return kv_fnv(h, M->n_final, HID * sizeof(float));
+}
 static int kv_save(const char *path, const model *M, const prompt_t *P) {
     char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "wb"); if (!f) return -1;
-    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0;
+    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0, fp = kv_math_fp(M);
     int32_t hdr[4] = { M->have_pack ? M->pk.bits : 16, P->n, LAYERS, KVDIM };
-    const char magic[8] = "NTSEKV1";
+    const char magic[8] = "NTSEKV3";
     int ok = 1;
 #define KVW(ptr, sz) do { if (fwrite((ptr), 1, (sz), f) != (size_t)(sz)) ok = 0; h = kv_fnv(h, (ptr), (sz)); } while (0)
-    KVW(magic, 8); KVW(&gen, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
+    KVW(magic, 8); KVW(&gen, 8); KVW(&fp, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
     for (int L = 0; L < LAYERS; L++) { KVW(P->kc[L], (size_t)P->n * KVDIM * sizeof(float)); KVW(P->vc[L], (size_t)P->n * KVDIM * sizeof(float)); }
 #undef KVW
     if (fwrite(&h, 8, 1, f) != 1) ok = 0;
@@ -1399,24 +1410,25 @@ static int kv_save(const char *path, const model *M, const prompt_t *P) {
 static int kv_load(const char *path, const model *M, prompt_t *P) {
     FILE *f = fopen(path, "rb"); if (!f) return 0;
     fseek(f, 0, SEEK_END); long long sz = ftello(f); fseek(f, 0, SEEK_SET);
-    if (sz < 32 || sz > ((long long)1 << 31)) { fclose(f); return 0; }
+    if (sz < 40 || sz > ((long long)1 << 31)) { fclose(f); return 0; }
     uint8_t *buf = (uint8_t *)malloc((size_t)sz);
     if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return 0; }
     fclose(f);
     int reuse = 0;
-    uint64_t gen, h, want = M->have_pack ? M->pk.gen : 0; int32_t hdr[4];
-    memcpy(&gen, buf + 8, 8); memcpy(hdr, buf + 16, sizeof hdr);
+    uint64_t gen, fp, h, want = M->have_pack ? M->pk.gen : 0; int32_t hdr[4];
+    memcpy(&gen, buf + 8, 8); memcpy(&fp, buf + 16, 8); memcpy(hdr, buf + 24, sizeof hdr);
     int n = hdr[1];
-    size_t need = 32 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * (size_t)(n > 0 ? n : 0) * KVDIM * 4 + 8;
-    if (memcmp(buf, "NTSEKV1", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
+    size_t need = 40 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * (size_t)(n > 0 ? n : 0) * KVDIM * 4 + 8;
+    if (memcmp(buf, "NTSEKV3", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
         || n < 1 || n > MAXPOS || (size_t)sz != need) goto done;
+    if (fp != kv_math_fp(M)) { printf("kv: %s was made under other math settings (qk-scale, rope, gate, embed-scale, fused, or norm gains); not used\n", path); goto done; }
     memcpy(&h, buf + need - 8, 8);
     if (kv_fnv(1469598103934665603ull, buf, need - 8) != h) goto done;
-    const int32_t *ids = (const int32_t *)(buf + 32);
+    const int32_t *ids = (const int32_t *)(buf + 40);
     while (reuse < n && reuse < P->n && ids[reuse] == P->ids[reuse]) reuse++;
     if (reuse >= P->n) reuse = P->n - 1;   /* keep one position to produce logits */
     if (reuse < 0) reuse = 0;
-    const uint8_t *kvp = buf + 32 + (size_t)n * 4;
+    const uint8_t *kvp = buf + 40 + (size_t)n * 4;
     for (int L = 0; L < LAYERS; L++) {
         memcpy(P->kc[L], kvp, (size_t)reuse * KVDIM * 4); kvp += (size_t)n * KVDIM * 4;
         memcpy(P->vc[L], kvp, (size_t)reuse * KVDIM * 4); kvp += (size_t)n * KVDIM * 4;
@@ -1440,13 +1452,13 @@ done:
 static int kv_save_sealed(const char *path, const model *M, const prompt_t *P, int bits) {
     char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "wb"); if (!f) return -1;
-    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0;
+    uint64_t h = 1469598103934665603ull, gen = M->have_pack ? M->pk.gen : 0, fp = kv_math_fp(M);
     int32_t hdr[5] = { M->have_pack ? M->pk.bits : 16, P->n, LAYERS, KVDIM, bits };
-    const char magic[8] = "NTSEKV2";
+    const char magic[8] = "NTSEKV4";
     int ok = 1, qmax = bits == 4 ? 7 : 127, nb = P->n / KVS_B;
     float mean[KVDIM], sc[KVDIM]; int8_t code[KVS_B * KVDIM];
 #define KVW(ptr, sz) do { if (fwrite((ptr), 1, (sz), f) != (size_t)(sz)) ok = 0; h = kv_fnv(h, (ptr), (sz)); } while (0)
-    KVW(magic, 8); KVW(&gen, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
+    KVW(magic, 8); KVW(&gen, 8); KVW(&fp, 8); KVW(hdr, sizeof hdr); KVW(P->ids, (size_t)P->n * sizeof(int32_t));
     for (int L = 0; L < LAYERS; L++)
         for (int w = 0; w < 2; w++) {
             const float *src = w ? P->vc[L] : P->kc[L];
@@ -1485,25 +1497,25 @@ static int kv_save_sealed(const char *path, const model *M, const prompt_t *P, i
 static int kv_load_sealed(const char *path, const model *M, prompt_t *P) {
     FILE *f = fopen(path, "rb"); if (!f) return 0;
     fseek(f, 0, SEEK_END); long long sz = ftello(f); fseek(f, 0, SEEK_SET);
-    if (sz < 48 || sz > ((long long)1 << 31)) { fclose(f); return 0; }
+    if (sz < 56 || sz > ((long long)1 << 31)) { fclose(f); return 0; }
     uint8_t *buf = (uint8_t *)malloc((size_t)sz);
     if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return 0; }
     fclose(f);
-    int reuse = 0; uint64_t gen, h, want = M->have_pack ? M->pk.gen : 0; int32_t hdr[5];
-    memcpy(&gen, buf + 8, 8); memcpy(hdr, buf + 16, sizeof hdr);
+    int reuse = 0; uint64_t gen, fp, h, want = M->have_pack ? M->pk.gen : 0; int32_t hdr[5];
+    memcpy(&gen, buf + 8, 8); memcpy(&fp, buf + 16, 8); memcpy(hdr, buf + 24, sizeof hdr);
     int n = hdr[1], bits = hdr[4], nb = n > 0 ? n / KVS_B : 0;
     size_t blkb = (size_t)2 * KVDIM * 4 + (bits == 4 ? KVS_B * KVDIM / 2 : KVS_B * KVDIM);
     size_t per = (size_t)nb * blkb + (size_t)(n - nb * KVS_B) * KVDIM * 4;
-    size_t need = 36 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * per + 8;
-    if (memcmp(buf, "NTSEKV2", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
-        || (bits != 4 && bits != 8) || n < 1 || n > MAXPOS || (size_t)sz != need) goto done;
+    size_t need = 44 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * per + 8;
+    if (memcmp(buf, "NTSEKV4", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
+        || (bits != 4 && bits != 8) || n < 1 || n > MAXPOS || (size_t)sz != need || fp != kv_math_fp(M)) goto done;
     memcpy(&h, buf + need - 8, 8);
     if (kv_fnv(1469598103934665603ull, buf, need - 8) != h) goto done;
-    const int32_t *ids = (const int32_t *)(buf + 36);
+    const int32_t *ids = (const int32_t *)(buf + 44);
     while (reuse < n && reuse < P->n && ids[reuse] == P->ids[reuse]) reuse++;
     if (reuse >= P->n) reuse = P->n - 1;
     if (reuse < 0) reuse = 0;
-    const uint8_t *p = buf + 36 + (size_t)n * 4;
+    const uint8_t *p = buf + 44 + (size_t)n * 4;
     for (int L = 0; L < LAYERS; L++)
         for (int w = 0; w < 2; w++) {
             float *dst = w ? P->vc[L] : P->kc[L];
@@ -1538,7 +1550,8 @@ static int kv_load_any(const char *path, const model *M, prompt_t *P) {
     FILE *f = fopen(path, "rb");
     char magic[8] = {0};
     if (f) { if (fread(magic, 1, 8, f) != 8) memset(magic, 0, 8); fclose(f); }
-    if (!memcmp(magic, "NTSEKV2", 8)) printf("kv: %s is a sealed (lossy) file and --kv-seal is off; not used, full prefill\n", path);
+    if (!memcmp(magic, "NTSEKV2", 8) || !memcmp(magic, "NTSEKV4", 8)) printf("kv: %s is a sealed (lossy) file and --kv-seal is off; not used, full prefill\n", path);
+    if (!memcmp(magic, "NTSEKV1", 8)) printf("kv: %s predates the math fingerprint (NTSEKV1); not used, full prefill (it is rewritten after this run)\n", path);
     return 0;
 }
 
