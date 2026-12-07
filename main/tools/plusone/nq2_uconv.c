@@ -24,7 +24,7 @@
  * and counters (exit 4 on any difference). Without a usable GPU the converter says so and runs on the CPU.
  * --tensor-stride S and --row-sample N (stats only) take every S-th tensor and N evenly spaced rows of each, for cheap
  * pool statistics; the error ratios they print are estimates over that sample, and say so.
- * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name nemo9b] [--recipe R | --pool LIST]
+ * usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12] [--name nemo9b] [--recipe R | --pool LIST]
  *                  [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F]
  *                  [--max-tensors N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]
  * Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX. */
@@ -117,14 +117,14 @@ int main(int argc, char **argv) {
 #else
         else if (!strcmp(a, "--no-gpu")) {} else if (!strcmp(a, "--gpu") || !strcmp(a, "--gpu-verify") || !strcmp(a, "--gpu-device") || !strcmp(a, "--no-prefetch")) { fprintf(stderr, "%s: this build has no CUDA lane (build it with accel/build-gpuconv.bat)\n", a); return 2; }
 #endif
-        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
+        else { fprintf(stderr, "usage: nq2_uconv --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12] [--name N] [--recipe R | --pool LIST] [--min-gain G] [--window LO:HI] [--clip-bound N:STEPS:GAIN] [--threads T] [--tsv F] [--lattice-tsv F] [--price-mixed F] [--max-tensors N] [--tensor-stride S] [--row-sample N] [--verify-against DIR] [--no-gpu | --gpu-verify] [--gpu-device N] [--no-prefetch]\n"); return 2; }
     }
     if ((tstride > 1 || rsample > 0) && !stats) { fprintf(stderr, "--tensor-stride and --row-sample are for --stats-only (a pack must hold every row of every tensor)\n"); return 2; }
     if ((tstride > 1 || rsample > 0) && vdir) { fprintf(stderr, "--verify-against compares whole tensors; drop --tensor-stride / --row-sample\n"); return 2; }
     if (!ckpt || (!odir && !stats)) { fprintf(stderr, "need --ckpt and --out-dir (or --stats-only)\n"); return 2; }
     int B[3], nb = 0; for (const char *p = bl; *p && nb < 3;) {
         if (*p == ',') { fprintf(stderr, "empty --bits entry\n"); return 2; }
-        int v = atoi(p); if (v != 4 && v != 6 && v != 8) { fprintf(stderr, "bits must be 4, 6 or 8\n"); return 2; }
+        int v = atoi(p); if (v != 4 && v != 6 && v != 8 && v != 12) { fprintf(stderr, "bits must be 4, 6, 8 or 12\n"); return 2; }
         for (int i = 0; i < nb; i++) if (B[i] == v) { fprintf(stderr, "duplicate --bits %d\n", v); return 2; }
         B[nb++] = v; while (*p && *p != ',') p++; if (*p) p++; }
     if (nb == 0) { fprintf(stderr, "need at least one --bits width\n"); return 2; }

@@ -9,7 +9,7 @@
  *                                nothing else: the shipped converter packs the mixer stack only),
  *                                whole tensors loaded with nemo_load_f32 and every width quantized
  *                                from the one load.
- *   --from-pack IN.nq2           an existing uniform U pack (flags 8, any width 4 / 6 / 8): each tensor
+ *   --from-pack IN.nq2           an existing uniform U pack (flags 8, any width 4 / 6 / 8 / 12): each tensor
  *                                row is decoded with up_decode_row and requantized with ud_quant_row,
  *                                streamed in row blocks; nothing whole-tensor is held beyond a block.
  *

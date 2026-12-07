@@ -1,8 +1,9 @@
-/* pk_check.c - validate plus-one family packs (pk_open + pk_deep_check) and UDEC family packs
- * (ud_open + ud_deep_check, flags 32): header and tensor table, then every payload and the
- * generation hash. Prints one line per pack; exit 0 only if all pass.
+/* pk_check.c - validate plus-one family packs (pk_open + pk_deep_check), UDEC family packs
+ * (ud_open + ud_deep_check, flags 32) and uniform U packs (up_open + up_deep_check, flags 8):
+ * header and tensor table, then every payload and the generation hash. Prints one line per
+ * pack; exit 0 only if all pass.
  * usage: pk_check FILE.nq2 [FILE.nq2 ...]   Direction by JD. Co-implementation by Cortana, built with Grok Bot by SpaceX.
- * UDEC dispatch added 2026-12-07 by Elfie (Muse Wonder). */
+ * UDEC dispatch added 2026-12-07 by Elfie (Muse Wonder); uniform dispatch added the same day for the U12 width. */
 #include "pk1.h"
 #include "u_dec.h"
 /* Peek the container flags word (it sits after the per-tensor group counts and the generation
@@ -20,10 +21,22 @@ static int pk_peek_flags(const char *path, uint32_t *flags) {
     (void)gen;
     fclose(f); return ok;
 }
+static uint64_t pk_file_size(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    uint64_t n = 0; if (!fseeko(f, 0, SEEK_END)) { off_t t = ftello(f); if (t > 0) n = (uint64_t)t; }
+    fclose(f); return n;
+}
 int main(int argc, char **argv) {
     int bad = 0; if (argc < 2) { fprintf(stderr, "usage: pk_check FILE.nq2 ...\n"); return 2; }
     for (int i = 1; i < argc; i++) {
         char why[512]; uint32_t flags = 0;
+        if (pk_peek_flags(argv[i], &flags) && flags == UP_FLAG_UNIFORM) {
+            up_pack U;
+            if (up_open(&U, argv[i], why, sizeof why)) { printf("REFUSED %s: %s\n", argv[i], why); bad++; continue; }
+            if (up_deep_check(&U, why, sizeof why)) { printf("REFUSED %s (U%d): %s\n", argv[i], U.bits, why); bad++; }
+            else printf("OK %s: U%d, generation %016llx, %u tensors, %llu weights, %llu bytes\n", argv[i], U.bits, (unsigned long long)U.gen, U.n, (unsigned long long)U.total_w, (unsigned long long)pk_file_size(argv[i]));
+            free(U.t); fflush(stdout); continue;
+        }
         if (pk_peek_flags(argv[i], &flags) && flags == UD_FLAG_DECIMAL) {
             ud_pack D;
             if (ud_open(&D, argv[i], why, sizeof why)) { printf("REFUSED %s: %s\n", argv[i], why); bad++; continue; }
