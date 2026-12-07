@@ -102,33 +102,67 @@ static inline void up_decode_row(const uint8_t *codes, const uint16_t *scales, i
 
 /* ---- container reader ---- */
 typedef struct { char name[160]; uint32_t rows, cols, ngr; uint64_t coff, cbytes, soff, sbytes; } up_tensor;
-typedef struct { int bits, qmax, off; uint32_t n; uint64_t gen, total_w, total_g, body; up_tensor *t; char path[1024]; } up_pack;
+typedef struct { int bits, qmax, off; uint32_t n; uint64_t gen, total_w, total_g, body, fsize; up_tensor *t; char path[1024]; } up_pack;
 static inline uint64_t up_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } return h; }
 #define UP_FNV0 1469598103934665603ull
-/* returns 0 on success; why gets a plain-words reason */
+static inline uint64_t up_body_al(uint64_t x) { return (x + UP_ALIGN - 1) / UP_ALIGN * UP_ALIGN; }
+static inline uint64_t up_header_size(uint32_t n, const up_tensor *T) {
+    uint64_t h = 4 + 4 * 3 + 8 * 2 + 4 + 8ull * n + 8 + 4 + 4 * 6 + 8;
+    for (uint32_t i = 0; i < n; i++) h += 2 + strlen(T[i].name) + 4 * 3 + 8 * 4;
+    return h;
+}
+#ifdef _WIN32
+#define up_seek0 _fseeki64
+#define up_tell0 _ftelli64
+#else
+#define up_seek0 fseeko
+#define up_tell0 ftello
+#endif
+/* returns 0 on success; why gets a plain-words reason. The tensor table is validated with the
+ * same discipline as ud_open / pk_open: shapes, group counts, byte counts, alignment, bounds
+ * against the real file size, ordering, duplicate names, and totals must all agree, because
+ * consumers size buffers and seek from these fields. */
 static inline int up_open(up_pack *P, const char *path, char *why, size_t wl) {
     memset(P, 0, sizeof *P); snprintf(P->path, sizeof P->path, "%s", path);
     FILE *f = fopen(path, "rb"); if (!f) { snprintf(why, wl, "cannot open %s", path); return -1; }
-    char mg[4]; uint32_t ver, blk, ent, n, flags; uint64_t tw, tg;
-#define UP_FAIL(...) do { snprintf(why, wl, __VA_ARGS__); fclose(f); free(P->t); P->t = NULL; P->n = 0; return -1; } while (0)
+    up_seek0(f, 0, SEEK_END); P->fsize = (uint64_t)up_tell0(f); up_seek0(f, 0, SEEK_SET);
+    char mg[4]; uint32_t ver, blk, ent, n, flags; uint64_t tw, tg; uint64_t *gc = NULL;
+#define UP_FAIL(...) do { snprintf(why, wl, __VA_ARGS__); fclose(f); free(gc); free(P->t); P->t = NULL; P->n = 0; return -1; } while (0)
 #define RD(p, s) if (fread(p, s, 1, f) != 1) UP_FAIL("%s: header truncated", path)
     RD(mg, 4); if (memcmp(mg, "NQ2\0", 4)) UP_FAIL("%s: not an NQ2 stream", path);
     RD(&ver, 4); RD(&blk, 4); RD(&ent, 4); RD(&tw, 8); RD(&tg, 8); RD(&n, 4);
     if (ver != 3 || blk != UP_G) UP_FAIL("%s: need version 3, block 128 (got %u, %u)", path, ver, blk);
     if (n == 0 || n > 100000u) UP_FAIL("%s: tensor count %u out of range", path, n);
+    if ((uint64_t)n * 8 > P->fsize) UP_FAIL("%s: tensor count %u larger than the file", path, n);
     P->n = n; P->total_w = tw; P->total_g = tg; P->t = (up_tensor *)calloc(n, sizeof(up_tensor));
-    if (!P->t) UP_FAIL("%s: out of memory", path);
-    for (uint32_t i = 0; i < n; i++) { uint64_t g; RD(&g, 8); }
+    gc = (uint64_t *)calloc(n, 8); if (!P->t || !gc) UP_FAIL("%s: out of memory", path);
+    for (uint32_t i = 0; i < n; i++) RD(&gc[i], 8);
     RD(&P->gen, 8); RD(&flags, 4);
     if (flags != UP_FLAG_UNIFORM) UP_FAIL("%s: flags %u, not a uniform (flag 8) pack", path, flags);
     uint32_t bits, qmax, off, sfmt, al, rsv; RD(&bits, 4); RD(&qmax, 4); RD(&off, 4); RD(&sfmt, 4); RD(&al, 4); RD(&rsv, 4); RD(&P->body, 8);
-    if (!(bits == 4 || bits == 6 || bits == 8 || bits == 12) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
+    if (!(bits == 4 || bits == 6 || bits == 8 || bits == 12) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || al != UP_ALIGN || rsv != 0 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
     P->bits = (int)bits; P->qmax = (int)qmax; P->off = (int)off;
+    uint64_t sw = 0, sg = 0;
     for (uint32_t i = 0; i < n; i++) {
-        uint16_t L; RD(&L, 2); if (L >= sizeof P->t[i].name) UP_FAIL("%s: tensor name too long", path);
-        RD(P->t[i].name, L); P->t[i].name[L] = 0;
-        RD(&P->t[i].rows, 4); RD(&P->t[i].cols, 4); RD(&P->t[i].ngr, 4); RD(&P->t[i].coff, 8); RD(&P->t[i].cbytes, 8); RD(&P->t[i].soff, 8); RD(&P->t[i].sbytes, 8);
+        up_tensor *T = &P->t[i];
+        uint16_t L; RD(&L, 2);
+        if (L == 0 || L >= sizeof T->name) UP_FAIL("%s: tensor %u name length %u out of range", path, i, L);
+        RD(T->name, L); T->name[L] = 0;
+        if (strlen(T->name) != L) UP_FAIL("%s: tensor %u name holds a zero byte", path, i);
+        RD(&T->rows, 4); RD(&T->cols, 4); RD(&T->ngr, 4); RD(&T->coff, 8); RD(&T->cbytes, 8); RD(&T->soff, 8); RD(&T->sbytes, 8);
+        if (T->rows == 0 || T->cols == 0 || T->ngr != (T->cols + UP_G - 1) / UP_G) UP_FAIL("%s: %s has a bad shape or group count", path, T->name);
+        if ((uint64_t)T->rows * T->ngr != gc[i]) UP_FAIL("%s: %s group count disagrees with the group table", path, T->name);
+        if (T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)up_gbytes((int)bits) || T->sbytes != (uint64_t)T->rows * T->ngr * 2) UP_FAIL("%s: %s byte counts do not match its shape", path, T->name);
+        if (T->coff % UP_ALIGN || T->soff % UP_ALIGN) UP_FAIL("%s: %s offset not 256-byte aligned", path, T->name);
+        if (T->coff < P->body || T->cbytes > (uint64_t)-1 - T->coff || T->soff < T->coff + T->cbytes || T->sbytes > (uint64_t)-1 - T->soff || T->soff + T->sbytes > P->fsize) UP_FAIL("%s: %s data lies outside the body or past the end of the file", path, T->name);
+        if (i > 0 && T->coff < P->t[i - 1].soff + P->t[i - 1].sbytes) UP_FAIL("%s: %s overlaps the previous tensor", path, T->name);
+        for (uint32_t k = 0; k < i; k++) if (!strcmp(P->t[k].name, T->name)) UP_FAIL("%s: tensor name %s appears twice", path, T->name);
+        sw += (uint64_t)T->rows * T->cols; sg += gc[i];
     }
+    free(gc); gc = NULL;
+    if (P->t[n - 1].soff + P->t[n - 1].sbytes != P->fsize) UP_FAIL("%s: file size %llu does not end at the last tensor (%llu): truncated or trailing bytes", path, (unsigned long long)P->fsize, (unsigned long long)(P->t[n - 1].soff + P->t[n - 1].sbytes));
+    if (sw != tw || sg != tg) UP_FAIL("%s: total weight or group count disagrees with the tensor table", path);
+    if ((uint64_t)up_tell0(f) != up_header_size(n, P->t) || P->body != up_body_al(up_header_size(n, P->t))) UP_FAIL("%s: header size or body offset is wrong", path);
 #undef RD
 #undef UP_FAIL
     fclose(f); return 0;
@@ -144,6 +178,7 @@ static inline const up_tensor *up_find(const up_pack *P, const char *name) { for
 /* read one tensor's codes and scales (caller frees) */
 static inline int up_read_tensor(const up_pack *P, const up_tensor *T, uint8_t **codes, uint16_t **scales) {
     *codes = NULL; *scales = NULL;
+    if ((uint64_t)(size_t)T->cbytes != T->cbytes || (uint64_t)(size_t)T->sbytes != T->sbytes) return -1;   /* 32-bit size_t guard */
     uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint16_t *sc = (uint16_t *)malloc((size_t)T->sbytes);
     if (!cd || !sc) { free(cd); free(sc); return -1; }
     FILE *f = fopen(P->path, "rb"); if (!f) { free(cd); free(sc); return -1; }

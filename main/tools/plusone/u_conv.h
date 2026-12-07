@@ -173,8 +173,11 @@ typedef struct { uint16_t hnc, hc; uint8_t snc, sc, flags, pad; } uc_pick;
 #define UC_PICK_CLIP 1
 #define UC_PICK_CPU 2
 static inline void uc_from_pick(const float *s0, int n, int lo, int qmax, const uc_pick *P, uc_best *B) {
-    if (P->snc != UC_SRC_BASE) { B->hnc = P->hnc; B->snc = P->snc; B->lnc = lo; B->enc = uc_sse(s0, n, up_h2f(P->hnc), lo, qmax, INFINITY); }
-    if (P->flags & UC_PICK_CLIP) { float sd = up_h2f(P->hc); B->hc = P->hc; B->sc = P->sc; B->lc = lo; B->ec = uc_sse(s0, n, sd, lo, qmax, INFINITY); B->cc = uc_clip_count(s0, n, sd, lo, qmax, &B->cm, &B->cr); }
+    /* The search never proposes a half of 0 or above 0x7bff (uc_search clamps hh; the lattice path
+     * rejects h > 0x7bff), so a pick carrying one is not a search winner: leave that half at the
+     * caller's baseline instead of feeding a zero / Inf / NaN scale into uc_sse and uc_put_group. */
+    if (P->snc != UC_SRC_BASE && P->hnc >= 1 && P->hnc <= 0x7bff) { B->hnc = P->hnc; B->snc = P->snc; B->lnc = lo; B->enc = uc_sse(s0, n, up_h2f(P->hnc), lo, qmax, INFINITY); }
+    if ((P->flags & UC_PICK_CLIP) && P->hc >= 1 && P->hc <= 0x7bff) { float sd = up_h2f(P->hc); B->hc = P->hc; B->sc = P->sc; B->lc = lo; B->ec = uc_sse(s0, n, sd, lo, qmax, INFINITY); B->cc = uc_clip_count(s0, n, sd, lo, qmax, &B->cm, &B->cr); }
 }
 /* the search proper: every candidate of the options' pool, tried in a fixed order on B (the CUDA lane finds the
  * same two winners, gc_kernels.cu; the parity test checks them against this function) */

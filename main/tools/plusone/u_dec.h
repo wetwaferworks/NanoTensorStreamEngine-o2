@@ -72,7 +72,7 @@ static inline int ud_nplaces(int bits) { return bits == 8 ? 2 : bits == 12 ? 3 :
 #define UDEC_TMAX 99
 static inline int udec_clamp_t(int t) { return t > UDEC_TMAX ? UDEC_TMAX : (t < -UDEC_TMAX ? -UDEC_TMAX : t); }
 /* value <-> byte */
-static inline uint8_t udec_encode(float v) { return (uint8_t)(udec_clamp_t((int)rintf(v * 10.f)) + UDEC_TMAX); }
+static inline uint8_t udec_encode(float v) { if (!(v >= -9.9f)) v = -9.9f; if (v > 9.9f) v = 9.9f; return (uint8_t)(udec_clamp_t((int)rintf(v * 10.f)) + UDEC_TMAX); }   /* clamp in the float domain first: the cast of an out-of-range or non-finite rintf result would be UB */
 static inline float   udec_decode(uint8_t c) { return ((int)c - UDEC_TMAX) / 10.f; }
 /* digit views: sign of the value, digit 0..9, fraction 0..9 */
 static inline int udec_sign(uint8_t c)  { return (int)c - UDEC_TMAX < 0 ? -1 : 1; }
@@ -80,7 +80,7 @@ static inline int udec_digit(uint8_t c) { int t = (int)c - UDEC_TMAX; return (t 
 static inline int udec_frac(uint8_t c)  { int t = (int)c - UDEC_TMAX; return (t < 0 ? -t : t) % 10; }
 /* odometer add: add a tenths count, saturating at +-9.9. The .10 rollover is
  * inherent: t is the tenths count, so 0.9 + 0.1 lands on t = 10 = 1.0. */
-static inline uint8_t udec_add_t(uint8_t c, int dt) { return (uint8_t)(udec_clamp_t((int)c - UDEC_TMAX + dt) + UDEC_TMAX); }
+static inline uint8_t udec_add_t(uint8_t c, int dt) { long long t = (long long)((int)c - UDEC_TMAX) + dt; if (t > UDEC_TMAX) t = UDEC_TMAX; if (t < -UDEC_TMAX) t = -UDEC_TMAX; return (uint8_t)((int)t + UDEC_TMAX); }   /* widened: a dt near INT_MAX would overflow int before the clamp */
 /* Quantize one row into UDEC bytes (one per weight) + one binary16 scale per
  * group of UP_G, mirroring up_quant_row's structure. */
 static inline void udec_quant_row(const float *w, int cols, uint8_t *codes, uint16_t *scales) {
@@ -231,8 +231,8 @@ static inline int ud_open(ud_pack *P, const char *path, char *why, size_t wl) {
     memset(P, 0, sizeof *P); snprintf(P->path, sizeof P->path, "%s", path);
     FILE *f = fopen(path, "rb"); if (!f) { snprintf(why, wl, "cannot open %s", path); return -1; }
     ud_seek(f, 0, SEEK_END); P->fsize = (uint64_t)ud_tell(f); ud_seek(f, 0, SEEK_SET);
-    char mg[4]; uint32_t ver, blk, ent, n, flags, bits, qmax, off, sfmt, aln, rsv; uint64_t tw, tg;
-#define UD_RD(p, s) if (fread(p, s, 1, f) != 1) { fclose(f); ud_close(P); snprintf(why, wl, "%s: header truncated", path); return -1; }
+    char mg[4]; uint32_t ver, blk, ent, n, flags, bits, qmax, off, sfmt, aln, rsv; uint64_t tw, tg; uint64_t *gc = NULL;
+#define UD_RD(p, s) if (fread(p, s, 1, f) != 1) { fclose(f); free(gc); ud_close(P); snprintf(why, wl, "%s: header truncated", path); return -1; }
 #define UD_BAD(...) do { snprintf(why, wl, __VA_ARGS__); fclose(f); ud_close(P); return -1; } while (0)
     UD_RD(mg, 4); if (memcmp(mg, "NQ2\0", 4)) UD_BAD("%s: not an NQ2 stream", path);
     UD_RD(&ver, 4); UD_RD(&blk, 4); UD_RD(&ent, 4); UD_RD(&tw, 8); UD_RD(&tg, 8); UD_RD(&n, 4);
@@ -240,7 +240,7 @@ static inline int ud_open(ud_pack *P, const char *path, char *why, size_t wl) {
     if (n == 0 || n > 100000) UD_BAD("%s: tensor count %u out of range", path, n);
     if ((uint64_t)n * 8 > P->fsize) UD_BAD("%s: tensor count %u larger than the file", path, n);
     P->n = n; P->total_w = tw; P->total_g = tg; P->t = (ud_tensor *)calloc(n, sizeof(ud_tensor));
-    uint64_t *gc = (uint64_t *)calloc(n, 8); if (!P->t || !gc) { free(gc); UD_BAD("%s: out of memory", path); }
+    gc = (uint64_t *)calloc(n, 8); if (!P->t || !gc) { free(gc); gc = NULL; UD_BAD("%s: out of memory", path); }
     for (uint32_t i = 0; i < n; i++) if (fread(&gc[i], 8, 1, f) != 1) { free(gc); UD_BAD("%s: header truncated", path); }
     UD_RD(&P->gen, 8); UD_RD(&flags, 4);
     if (flags != UD_FLAG_DECIMAL) { free(gc); UD_BAD("%s: flags %u, not a UDEC family (flag 32) pack", path, flags); }
@@ -278,6 +278,7 @@ static inline const ud_tensor *ud_find(const ud_pack *P, const char *name) { for
 /* read one tensor's codes and scales (caller frees) */
 static inline int ud_read_tensor(const ud_pack *P, const ud_tensor *T, uint8_t **codes, uint16_t **scales) {
     *codes = NULL; *scales = NULL;
+    if ((uint64_t)(size_t)T->cbytes != T->cbytes || (uint64_t)(size_t)T->sbytes != T->sbytes) return -1;   /* 32-bit size_t guard */
     uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint16_t *sc = (uint16_t *)malloc((size_t)T->sbytes);
     if (!cd || !sc) { free(cd); free(sc); return -1; }
     FILE *f = fopen(P->path, "rb"); if (!f) { free(cd); free(sc); return -1; }
