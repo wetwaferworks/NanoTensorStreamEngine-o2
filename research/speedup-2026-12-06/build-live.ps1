@@ -4,7 +4,10 @@ Set-Location D:\scratch\ntse-o2-2026-12-05\main\tools
 $o = "D:\scratch\ntse-o2-2026-12-05\build\glimmer-live\$Out"
 $srcs = @("nq2_glimmer_live.c")
 if (Test-Path ..\accel\src\glimmer_resident.c) { $srcs += "..\accel\src\glimmer_resident.c" }
-& gcc -O3 -march=native -std=gnu11 -Wall -Wno-misleading-indentation -I . -I ..\accel\src -o $o @srcs -lm -lpthread *> "$env:TEMP\glive-build.txt"
+$defs = @()
+# Seven's streaming GPU driver (--gpu-stream): compiled in only when his files exist
+if ((Test-Path ..\accel\src\glimmer_stream.c) -and (Test-Path ..\accel\src\glimmer_stream.h)) { $srcs += "..\accel\src\glimmer_stream.c"; $defs += "-DNQ2_GSTREAM" }
+& gcc -O3 -march=native -std=gnu11 -Wall -Wno-misleading-indentation -I . -I ..\accel\src @defs -o $o @srcs -lm -lpthread *> "$env:TEMP\glive-build.txt"
 $rc = $LASTEXITCODE
 Get-Content "$env:TEMP\glive-build.txt"
 "exit $rc"

@@ -10,6 +10,8 @@
  *   - fast path: fused U-pack kernels and planned direct reads (see the
  *     block above gemm_multi). --no-fused and --no-direct-io turn them off.
  *     --dtc reads U8 codes in place (u8_direct.h, same bits); --no-dtc unpacks first.
+ *     --gpu-stream [--gpu-stream-slots N] [--gpu-stream-canary]: Seven's streaming GPU driver
+ *     (off by default; compiled in only when accel/src/glimmer_stream.c exists).
  *     --dump-logits FILE writes the next-token logits after prefill.
  *   - --kv FILE keeps the attention keys and values between turns, so a
  *     growing chat only prefills its new tokens (bit-identical result).
@@ -267,6 +269,18 @@ static int g_gpu = 1;
 static long long g_gpu_mb = -1;      /* --gpu-mb N: VRAM to use; default: all free less 448 MB */
 #define GRMAP_MAX 160
 static const void *g_grmap_ut[GRMAP_MAX]; static int g_grmap_h[GRMAP_MAX]; static int g_ngrmap = 0;
+/* ---- streaming GPU compute (Seven's driver, accel/src/glimmer_stream.c) ----
+ * --gpu-stream: every U8 matrix-vector product goes to the GPU, the weights that do not
+ * stay in VRAM streamed into staging slots (design: SEVEN-GPUSTREAM-DESIGN-2026-12-06.md).
+ * Off by default; without the flag none of this runs. The hook is compiled only when the
+ * build finds Seven's files (build-live.ps1 defines NQ2_GSTREAM); otherwise --gpu-stream
+ * says so and the engine runs exactly as without it. Any failure in setup or the self-test
+ * closes the driver and falls back to the resident lane (gr_setup) as today. */
+static int g_gpu_stream = 0, g_gs_slots = 2, g_gs_canary = 0;
+#ifdef NQ2_GSTREAM
+#include "glimmer_stream.h"
+static gs_ctx *g_gs = NULL;
+#endif
 static int gr_handle_of(const void *ut) {
     for (int i = 0; i < g_ngrmap; i++) if (g_grmap_ut[i] == ut) return g_grmap_h[i];
     return -1;
@@ -819,7 +833,13 @@ static void fp_lookahead_from_tier(const fp_mat *mats, const fp_mat *next, int n
  * name the sweep that comes after this one (or NULL): once the workers are
  * running, the main thread requests each worker's first chunk of that next
  * sweep, so the disk keeps working across the wait at the end of a sweep. */
+#ifdef NQ2_GSTREAM
+static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
+#endif
 static void gemm_multi_next(const fp_mat *mats, int nm, const float **xs, int nv, const fp_mat *next, int nnext) {
+#ifdef NQ2_GSTREAM
+    if (g_gs && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8) { gs_engine_sweep(mats, nm, xs, nv); return; }
+#endif
     if (gr_all(mats, nm)) {
         fp_lookahead_from_tier(mats, next, nnext);
         for (int m = 0; m < nm; m++)
@@ -990,7 +1010,29 @@ static void gr_setup(model *M) {
            layers ? LAYERS - 1 : 0, now_s() - t0, fr / 1e9);
 }
 
-/* The RAM tier: whole layers just below the GPU's, while they fit the budget. */
+#ifdef NQ2_GSTREAM
+/* Seven's driver does the placement (slots first, then lm_head, then layers from the
+ * last one down, 448 MiB headroom) and the start-up self-test. 0 = streaming on. */
+static int gs_engine_setup(model *M, const char *pack) {
+    char why[480];
+    if (!M->have_pack || M->pk.bits != 8) { printf("gpu-stream: not used (U8 packs only); resident lane as usual\n"); return -1; }
+    if (gs_setup(&g_gs, &M->pk, pack, g_gs_slots, g_gpu_mb, g_gs_canary, why, sizeof why)) {
+        g_gs = NULL; printf("gpu-stream: not used (%s); resident lane as usual\n", why); return -1;
+    }
+    printf("gpu-stream: %s\n", gs_describe(g_gs));
+    return 0;
+}
+/* A sweep on the stream driver; the outputs land in the same ys arrays as on the CPU path. */
+static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv) {
+    gs_mat g[8];
+    for (int m = 0; m < nm; m++) {
+        const wmat *W = mats[m].W;
+        g[m].coff = W->ut->coff; g[m].soff = W->ut->soff; g[m].rows = W->rows; g[m].cols = W->cols;
+        g[m].ramc = W->ramc; g[m].rams = W->rams; g[m].ys = mats[m].ys;
+    }
+    if (gs_sweep(g_gs, g, nm, (const float *const *)xs, nv)) { fprintf(stderr, "gpu-stream: dot products failed on %s\n", mats[0].W->name); exit(1); }
+}
+#endif/* The RAM tier: whole layers just below the GPU's, while they fit the budget. */
 static void rr_setup(model *M) {
     if (!M->have_pack || g_ram_mb == 0 || !g_fused) { printf("ram tier: off\n"); return; }
     long long avail = -1;
@@ -1747,6 +1789,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
         else if (!strcmp(a, "--dtc")) g_dtc = 1;
         else if (!strcmp(a, "--no-dtc")) g_dtc = 0;
+        else if (!strcmp(a, "--gpu-stream")) g_gpu_stream = 1;
+        else if (!strcmp(a, "--gpu-stream-slots") && i + 1 < argc) g_gs_slots = atoi(argv[++i]);
+        else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = 1;
         else if (!strcmp(a, "--dump-steps") && i + 1 < argc) {
             g_dump_steps = fopen(argv[++i], "wb");
             if (!g_dump_steps) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }
@@ -1822,8 +1867,21 @@ int main(int argc, char **argv) {
            pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
     if (strcmp(mode, "validate")) {
-        gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut);
+        int gs_on = 0;
+#ifdef NQ2_GSTREAM
+        if (g_gpu_stream && g_gpu) gs_on = gs_engine_setup(&M, pack) == 0;
+#else
+        if (g_gpu_stream) printf("gpu-stream: not in this build (accel/src/glimmer_stream.c not present); resident lane as usual\n");
+#endif
+        if (!gs_on) { gr_setup(&M); if (g_lmhead.ut) g_lmhead.gpu = gr_handle_of(g_lmhead.ut); }
         rr_setup(&M);
+#ifdef NQ2_GSTREAM
+        if (g_gs) for (int i = 0; i < g_nrrmap; i++) {   /* failure is fine: the copy then goes through the pinned ring */
+            const up_tensor *u = (const up_tensor *)g_rrmap_ut[i]; size_t ng = u->cols / UP_G;
+            gs_host_register(g_gs, (void *)g_rrmap_c[i], (size_t)u->rows * ng * up_gbytes(M.pk.bits));
+            gs_host_register(g_gs, (void *)g_rrmap_s[i], (size_t)u->rows * ng * 2);
+        }
+#endif
     }
 
     if (!strcmp(mode, "debug")) {
