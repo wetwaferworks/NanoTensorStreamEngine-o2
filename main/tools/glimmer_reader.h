@@ -67,9 +67,25 @@ int grd_open(grd **out, const char *path, const char *mirror, void *ring, size_t
 int grd_next(grd *r, grd_chunk *c, int wait_ms);
 /* Give a chunk's ring space back. Chunks must be released in the order grd_next gave them. */
 void grd_release(grd *r, const grd_chunk *c);
+/* Restart the plan at range plan_index (0 <= plan_index < nseg), without closing and reopening:
+ * for skipped or reordered sweeps. Blocks until the reader has cancelled and drained every read
+ * in flight (milliseconds). Chunks taken before the call are invalid afterwards (their bytes may
+ * be overwritten at once) and chunks that were published but not yet taken are dropped, so the
+ * caller must be finished with (copies completed) and must have released every chunk it holds
+ * BEFORE calling. The next grd_next returns range plan_index, pos 0, pass 0. Same thread as
+ * grd_next/grd_release. Returns 0, or -1 (bad index, read error, reader gone). Also restarts a
+ * non-cyclic plan that has ended. */
+int grd_seek(grd *r, int plan_index);
 const char *grd_error(const grd *r);
 /* Bytes read from each drive (payload, not rounding) and reads issued so far. */
 void grd_stats(const grd *r, uint64_t *bytes_main, uint64_t *bytes_mirror, uint64_t *reads);
+/* Stops the reader: cancels and waits for every read still in flight, joins the thread, closes
+ * the files. The RING MUST BE IDLE before grd_close, and stay valid until it returns: no copy or
+ * other use of any chunk's bytes may still be running, and every chunk taken should have been
+ * released. Do not free, unpin or reuse the ring before grd_close has returned (a cancelled read
+ * can still be completing until then). After it returns the reader never touches the ring again.
+ * Non-Windows builds: every function is a stub; grd_open returns -1 ("unsupported on this OS"),
+ * so a build with -DNQ2_GREADER links and the caller falls back to its own reader. */
 void grd_close(grd *r);
 
 /* Engine-wide reader settings. The engine's main() sets them from its flags

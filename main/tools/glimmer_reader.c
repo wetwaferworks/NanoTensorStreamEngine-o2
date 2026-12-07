@@ -1,11 +1,28 @@
-/* glimmer_reader.c - see glimmer_reader.h. Keyes, 2026-12-06. Pure C, Windows. */
+/* glimmer_reader.c - see glimmer_reader.h. Keyes, 2026-12-06/07. Pure C.
+ * The reader itself is Windows-only (completion ports). On other systems every call
+ * is a stub that reports "unsupported", so -DNQ2_GREADER links and the engine falls back. */
 #include "glimmer_reader.h"
+#include <stdio.h>
+#include <string.h>
+
+void grd_default_opts(grd_opts *o) {
+    memset(o, 0, sizeof *o);
+    o->chunk_bytes = (size_t)4 << 20; o->qd_main = 8; o->qd_mirror = 3; o->mirror_mode = GRD_MIRROR_OFF; o->share_permille = 200; o->cyclic = 1;
+}
+
+static const char *g_grd_mirror = NULL;
+static grd_opts g_grd_eng; static int g_grd_eng_set = 0;
+void grd_set_engine_defaults(const char *mirror, const grd_opts *o) { g_grd_mirror = mirror; if (o) { g_grd_eng = *o; g_grd_eng_set = 1; } }
+const char *grd_get_engine_defaults(grd_opts *o) {
+    if (g_grd_eng_set) *o = g_grd_eng;
+    else { grd_default_opts(o); o->chunk_bytes = (size_t)16 << 20; o->qd_main = 4; o->qd_mirror = 2; o->mirror_mode = GRD_MIRROR_AUTO; }
+    return g_grd_mirror;
+}
+
 #ifdef _WIN32
 #include <windows.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #define GRD_WIN 4096          /* chunks between the oldest unreleased one and the newest submitted */
 #define GRD_PAGE 4096ull
@@ -13,7 +30,7 @@
 typedef struct { OVERLAPPED ov; grd_chunk c; uint64_t need; } grd_io;   /* OVERLAPPED must stay first */
 
 struct grd {
-    HANDLE h[2], port, th, pub_ev;
+    HANDLE h[2], port, th, pub_ev, seek_ev;
     uint8_t *ring; size_t ring_bytes;
     grd_seg *plan; int nseg; grd_opts o;
     grd_io io[GRD_WIN];
@@ -24,16 +41,14 @@ struct grd {
     atomic_ullong pub;                         /* chunks [0, pub) finished and published, in plan order */
     atomic_ullong freed;                       /* ring bytes released so far (consumer) */
     atomic_ullong consumed;                    /* chunks released so far (consumer) */
-    atomic_int waiting, stop, err, ended;
+    atomic_int waiting, stop, err, ended, texited;
+    atomic_ullong seek_req;                    /* plan index + 1 while a grd_seek is pending, else 0 */
+    atomic_int seek_done;
+    uint64_t seek_base;                        /* first chunk number after the seek (written before seek_done) */
     atomic_ullong bytes[2], reads;
     char why[256];
     uint64_t cons_next;                        /* consumer only */
 };
-
-void grd_default_opts(grd_opts *o) {
-    memset(o, 0, sizeof *o);
-    o->chunk_bytes = (size_t)4 << 20; o->qd_main = 8; o->qd_mirror = 3; o->mirror_mode = GRD_MIRROR_OFF; o->share_permille = 200; o->cyclic = 1;
-}
 
 static void grd_fail(grd *r, const char *msg, unsigned long code) {
     if (!atomic_exchange(&r->err, 1)) snprintf(r->why, sizeof r->why, "%s (error %lu)", msg, code);
@@ -91,10 +106,36 @@ static int grd_submit_one(grd *r) {
     return 1;
 }
 
+/* Reader thread: a grd_seek is pending. Cancel and drain every read in flight, drop everything
+ * published but not yet taken, and restart the plan at the requested index. */
+static void grd_do_seek(grd *r) {
+    uint64_t idx = atomic_load(&r->seek_req) - 1;
+    OVERLAPPED_ENTRY ent[64];
+    for (int dv = 0; dv < 2; dv++) if (r->h[dv] != INVALID_HANDLE_VALUE) CancelIoEx(r->h[dv], NULL);
+    for (int tries = 0; r->out[0] + r->out[1] > 0; ) {
+        ULONG got = 0;
+        if (!GetQueuedCompletionStatusEx(r->port, ent, 64, &got, 1000, FALSE)) {
+            if (GetLastError() == WAIT_TIMEOUT && ++tries < 30) continue;
+            grd_fail(r, "reads did not drain for a seek", GetLastError()); break;
+        }
+        for (ULONG i = 0; i < got; i++) if (ent[i].lpOverlapped) r->out[((grd_io *)ent[i].lpOverlapped)->c.dev]--;
+    }
+    memset(r->done, 0, sizeof r->done);
+    r->seg_i = (int)idx; r->seg_pos = 0; r->finished = 0; r->pass = 0;
+    atomic_store(&r->freed, r->wpos);              /* every ring byte is free again */
+    atomic_store(&r->consumed, r->seq_next);
+    atomic_store(&r->pub, r->seq_next);
+    r->seek_base = r->seq_next;
+    atomic_store(&r->ended, 0);
+    atomic_store(&r->seek_req, 0);
+    atomic_store(&r->seek_done, 1); SetEvent(r->seek_ev);
+}
+
 static DWORD WINAPI grd_thread(LPVOID arg) {
     grd *r = (grd *)arg;
     OVERLAPPED_ENTRY ent[64];
     for (;;) {
+        if (atomic_load(&r->seek_req) && !atomic_load(&r->stop) && !atomic_load(&r->err)) grd_do_seek(r);
         int stopping = atomic_load(&r->stop) || atomic_load(&r->err);
         if (!stopping) {
             int k;
@@ -103,7 +144,12 @@ static DWORD WINAPI grd_thread(LPVOID arg) {
         }
         int outstanding = r->out[0] + r->out[1];
         if (stopping && !outstanding) break;
-        if (r->finished && !outstanding) break;
+        if (r->finished && !outstanding) {
+            /* plan done (non-cyclic): tell the consumer, then idle until a seek or close */
+            atomic_store(&r->ended, 1); SetEvent(r->pub_ev);
+            ULONG got = 0; GetQueuedCompletionStatusEx(r->port, ent, 64, &got, 50, FALSE);
+            continue;
+        }
         if (!stopping && !outstanding) {
             /* blocked on ring space or the window: ask the consumer to wake us, then look once more */
             atomic_store(&r->waiting, 1);
@@ -115,11 +161,14 @@ static DWORD WINAPI grd_thread(LPVOID arg) {
         if (!ok) { if (GetLastError() == WAIT_TIMEOUT) continue; grd_fail(r, "completion port wait failed", GetLastError()); continue; }
         int newpub = 0;
         for (ULONG i = 0; i < got; i++) {
-            if (!ent[i].lpOverlapped) continue;                /* a wake-up from grd_release */
+            if (!ent[i].lpOverlapped) continue;                /* a wake-up from grd_release or grd_seek */
             grd_io *io = (grd_io *)ent[i].lpOverlapped;
             DWORD n = 0; int dev = io->c.dev;
             r->out[dev]--;
-            if (!GetOverlappedResult(r->h[dev], &io->ov, &n, FALSE) && GetLastError() != ERROR_HANDLE_EOF) { grd_fail(r, "pack read failed", GetLastError()); continue; }
+            if (!GetOverlappedResult(r->h[dev], &io->ov, &n, FALSE) && GetLastError() != ERROR_HANDLE_EOF) {
+                if (!atomic_load(&r->stop)) grd_fail(r, "pack read failed", GetLastError());
+                continue;
+            }
             if ((uint64_t)n < io->need) { grd_fail(r, "pack read came back short", (unsigned long)n); continue; }
             atomic_fetch_add(&r->bytes[dev], io->c.n);
             r->done[io->c.seq % GRD_WIN] = 1;
@@ -128,7 +177,7 @@ static DWORD WINAPI grd_thread(LPVOID arg) {
         while (p < r->seq_next && r->done[p % GRD_WIN]) { r->done[p % GRD_WIN] = 0; p++; newpub = 1; }
         if (newpub) { atomic_store(&r->pub, p); SetEvent(r->pub_ev); }
     }
-    atomic_store(&r->ended, 1); SetEvent(r->pub_ev);
+    atomic_store(&r->ended, 1); atomic_store(&r->texited, 1); SetEvent(r->pub_ev); SetEvent(r->seek_ev);
     return 0;
 }
 
@@ -146,6 +195,7 @@ int grd_open(grd **out, const char *path, const char *mirror, void *ring, size_t
     if (r->o.qd_mirror < 1) r->o.qd_mirror = 1;
     r->plan = (grd_seg *)malloc(sizeof *plan * (size_t)nseg); memcpy(r->plan, plan, sizeof *plan * (size_t)nseg); r->nseg = nseg;
     r->pub_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    r->seek_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     r->port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
     const char *paths[2] = { path, mirror };
     for (int dv = 0; dv < 2; dv++) {
@@ -182,21 +232,25 @@ void grd_release(grd *r, const grd_chunk *c) {
     if (atomic_load(&r->waiting)) PostQueuedCompletionStatus(r->port, 0, 1, NULL);
 }
 
+int grd_seek(grd *r, int plan_index) {
+    if (!r || plan_index < 0 || plan_index >= r->nseg || atomic_load(&r->err) || atomic_load(&r->texited)) return -1;
+    atomic_store(&r->seek_done, 0);
+    atomic_store(&r->seek_req, (unsigned long long)plan_index + 1);
+    PostQueuedCompletionStatus(r->port, 0, 1, NULL);
+    while (!atomic_load(&r->seek_done)) {
+        WaitForSingleObject(r->seek_ev, 200);
+        if (!atomic_load(&r->seek_done) && (atomic_load(&r->texited) || atomic_load(&r->err))) return -1;
+    }
+    r->cons_next = r->seek_base;
+    return atomic_load(&r->err) ? -1 : 0;
+}
+
 const char *grd_error(const grd *r) { return r->why; }
 
 void grd_stats(const grd *r, uint64_t *bm, uint64_t *bmi, uint64_t *reads) {
     if (bm) *bm = atomic_load(&((grd *)r)->bytes[0]);
     if (bmi) *bmi = atomic_load(&((grd *)r)->bytes[1]);
     if (reads) *reads = atomic_load(&((grd *)r)->reads);
-}
-
-static const char *g_grd_mirror = NULL;
-static grd_opts g_grd_eng; static int g_grd_eng_set = 0;
-void grd_set_engine_defaults(const char *mirror, const grd_opts *o) { g_grd_mirror = mirror; if (o) { g_grd_eng = *o; g_grd_eng_set = 1; } }
-const char *grd_get_engine_defaults(grd_opts *o) {
-    if (g_grd_eng_set) *o = g_grd_eng;
-    else { grd_default_opts(o); o->chunk_bytes = (size_t)16 << 20; o->qd_main = 4; o->qd_mirror = 2; o->mirror_mode = GRD_MIRROR_AUTO; }
-    return g_grd_mirror;
 }
 
 void grd_close(grd *r) {
@@ -210,6 +264,21 @@ void grd_close(grd *r) {
     for (int dv = 0; dv < 2; dv++) if (r->h[dv] != INVALID_HANDLE_VALUE) CloseHandle(r->h[dv]);
     if (r->port) CloseHandle(r->port);
     if (r->pub_ev) CloseHandle(r->pub_ev);
+    if (r->seek_ev) CloseHandle(r->seek_ev);
     free(r->plan); free(r);
 }
+
+#else  /* not Windows: stubs, so a build with -DNQ2_GREADER links and the engine falls back */
+#include <stdint.h>
+int grd_open(grd **out, const char *path, const char *mirror, void *ring, size_t ring_bytes,
+             const grd_seg *plan, int nseg, const grd_opts *o, char *why, size_t wl) {
+    (void)path; (void)mirror; (void)ring; (void)ring_bytes; (void)plan; (void)nseg; (void)o;
+    *out = NULL; snprintf(why, wl, "reader: unsupported on this OS (Windows completion ports only)"); return -1;
+}
+int grd_next(grd *r, grd_chunk *c, int wait_ms) { (void)r; (void)c; (void)wait_ms; return -1; }
+void grd_release(grd *r, const grd_chunk *c) { (void)r; (void)c; }
+int grd_seek(grd *r, int plan_index) { (void)r; (void)plan_index; return -1; }
+const char *grd_error(const grd *r) { (void)r; return "reader: unsupported on this OS"; }
+void grd_stats(const grd *r, uint64_t *bm, uint64_t *bmi, uint64_t *reads) { (void)r; if (bm) *bm = 0; if (bmi) *bmi = 0; if (reads) *reads = 0; }
+void grd_close(grd *r) { (void)r; }
 #endif
