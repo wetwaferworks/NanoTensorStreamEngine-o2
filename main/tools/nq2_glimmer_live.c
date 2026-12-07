@@ -533,11 +533,17 @@ static int g_tab_live = 0;                                   /* tables of this s
 static int g_direct = NTSE_DEFAULT_DIRECT_IO;
 static int g_avx2 = 0;
 #define FP_MAXT 64
-#ifndef FP_CHUNK_BYTES
-#define FP_CHUNK_BYTES ((size_t)4u << 20)   /* one read; two in flight per thread */
+/* One CPU-path read is g_fp_chunk bytes of rows; two are in flight per thread. 16 MB by default: Keyes
+ * measured 8.13 s/token against 12.20 with 4 MB on Dec 7, same hashes (the drive and the mirror both
+ * serve larger requests faster). --cpu-chunk-mb N sets it (4 gives the old size); a build can still
+ * start from another size with -DFP_CHUNK_BYTES=... */
+#ifdef FP_CHUNK_BYTES
+static size_t g_fp_chunk = (size_t)(FP_CHUNK_BYTES);
+#else
+static size_t g_fp_chunk = (size_t)NTSE_DEFAULT_CPU_CHUNK_MB << 20;
 #endif
-#define FP_CBYTES (FP_CHUNK_BYTES + 16384u)
-#define FP_SBYTES (FP_CHUNK_BYTES / 16u + 16384u)
+#define FP_CBYTES (g_fp_chunk + 16384u)
+#define FP_SBYTES (g_fp_chunk / 16u + 16384u)
 typedef struct { int m, r0, n; int pfd; int dev; uint64_t caoff, csz, cdelta, clen, saoff, ssz, sdelta, slen; } fp_chunk;
 /* Per-thread read slots: 0 and 1 carry the thread's own pipeline; 2 and 3
  * carry lookahead reads that the main thread requests for the next sweep
@@ -627,12 +633,12 @@ static void fp_init_all(void) {
     g_fp_ready = 1;
 }
 static int fp_usable(const wmat *W) {
-    return g_fused && W->ut && uf_ok(W->cols) && (size_t)(W->cols / UP_G) * up_gbytes(W->bits) <= FP_CHUNK_BYTES;
+    return g_fused && W->ut && uf_ok(W->cols) && (size_t)(W->cols / UP_G) * up_gbytes(W->bits) <= g_fp_chunk;
 }
 
 typedef struct { const wmat *W; float **ys; } fp_mat;
 /* One sweep: matrices stacked row-wise, cut into chunks numbered 0..nchunks-1.
- * Chunks are FP_CHUNK_BYTES of rows (4 MB). */
+ * Chunks are g_fp_chunk bytes of rows (16 MB by default). */
 typedef struct { const fp_mat *mats; int nm; int crows[8]; int cfirst[9]; int nchunks; } fp_plan;
 typedef struct { const fp_mat *mats; int nm; const fp_mat *dummy; const float **xs; int nv; int tid; int la;
                  const fp_plan *plan; atomic_int *next_chunk; } fp_job;
@@ -640,8 +646,8 @@ typedef struct { const fp_mat *mats; int nm; const fp_mat *dummy; const float **
 static size_t fp_rowbytes(const wmat *W) { return (size_t)(W->cols / UP_G) * up_gbytes(W->bits); }
 static void fp_make_plan(fp_plan *P, const fp_mat *mats, int nm, int nt) {
     size_t tot = 0; for (int m = 0; m < nm; m++) tot += (size_t)mats[m].W->rows * fp_rowbytes(mats[m].W);
-    /* this NVMe drive reads 4 MB requests markedly faster than 1-2 MB ones */
-    size_t target = FP_CHUNK_BYTES; (void)tot; (void)nt;
+    /* this NVMe drive reads 4 MB requests markedly faster than 1-2 MB ones, and 16 MB faster again */
+    size_t target = g_fp_chunk; (void)tot; (void)nt;
     P->mats = mats; P->nm = nm; P->cfirst[0] = 0;
     for (int m = 0; m < nm; m++) {
         int cr = (int)(target / fp_rowbytes(mats[m].W)); if (cr < 1) cr = 1;
@@ -1302,7 +1308,10 @@ static void rr_setup(model *M) {
     MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
     if (GlobalMemoryStatusEx(&ms)) avail = (long long)ms.ullAvailPhys;
 #endif
-    const long long floor_b = 1536ll << 20, margin = 512ll << 20;
+    /* margin: 384 MB, plus the CPU read buffers (threads x 4 slots x chunk; 16 MB chunks make them about 0.55 GB) */
+    const int fpt = g_threads < FP_MAXT ? g_threads : FP_MAXT;
+    const long long fpbuf = (long long)fpt * FP_SLOTS * (long long)(FP_CBYTES + FP_SBYTES);
+    const long long floor_b = 1536ll << 20, margin = (384ll << 20) + fpbuf;
     long long budget = g_ram_mb > 0 ? g_ram_mb << 20 : (avail > floor_b + margin ? avail - floor_b - margin : 0);
     if (g_ram_mb > 0 && avail >= 0 && avail - budget < floor_b) budget = avail > floor_b ? avail - floor_b : 0;
     double t0 = now_s(); long long used = 0; int layers = 0, first = -1, last = -1;
@@ -2051,6 +2060,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--reader-qd") && i + 1 < argc) g_rd_qd = atoi(argv[++i]);
         else if (!strcmp(a, "--reader-chunk-mb") && i + 1 < argc) g_rd_chunk_mb = atoi(argv[++i]);
         else if (!strcmp(a, "--mirror-auto") && i + 1 < argc) { g_mirror_auto = atoi(argv[++i]); if (g_mirror_auto < 0) g_mirror_auto = 0; g_rd_mirror_auto = g_mirror_auto; }
+        else if (!strcmp(a, "--cpu-chunk-mb") && i + 1 < argc) { int mb = atoi(argv[++i]); if (mb < 1 || mb > 64) { fprintf(stderr, "--cpu-chunk-mb takes 1 to 64\n"); return 2; } g_fp_chunk = (size_t)mb << 20; }
         else if (!strcmp(a, "--io-depth") && i + 1 < argc) { g_iodepth = atoi(argv[++i]); if (g_iodepth < 1) g_iodepth = 1; if (g_iodepth > 2) g_iodepth = 2; }
         else if (!strcmp(a, "--stream")) g_stream = 1;
         else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
@@ -2139,7 +2149,7 @@ int main(int argc, char **argv) {
     {   /* what this run will use, in the shared one-line form (see ntse_speed.h) */
         ntse_speed_settings ss; ntse_speed_defaults(&ss);
         ss.dtc = g_dtc; ss.readahead = !g_no_readahead; ss.mirror_auto = g_mirror_auto;
-        ss.reader_chunk_mb = g_rd_chunk_mb; ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = g_direct;
+        ss.cpu_chunk_mb = (int)(g_fp_chunk >> 20); ss.reader_chunk_mb = g_rd_chunk_mb; ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = g_direct;
         ss.stream = (!g_gpu_stream || !g_gpu) ? "off" : g_gs_backend == GSB_CUDA ? "cuda" : g_gs_backend == GSB_VK ? "vk" : "auto";
         ss.kv = kvpath;
         ntse_speed_print(stdout, &ss);
