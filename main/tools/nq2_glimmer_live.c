@@ -937,19 +937,22 @@ static int dtc_sweep_ok(const fp_mat *mats, int nm) {
     for (int m = 0; m < nm; m++) if (!mats[m].W->ut || !u8t_ok(mats[m].W->bits, mats[m].W->cols) || mats[m].W->cols != mats[0].W->cols) return 0;
     return 1;
 }
+static int g_gs_dead = 0;   /* a stream driver failed at run time: every later sweep takes the CPU path */
 #ifdef NQ2_GSTREAM
-static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
+static int gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
 #endif
 #ifdef NQ2_GSTREAM_VK
 static int gsv_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv);
 #endif
 static void gemm_multi_next_raw(const fp_mat *mats, int nm, const float **xs, int nv, const fp_mat *next, int nnext) {
 #ifdef NQ2_GSTREAM
-    if (g_gs && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8) { gs_engine_sweep(mats, nm, xs, nv); return; }
+    /* 0: done on the GPU. -2: this sweep does not fit a slot, -1: the driver failed; either way the CPU path
+     * below does it (same lane, same bits: the GPU and CPU Lane 1 / fused sequences are the same). */
+    if (g_gs && !g_gs_dead && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8 && gs_engine_sweep(mats, nm, xs, nv) == 0) return;
 #endif
 #ifdef NQ2_GSTREAM_VK
     /* -2: this sweep does not fit a Vulkan slot or the input buffers; the engine's own path does it */
-    if (g_gsv && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8 && gsv_engine_sweep(mats, nm, xs, nv) != -2) return;
+    if (g_gsv && !g_gs_dead && nm >= 1 && nm <= 8 && fp_all_usable(mats, nm) && mats[0].W->bits == 8 && gsv_engine_sweep(mats, nm, xs, nv) != -2) return;
 #endif
     if (gr_all(mats, nm)) {
         fp_lookahead_from_tier(mats, next, nnext);
@@ -1189,14 +1192,17 @@ static int gs_engine_setup(model *M, const char *pack) {
     return 0;
 }
 /* A sweep on the stream driver; the outputs land in the same ys arrays as on the CPU path. */
-static void gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv) {
+static int gs_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv) {
     gs_mat g[8];
     for (int m = 0; m < nm; m++) {
         const wmat *W = mats[m].W;
         g[m].coff = W->ut->coff; g[m].soff = W->ut->soff; g[m].rows = W->rows; g[m].cols = W->cols;
         g[m].ramc = W->ramc; g[m].rams = W->rams; g[m].ys = mats[m].ys;
     }
-    if (gs_sweep(g_gs, g, nm, (const float *const *)xs, nv)) { fprintf(stderr, "gpu-stream: dot products failed on %s\n", mats[0].W->name); exit(1); }
+    int rc = gs_sweep(g_gs, g, nm, (const float *const *)xs, nv);
+    if (rc == 0 || rc == -2) return rc;   /* -2 is not a failure: the sweep does not fit a slot (lm_head when it is not resident) */
+    fprintf(stderr, "gpu-stream: CUDA failed on %s (%d); the rest of this run uses the CPU path\n", mats[0].W->name, rc);
+    g_gs_dead = 1; return -1;
 }
 #endif
 #ifdef NQ2_GSTREAM_VK
@@ -1220,7 +1226,7 @@ static int gsv_engine_sweep(const fp_mat *mats, int nm, const float **xs, int nv
         g[m].ramc = W->ramc; g[m].rams = W->rams; g[m].ys = mats[m].ys;
     }
     int rc = gsv_sweep(g_gsv, g, nm, (const float *const *)xs, nv);
-    if (rc == -1) { fprintf(stderr, "gpu-stream: Vulkan dot products failed on %s\n", mats[0].W->name); exit(1); }
+    if (rc == -1) { fprintf(stderr, "gpu-stream: Vulkan failed on %s; the rest of this run uses the CPU path\n", mats[0].W->name); g_gs_dead = 1; return -2; }
     return rc;
 }
 #endif
