@@ -94,6 +94,18 @@ int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl);
 int gs_set_dtc(gs_ctx *s, int on);
 int gs_get_dtc(const gs_ctx *s);
 
+/* Read-ahead (default 1 = on; JD's speedup plan item 1.2). With it on, gs_sweep queues the loads
+ * of the sweeps that followed this one last time (learned order; up to nslots - 1 of them) BEFORE
+ * this sweep's kernels run, so the next layer's reader fetch and host-to-device copy overlap this
+ * compute. With it off, the one-sweep prefetch is queued after this compute, as at 3671d65.
+ * Slots are taken in a fixed order (oldest first, never the one in use); the copy stream waits on
+ * the victim's freed event and the compute stream on the landed event (CUDA events only, no new
+ * locks or atomics). Kernels, their order and every output bit are the same either way. Change
+ * it only between sweeps, from the thread that makes the gs_* calls. Returns 0, or -1 for a NULL
+ * context or a value other than 0 or 1. Engine flag (proposed): --no-readahead. */
+int gs_set_readahead(gs_ctx *s, int on);
+int gs_get_readahead(const gs_ctx *s);
+
 /* One line for the engine's start-up report. */
 const char *gs_describe(const gs_ctx *s);
 /* Reader counters (MB from the pack and the mirror, reads, re-syncs, last error) as one line;
@@ -111,4 +123,11 @@ int gs_test_roundtrip(gs_ctx *s, const gs_mat *m, size_t chunk_bytes, uint8_t *c
 /* Counters: sweeps run, sweeps that found their bytes already loaded (prefetch
  * hits), resident matrix calls. */
 void gs_test_counters(const gs_ctx *s, long long *sweeps, long long *hits, long long *resident);
+/* Poison canary for read-ahead (test only): every upload first fills its whole slot with 0xA5 on
+ * the copy stream (after the freed wait), and every slot is filled with 0x5A and forgotten right
+ * after its compute (before its freed event). If a kernel ever read a slot being refilled, or a
+ * slot it does not own, outputs would change. -1 when the driver lacks cuMemsetD8Async. */
+int gs_test_set_poison(gs_ctx *s, int on);
+/* Loads queued by read-ahead before a compute (0 with read-ahead off). */
+long long gs_test_readahead_count(const gs_ctx *s);
 #endif

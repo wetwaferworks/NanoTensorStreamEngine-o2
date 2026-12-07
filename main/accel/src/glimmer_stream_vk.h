@@ -75,6 +75,15 @@ const char *gsv_describe(const gsv_ctx *s);
 int gsv_set_dtc(gsv_ctx *s, int on);
 int gsv_get_dtc(const gsv_ctx *s);
 
+/* Read-ahead (default 1 = on), exactly as gs_set_readahead: the loads of the sweeps that followed
+ * this one last time are queued before this sweep's compute (off: after it, as at 3671d65). Only
+ * when copies have their own queue (gsv_test_threaded); with one queue the loads stay inline and
+ * the setting has no effect. Ordering is by the compute and transfer timeline semaphores alone.
+ * Bits never change. Returns 0, or -1 for a NULL context or a value other than 0 or 1.
+ * Engine flag (proposed): --no-readahead, shared with the CUDA path. */
+int gsv_set_readahead(gsv_ctx *s, int on);
+int gsv_get_readahead(const gsv_ctx *s);
+
 /* ---- test hooks (test_glimmer_stream_vk.c only) ---- */
 int gsv_test_gemv_host(gsv_ctx *s, const uint8_t *codes, const uint16_t *sc, int rows, int cols,
                        const float *const *xs, int nv, float *const *ys, int canary);
@@ -82,4 +91,9 @@ int gsv_test_roundtrip(gsv_ctx *s, const gs_mat *m, size_t chunk_bytes, uint8_t 
 void gsv_test_counters(const gsv_ctx *s, long long *sweeps, long long *hits, long long *resident);
 /* 1 when copies run on their own queue (reader thread), 0 when inline. */
 int gsv_test_threaded(const gsv_ctx *s);
+/* As gs_test_set_poison / gs_test_readahead_count: uploads first fill their slot with 0xA5 (ordered
+ * after the victim's last use, and before every copy piece by a transfer barrier); used slots are
+ * filled with 0x5A and forgotten right after their compute. */
+int gsv_test_set_poison(gsv_ctx *s, int on);
+long long gsv_test_readahead_count(const gsv_ctx *s);
 #endif

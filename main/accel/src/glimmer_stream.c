@@ -180,6 +180,7 @@ typedef struct {
     CUresult (*cuModuleLoadData)(CUmodule *, const void *);
     CUresult (*cuModuleUnload)(CUmodule);
     CUresult (*cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
+    CUresult (*cuMemsetD8Async)(CUdeviceptr, unsigned char, size_t, CUstream);   /* optional: the read-ahead poison test only */
     CUresult (*cuLaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                                CUstream, void **, void **);
     int (*nvrtcCreateProgram)(nvrtcProgram *, const char *, const char *, int, const char *const *, const char *const *);
@@ -202,6 +203,7 @@ typedef struct {
     int nseg; gs_seg seg[2 * GS_MAXM];
     size_t chunk;
     int wait_freed, freed_recorded;
+    int poison;              /* test only: fill the whole slot with 0xA5 on the copy stream before the upload */
     int nk; uint64_t kcoff[GS_MAXM]; int krows[GS_MAXM];
     size_t moff_c[GS_MAXM], moff_s[GS_MAXM];
     CUevent landed, freed;
@@ -214,6 +216,8 @@ struct gs_ctx {
     CUmodule mod, modc; CUfunction f_h, f_hv, f_h2f, fc_h, fc_hv;
     CUfunction f_t, f_tv, fc_t, fc_tv;         /* DTC Lane 1 kernels (same modules) */
     int dtc;                                   /* 0 = fma sequence (default), 1 = DTC Lane 1; see gs_set_dtc */
+    int ra, poison;                            /* read-ahead on (default 1; gs_set_readahead); poison test (gs_test_set_poison) */
+    long long n_ra;                            /* read-ahead loads queued before a compute */
     CUstream copy, comp;
     gs_slot sl[GS_MAXSLOT]; int nslots; size_t slot_bytes; long long seq;
     uint8_t *ring; CUevent ev_ring[GS_RING_N]; int ring_used[GS_RING_N]; int ring_next;
@@ -293,6 +297,7 @@ static int gs_load_api(gs_ctx *s, char *why, size_t wl) {
     GS_LD(l, cuEventQuery, "cuEventQuery");
     GS_LD(l, cuModuleLoadData, "cuModuleLoadData"); GS_LD(l, cuModuleUnload, "cuModuleUnload");
     GS_LD(l, cuModuleGetFunction, "cuModuleGetFunction"); GS_LD(l, cuLaunchKernel, "cuLaunchKernel");
+    { void *p_ = gs_sym(l, "cuMemsetD8Async"); memcpy(&s->a.cuMemsetD8Async, &p_, sizeof p_); }   /* optional */
     s->lrtc = gs_open_nvrtc();
     if (!s->lrtc) { snprintf(why, wl, "no NVRTC (set CUDA_PATH or NTSE_NVRTC_DLL)"); return -1; }
     l = s->lrtc;
@@ -380,6 +385,7 @@ static int gs_read_piece(gs_ctx *s, int idx, uint64_t foff, size_t n, size_t *de
 /* reader thread: serves REQ slots in request order */
 static int gs_load_slot(gs_ctx *s, gs_slot *L) {
     if (L->wait_freed && s->a.cuStreamWaitEvent(s->copy, L->freed, 0)) return -1;
+    if (L->poison && s->a.cuMemsetD8Async(L->base, 0xA5, s->slot_bytes, s->copy)) return -1;   /* test only */
     for (int i = 0; i < L->nseg; i++) {
         const gs_seg *g = &L->seg[i];
         if (g->host) { if (s->a.cuMemcpyHtoDAsync(L->base + g->dst, g->host, g->len, s->copy)) return -1; continue; }
@@ -536,6 +542,7 @@ static int gs_rd_push(gs_ctx *s, const grd_chunk *c) {
 /* reader thread: serves REQ slots in request order. Returns 0, -1 for a CUDA error, -2 for a read error. */
 static int gs_load_slot(gs_ctx *s, gs_slot *L) {
     if (L->wait_freed && s->a.cuStreamWaitEvent(s->copy, L->freed, 0)) return -1;
+    if (L->poison && s->a.cuMemsetD8Async(L->base, 0xA5, s->slot_bytes, s->copy)) return -1;   /* test only */
     gs_rd_learn(s, L);
     int nr = 0;
     for (int i = 0; i < L->nseg; i++) {
@@ -625,7 +632,7 @@ static int gs_request(gs_ctx *s, gs_slot *L, const gs_mat *m, int n, size_t chun
         g->foff = m[i].soff; g->len = sb; g->dst = L->moff_s[i]; g->host = m[i].rams;
         if (!m[i].ramc || !m[i].rams) c->host = g->host = NULL;
     }
-    L->chunk = chunk; L->wait_freed = L->freed_recorded; L->err = 0;
+    L->chunk = chunk; L->wait_freed = L->freed_recorded; L->err = 0; L->poison = s->poison;
     L->seq = ++s->seq;
     atomic_store_explicit(&L->state, SL_REQ, memory_order_release);
     return 0;
@@ -653,6 +660,17 @@ static gs_slot *gs_victim(gs_ctx *s, const gs_slot *avoid, int may_wait) {
     if (v) gs_wait_not_req(s, v);
     return v;
 }
+static gs_slot *gs_victim_keep(gs_ctx *s, gs_slot *const *keep, int nkeep) {
+    gs_slot *v = NULL;
+    for (int i = 0; i < s->nslots; i++) {
+        gs_slot *L = &s->sl[i]; int kept = 0;
+        for (int k = 0; k < nkeep; k++) kept |= keep[k] == L;
+        if (kept || atomic_load_explicit(&L->state, memory_order_acquire) == SL_REQ) continue;
+        if (atomic_load_explicit(&L->state, memory_order_acquire) == SL_FREE || L->nk == 0) return L;
+        if (!v || L->seq < v->seq) v = L;
+    }
+    return v;
+}
 static int gs_ent_find(gs_ctx *s, const gs_mat *m, int n, int add) {
     for (int e = 0; e < s->nent; e++) {
         gs_ent *E = &s->ent[e];
@@ -666,6 +684,27 @@ static int gs_ent_find(gs_ctx *s, const gs_mat *m, int n, int add) {
     return s->nent++;
 }
 
+/* Read-ahead (gs_set_readahead): before sweep cur computes in slot L, queue the loads of the
+ * sweeps that followed it last time, up to nslots - 1 of them, each into a slot other than L
+ * and the ones already claimed. The copy stream waits on each victim's freed event (recorded
+ * on the compute stream after that slot's last kernel), so no slot is written while a kernel
+ * still reads it; the compute stream waits on the landed event before it reads. Only CUDA
+ * events order the two streams; the hand-off to the reader thread is the existing slot state. */
+static void gs_readahead(gs_ctx *s, int cur, gs_slot *L) {
+    gs_slot *keep[GS_MAXSLOT]; int nkeep = 0; keep[nkeep++] = L;
+    int e = s->ent[cur].next;
+    for (int d = 0; d < s->nslots - 1 && e >= 0 && e != cur; d++) {
+        gs_ent *N = &s->ent[e]; gs_slot *H = NULL;
+        for (int i = 0; i < s->nslots && !H; i++) if (s->sl[i].nk && gs_key_eq(&s->sl[i], N->m, N->ns)) H = &s->sl[i];
+        if (!H) {
+            H = gs_victim_keep(s, keep, nkeep);
+            if (!H || gs_request(s, H, N->m, N->ns, 0)) break;
+            s->n_ra++;
+        }
+        keep[nkeep++] = H;
+        e = N->next;
+    }
+}
 /* ---------------- compute ---------------- */
 static int gs_run(gs_ctx *s, int n, const CUdeviceptr *cp, const CUdeviceptr *sp, const int *rows, float **const *ys,
                   int cols, const float *const *xs, int nv, int canary) {
@@ -727,6 +766,7 @@ static int gs_sweep_impl(gs_ctx *s, const gs_mat *mats, int nm, const float *con
             if (cur >= 0 && s->last_ent >= 0) s->ent[s->last_ent].next = cur;
             s->last_ent = cur;
         }
+        if (s->ra && learn && cur >= 0) gs_readahead(s, cur, L);   /* overlap the next loads with this compute */
     }
     CUdeviceptr cp[GS_MAXM], sp[GS_MAXM]; int rows[GS_MAXM]; float **ys[GS_MAXM]; int n = 0, j = 0;
     for (int m = 0; m < nm; m++) {
@@ -738,11 +778,15 @@ static int gs_sweep_impl(gs_ctx *s, const gs_mat *mats, int nm, const float *con
         rows[n] = mats[m].rows; ys[n] = mats[m].ys; n++;
     }
     int r = gs_run(s, n, cp, sp, rows, ys, cols, xs, nv, canary);
+    if (L && s->poison) {          /* test only: the used slot is spoiled and forgotten before it is freed */
+        if (s->a.cuMemsetD8Async(L->base, 0x5A, s->slot_bytes, s->comp) && !r) r = -1;
+        L->nk = 0;
+    }
     if (L) { s->a.cuEventRecord(L->freed, s->comp); L->freed_recorded = 1; }
     if (r) return r;
     s->n_sweeps++;
-    /* prefetch the sweep that came after this one last time */
-    if (learn && cur >= 0 && s->ent[cur].next >= 0) {
+    /* read-ahead off: prefetch the sweep that came after this one last time, after this compute (3671d65) */
+    if (!s->ra && learn && cur >= 0 && s->ent[cur].next >= 0) {
         gs_ent *N = &s->ent[s->ent[cur].next]; int have = 0;
         for (int i = 0; i < s->nslots && !have; i++) have = s->sl[i].nk && gs_key_eq(&s->sl[i], N->m, N->ns);
         if (!have) { gs_slot *V = gs_victim(s, L, 0); if (V) gs_request(s, V, N->m, N->ns, 0); }
@@ -882,7 +926,7 @@ int gs_setup(gs_ctx **out, const void *pkv, const char *pack_path, int nslots, l
 #else
     s->fdd = -1;
 #endif
-    s->fd_ref = -1; s->pk = P; s->last_ent = -1;
+    s->fd_ref = -1; s->pk = P; s->last_ent = -1; s->ra = 1;
 #ifdef NQ2_GREADER
     s->pack_path = (char *)malloc(strlen(pack_path) + 1);
     if (!s->pack_path) { snprintf(why, wl, "out of memory"); goto fail; }
@@ -1062,6 +1106,16 @@ int gs_set_dtc(gs_ctx *s, int on) {
     s->dtc = on; return 0;
 }
 int gs_get_dtc(const gs_ctx *s) { return s ? s->dtc : 0; }
+int gs_set_readahead(gs_ctx *s, int on) {
+    if (!s || on < 0 || on > 1) return -1;
+    s->ra = on; return 0;
+}
+int gs_get_readahead(const gs_ctx *s) { return s ? s->ra : 0; }
+int gs_test_set_poison(gs_ctx *s, int on) {
+    if (!s || on < 0 || on > 1 || (on && !s->a.cuMemsetD8Async)) return -1;
+    s->poison = on; return 0;
+}
+long long gs_test_readahead_count(const gs_ctx *s) { return s ? s->n_ra : 0; }
 
 int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl) {
     if (canary && gs_canary_fns(s, why, wl)) return -1;

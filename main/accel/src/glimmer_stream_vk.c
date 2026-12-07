@@ -47,6 +47,7 @@ typedef struct {
     uint64_t freed_val;       /* compute timeline value of the last use (0: none) */
     uint64_t wait_val;        /* freed_val when the load was requested */
     uint64_t landed_val;      /* transfer timeline value when the bytes are in */
+    int poison;               /* test only: fill the whole slot with 0xA5 before the upload */
     int nk; uint64_t kcoff[GV_MAXM]; int krows[GV_MAXM];
     size_t moff_c[GV_MAXM], moff_s[GV_MAXM];
 } gv_slot;
@@ -60,6 +61,8 @@ struct gsv_ctx {
     VkSemaphore tl_c, tl_x; uint64_t v_c, v_x, ring_val[GV_RING_N]; int ring_next;
     VkShaderModule sm; VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline p_dot, p_dotc, p_h2f, p_dot_t, p_dotc_t;   /* _t: DTC Lane 1 */
     int dtc;                                                /* 0 = fma sequence (default), 1 = DTC Lane 1; gsv_set_dtc */
+    int ra, poison, pz_next;                                /* read-ahead (default 1); poison test; pz_next: loader-side poison step (2 fill, 1 barrier) */
+    long long n_ra;                                         /* read-ahead loads queued before a compute */
     VkDescriptorPool dp;
     gv_buf ring, dX, dY, hX, hY; uint8_t *ringp; VkDeviceSize ring_off; size_t xcap, ycap;  /* caps in floats */
     gv_slot sl[GV_MAXSLOT]; int nslots; size_t slot_bytes; long long seq;
@@ -207,6 +210,14 @@ static int gv_piece(gsv_ctx *s, VkBuffer dst, VkDeviceSize doff, const void *hos
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return -1;
+    if (s->pz_next) {   /* poison test: the first piece of a load fills the slot; every piece is ordered after it */
+        if (s->pz_next == 2) {
+            gv_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdFillBuffer(cb, dst, 0, VK_WHOLE_SIZE, 0xA5A5A5A5u);
+            s->pz_next = 1;
+        }
+        gv_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
     VkBufferCopy c = { s->ring_off + (VkDeviceSize)idx * GV_CCAP + d, doff, n };
     vkCmdCopyBuffer(cb, s->ring.b, dst, 1, &c);
     if (vkEndCommandBuffer(cb) != VK_SUCCESS) return -1;
@@ -233,11 +244,13 @@ static int gv_copy_range(gsv_ctx *s, VkBuffer dst, size_t dpos, const void *host
     return 0;
 }
 static int gv_load_slot(gsv_ctx *s, gv_slot *L) {
+    s->pz_next = L->poison ? 2 : 0;
     for (int i = 0; i < L->nseg; i++) {
         const gv_seg *g = &L->seg[i];
         int r = gv_copy_range(s, L->buf.b, g->dst, g->host, g->foff, g->len, L->chunk, L->wait_val);
-        if (r) return r;
+        if (r) { s->pz_next = 0; return r; }
     }
+    s->pz_next = 0;
     L->landed_val = s->v_x;   /* a signal covers every earlier submission on the queue */
     return 0;
 }
@@ -293,7 +306,7 @@ static int gv_request(gsv_ctx *s, gv_slot *L, const gs_mat *m, int n, size_t chu
         g->foff = m[i].soff; g->len = sb; g->dst = L->moff_s[i]; g->host = m[i].rams;
         if (!m[i].ramc || !m[i].rams) c->host = g->host = NULL;
     }
-    L->chunk = chunk; L->wait_val = L->freed_val; L->err = 0;
+    L->chunk = chunk; L->wait_val = L->freed_val; L->err = 0; L->poison = s->poison;
     L->seq = ++s->seq;
     if (!s->threaded) {            /* one queue only: load inline */
         L->err = gv_load_slot(s, L);
@@ -322,6 +335,23 @@ static gv_slot *gv_victim(gsv_ctx *s, const gv_slot *avoid, int may_wait) {
     if (v) gv_wait_not_req(v);
     return v;
 }
+static gv_slot *gv_victim_keep(gsv_ctx *s, gv_slot *const *keep, int nkeep) {
+    gv_slot *v = NULL;
+    for (int i = 0; i < s->nslots; i++) {
+        gv_slot *L = &s->sl[i]; int kept = 0;
+        for (int k = 0; k < nkeep; k++) kept |= keep[k] == L;
+        if (kept || atomic_load_explicit(&L->state, memory_order_acquire) == SL_REQ) continue;
+        if (atomic_load_explicit(&L->state, memory_order_acquire) == SL_FREE || L->nk == 0) return L;
+        if (!v || L->seq < v->seq) v = L;
+    }
+    return v;
+}
+/* Read-ahead (gsv_set_readahead; only with a copy queue of its own): before sweep cur computes in
+ * slot L, queue the loads of the sweeps that followed it last time, up to nslots - 1, into slots
+ * other than L. Each load's transfer submissions wait on the compute timeline value of the victim's
+ * last use (freed_val), and the compute submission waits on the transfer value that covers its
+ * bytes (landed_val): timeline semaphores only, no new locks or atomics. */
+static void gv_readahead(gsv_ctx *s, int cur, gv_slot *L);
 static int gv_ent_find(gsv_ctx *s, const gs_mat *m, int n, int add) {
     for (int e = 0; e < s->nent; e++) {
         gv_ent *E = &s->ent[e];
@@ -333,6 +363,21 @@ static int gv_ent_find(gsv_ctx *s, const gs_mat *m, int n, int add) {
     gv_ent *E = &s->ent[s->nent]; E->ns = n; E->next = -1;
     for (int i = 0; i < n; i++) { E->m[i] = m[i]; E->m[i].ys = NULL; }
     return s->nent++;
+}
+static void gv_readahead(gsv_ctx *s, int cur, gv_slot *L) {
+    gv_slot *keep[GV_MAXSLOT]; int nkeep = 0; keep[nkeep++] = L;
+    int e = s->ent[cur].next;
+    for (int d = 0; d < s->nslots - 1 && e >= 0 && e != cur; d++) {
+        gv_ent *N = &s->ent[e]; gv_slot *H = NULL;
+        for (int i = 0; i < s->nslots && !H; i++) if (s->sl[i].nk && gv_key_eq(&s->sl[i], N->m, N->ns)) H = &s->sl[i];
+        if (!H) {
+            H = gv_victim_keep(s, keep, nkeep);
+            if (!H || gv_request(s, H, N->m, N->ns, GV_CCAP)) break;
+            s->n_ra++;
+        }
+        keep[nkeep++] = H;
+        e = N->next;
+    }
 }
 /* ---------------- compute ---------------- */
 static int gv_begin(VkCommandBuffer cb) {
@@ -430,6 +475,7 @@ static int gv_sweep_impl(gsv_ctx *s, const gs_mat *mats, int nm, const float *co
             if (cur >= 0 && s->last_ent >= 0) s->ent[s->last_ent].next = cur;
             s->last_ent = cur;
         }
+        if (s->ra && s->threaded && learn && cur >= 0) gv_readahead(s, cur, L);   /* overlap the next loads with this compute */
     }
     gv_buf *bp[GV_MAXM]; size_t co[GV_MAXM], so[GV_MAXM]; int rows[GV_MAXM]; float **ys[GV_MAXM]; int n = 0, j = 0;
     for (int m = 0; m < nm; m++) {
@@ -441,11 +487,19 @@ static int gv_sweep_impl(gsv_ctx *s, const gs_mat *mats, int nm, const float *co
         rows[n] = mats[m].rows; ys[n] = mats[m].ys; n++;
     }
     int r = gv_run(s, n, bp, co, so, rows, ys, cols, xs, nv, canary, L ? L->landed_val : 0);
+    if (L && s->poison && !r) {    /* test only: the used slot is spoiled and forgotten before it is freed */
+        if (gv_begin(s->cb_c)) r = -1;
+        else {
+            vkCmdFillBuffer(s->cb_c, L->buf.b, 0, VK_WHOLE_SIZE, 0x5A5A5A5Au);
+            if (vkEndCommandBuffer(s->cb_c) != VK_SUCCESS || gv_submit(s->qc, s->cb_c, s->tl_c, s->v_c, s->tl_c, &s->v_c) || gv_wait(s, s->tl_c, s->v_c)) r = -1;
+        }
+        L->nk = 0;
+    }
     if (L) L->freed_val = s->v_c;
     if (r) return r;
     s->n_sweeps++;
-    /* prefetch the sweep that came after this one last time (only with a copy queue of its own) */
-    if (s->threaded && learn && cur >= 0 && s->ent[cur].next >= 0) {
+    /* read-ahead off: prefetch the sweep that came after this one last time, after this compute (3671d65) */
+    if (!s->ra && s->threaded && learn && cur >= 0 && s->ent[cur].next >= 0) {
         gv_ent *N = &s->ent[s->ent[cur].next]; int have = 0;
         for (int i = 0; i < s->nslots && !have; i++) have = s->sl[i].nk && gv_key_eq(&s->sl[i], N->m, N->ns);
         if (!have) { gv_slot *V = gv_victim(s, L, 0); if (V) gv_request(s, V, N->m, N->ns, GV_CCAP); }
@@ -652,7 +706,7 @@ int gsv_setup(gsv_ctx **out, const void *pkv, const char *pack_path, int nslots,
 #else
     s->fdd = -1;
 #endif
-    s->fd_ref = -1; s->pk = P; s->last_ent = -1;
+    s->fd_ref = -1; s->pk = P; s->last_ent = -1; s->ra = 1;
     if (gv_open(s, why, wl)) goto fail;
     if (gv_file_open(s, pack_path)) { snprintf(why, wl, "cannot open %s", pack_path); goto fail; }
 
@@ -826,6 +880,16 @@ int gsv_set_dtc(gsv_ctx *s, int on) {
     s->dtc = on; return 0;
 }
 int gsv_get_dtc(const gsv_ctx *s) { return s ? s->dtc : 0; }
+int gsv_set_readahead(gsv_ctx *s, int on) {
+    if (!s || on < 0 || on > 1) return -1;
+    s->ra = on; return 0;
+}
+int gsv_get_readahead(const gsv_ctx *s) { return s ? s->ra : 0; }
+int gsv_test_set_poison(gsv_ctx *s, int on) {
+    if (!s || on < 0 || on > 1) return -1;
+    s->poison = on; return 0;
+}
+long long gsv_test_readahead_count(const gsv_ctx *s) { return s ? s->n_ra : 0; }
 
 int gsv_selftest(gsv_ctx *s, int canary, char *why, size_t wl) {
     /* 1: all 65,536 fp16 patterns against up_h2f */

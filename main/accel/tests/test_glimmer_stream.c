@@ -17,6 +17,12 @@
  *    nv 1 and 3) and lm_head, and a short fuzz, all bit for bit against u8t_row_c / u8t_row of
  *    tools/u8_dtc.h (the engine's Lane 1); and a canary that the Lane 1 and old kernels differ
  *    on the same inputs (they must).
+ * 7. Read-ahead (gs_set_readahead): the same engine-order sweeps (layers 0, 1, 2 streamed, the
+ *    last layer, lm_head; three passes, nv 1, 3, 2) and a random-order fuzz of the same sweeps
+ *    (mispredicted read-ahead) with read-ahead off, on, and on with the poison canary
+ *    (gs_test_set_poison), in the old mode and in DTC Lane 1: every output must be bit-identical
+ *    to the read-ahead-off run of its mode, and read-ahead must have queued loads.
+ *    GS_RA_ONLY=1 runs steps 1 and 7 only (a quick read-ahead check).
  * Exit 0 = every check passed. Prints FNV-1a 64 hashes of the GPU outputs. */
 #define _FILE_OFFSET_BITS 64
 #include <stdio.h>
@@ -92,6 +98,81 @@ static const up_tensor *lt(const up_pack *P, int L, int k) {
     char nm[160]; snprintf(nm, sizeof nm, "model.language_model.layers.%d.%s.weight", L, LM[k]); return up_find(P, nm);
 }
 
+/* 7: one read-ahead run. Outputs are appended to out (cap floats); returns the count, or -1. */
+static long long ra_run(gs_ctx *s, const up_pack *pk, int layers, int fuzz, float *out, long long cap, uint64_t *hash) {
+    static const int grp[4][4] = { { 0, 1, 2, 4 }, { 3, -1, -1, -1 }, { 5, 6, -1, -1 }, { 7, -1, -1, -1 } };
+    int Ls[4] = { 0, 1, 2, layers - 1 };
+    const up_tensor *lm = up_find(pk, "lm_head.weight");
+    uint32_t r = fuzz ? 777u : 4242u; long long n = 0; uint64_t h = 1469598103934665603ull;
+    int steps = fuzz ? 48 : 3 * 17;
+    for (int t = 0; t < steps; t++) {
+        int li, g, nv, islm;
+        if (fuzz) { r = r * 1664525u + 1013904223u; int k = (int)((r >> 8) % 17u); islm = k == 16; li = k / 4; g = k % 4; r = r * 1664525u + 1013904223u; nv = 1 + (int)((r >> 8) % 5u); }
+        else { int k = t % 17, p = t / 17; islm = k == 16; li = k / 4; g = k % 4; nv = p == 0 ? 1 : p == 1 ? 3 : 2; }
+        gs_mat m[4]; int nm = 0; float *y[4][5]; float *x[5]; int cols;
+        if (islm) {
+            if (!lm) continue;
+            m[0].coff = lm->coff; m[0].soff = lm->soff; m[0].rows = (int)lm->rows; m[0].cols = (int)lm->cols; m[0].ramc = NULL; m[0].rams = NULL; nm = 1;
+        } else {
+            for (int i = 0; i < 4 && grp[g][i] >= 0; i++) {
+                const up_tensor *u = lt(pk, Ls[li], grp[g][i]);
+                m[nm].coff = u->coff; m[nm].soff = u->soff; m[nm].rows = (int)u->rows; m[nm].cols = (int)u->cols; m[nm].ramc = NULL; m[nm].rams = NULL; nm++;
+            }
+        }
+        cols = m[0].cols;
+        uint32_t xr = 99991u * (uint32_t)(t + 1) + (fuzz ? 13u : 0u);
+        for (int v = 0; v < nv; v++) {
+            x[v] = malloc((size_t)cols * 4);
+            for (int k = 0; k < cols; k++) { xr = xr * 1664525u + 1013904223u; x[v][k] = ((int)(xr >> 8) - (1 << 23)) / (float)(1 << 23) * 3.0f; }
+        }
+        for (int i = 0; i < nm; i++) { for (int v = 0; v < nv; v++) y[i][v] = malloc((size_t)m[i].rows * 4); m[i].ys = y[i]; }
+        int rc = gs_sweep(s, m, nm, (const float *const *)x, nv);
+        if (rc == -2 && islm) rc = 0;          /* lm_head larger than a slot: the engine keeps its own path */
+        else if (rc) return -1;
+        else for (int i = 0; i < nm; i++) for (int v = 0; v < nv; v++) {
+            h = fnv(h, y[i][v], (size_t)m[i].rows * 4);
+            if (n + m[i].rows <= cap) memcpy(out + n, y[i][v], (size_t)m[i].rows * 4);
+            n += m[i].rows;
+        }
+        for (int i = 0; i < nm; i++) for (int v = 0; v < nv; v++) free(y[i][v]);
+        for (int v = 0; v < nv; v++) free(x[v]);
+    }
+    *hash = h;
+    return n;
+}
+/* 7: all modes; returns failing checks */
+static int ra_section(gs_ctx *s, const up_pack *pk, int layers) {
+    int fails = 0; long long cap = 64ll << 20;   /* 256 MB of floats per stored run */
+    float *ref = malloc((size_t)cap * 4), *cur = malloc((size_t)cap * 4);
+    if (!ref || !cur) { printf("FAIL: read-ahead section: out of memory\n"); return 1; }
+    int dtc0 = gs_get_dtc(s), ra0 = gs_get_readahead(s);
+    if (gs_set_readahead(s, 2) != -1 || gs_set_readahead(NULL, 1) != -1 || ra0 != 1) { printf("FAIL: gs_set_readahead / default (default %d)\n", ra0); fails++; }
+    static const char *const MN[3] = { "off", "on", "on+poison" };
+    for (int dtc = 0; dtc < 2; dtc++) for (int fz = 0; fz < 2; fz++) {
+        long long nref = 0; uint64_t href = 0;
+        for (int mode = 0; mode < 3; mode++) {
+            gs_set_dtc(s, dtc); gs_set_readahead(s, mode > 0);
+            if (gs_test_set_poison(s, mode == 2)) { printf("FAIL: poison canary unavailable (no cuMemsetD8Async)\n"); fails++; continue; }
+            long long sw0, h0, r0, sw1, h1, r1, q0 = gs_test_readahead_count(s), q1;
+            gs_test_counters(s, &sw0, &h0, &r0);
+            uint64_t h = 0; long long n = ra_run(s, pk, layers, fz, mode ? cur : ref, cap, &h);
+            gs_test_counters(s, &sw1, &h1, &r1); q1 = gs_test_readahead_count(s);
+            gs_test_set_poison(s, 0);
+            if (n < 0) { printf("FAIL: read-ahead %s %s %s: gs_sweep error\n", dtc ? "Lane 1" : "fused", fz ? "fuzz" : "sweeps", MN[mode]); fails++; continue; }
+            long long d = 0;
+            if (!mode) { nref = n; href = h; }
+            else { long long m = n < cap ? n : cap; d = n != nref ? -1 : ndiff(ref, cur, (size_t)m); }
+            int qbad = mode ? (q1 - q0 <= 0) : (q1 != q0);
+            printf("read-ahead %-6s %-6s %-9s: %lld outputs, hash %016llx, %lld differ from off, %lld sweeps, %lld prefetch hits, %lld read-ahead loads%s\n",
+                   dtc ? "Lane1" : "fused", fz ? "fuzz" : "sweeps", MN[mode], n, (unsigned long long)h, d, sw1 - sw0, h1 - h0, q1 - q0, qbad ? " <- FAIL (read-ahead count)" : "");
+            if (d != 0 || (mode && h != href) || qbad) fails++;
+        }
+    }
+    gs_set_dtc(s, dtc0); gs_set_readahead(s, 1);
+    free(ref); free(cur);
+    printf("read-ahead section: %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: test_glimmer_stream PACK.nq2 [vram_mb] [fuzz_cases] [seed]\n"); return 2; }
     long long vram = argc > 2 ? atoll(argv[2]) : 2600;
@@ -124,6 +205,12 @@ int main(int argc, char **argv) {
         printf("FAIL gs_setup: %s\n", why); return 1;
     }
     printf("%s\n", gs_describe(s));
+    if (getenv("GS_RA_ONLY") && atoi(getenv("GS_RA_ONLY"))) {
+        fails += ra_section(s, &pk, layers);
+        gs_close(s);
+        printf("%s: %d failing checks (read-ahead only)\n", fails ? "FAIL" : "PASS", fails);
+        return fails ? 1 : 0;
+    }
     /* 2a: canary through gs_selftest on the open context */
     {
         int m = gs_selftest(s, 1, why, sizeof why);
@@ -373,6 +460,7 @@ int main(int argc, char **argv) {
         if (dn <= 0) fails++;
         printf("Lane 1 section: %s\n", fails == f0 ? "PASS" : "FAIL");
     }
+    fails += ra_section(s, &pk, layers);   /* 7 */
     { char rs[300]; gs_reader_stats(s, rs, sizeof rs); printf("%s\n", rs); }
     gs_close(s);
     printf("%s: %d failing checks\n", fails ? "FAIL" : "PASS", fails);
