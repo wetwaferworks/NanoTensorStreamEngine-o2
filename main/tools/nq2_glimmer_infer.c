@@ -154,15 +154,21 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
         size_t L = strlen(nm);
         if (L < 13 || strcmp(nm + L - 12, ".safetensors")) continue;
         snprintf(path, sizeof path, "%s/%s", dir, nm);
+        if (C->nfd >= 64) { snprintf(why, wl, "too many shards"); closedir(d); return -1; }
         int fd = open(path, O_RDONLY);
         if (fd < 0) { snprintf(why, wl, "cannot open %s", path); closedir(d); return -1; }
-        if (C->nfd >= 64) { snprintf(why, wl, "too many shards"); closedir(d); return -1; }
         int fdi = C->nfd;
         C->fds[C->nfd++] = fd;
+        struct stat sb;
+        if (fstat(fd, &sb) || sb.st_size < 8) { snprintf(why, wl, "%s: cannot stat shard", path); closedir(d); return -1; }
+        uint64_t fsize = (uint64_t)sb.st_size;
         uint64_t hlen;
         if (pread(fd, &hlen, 8, 0) != 8) { snprintf(why, wl, "%s: cannot read header length", path); closedir(d); return -1; }
-        uint8_t *base = (uint8_t *)malloc(8 + (size_t)hlen);
+        if (hlen > fsize - 8) { snprintf(why, wl, "%s: header length %llu beyond the file size", path, (unsigned long long)hlen); closedir(d); return -1; }
+        uint8_t *base = (uint8_t *)malloc(8 + (size_t)hlen + 1);
+        if (!base) { snprintf(why, wl, "%s: out of memory", path); closedir(d); return -1; }
         if (pread(fd, base, 8 + (size_t)hlen, 0) != (ssize_t)(8 + (size_t)hlen)) { snprintf(why, wl, "%s: cannot read header", path); free(base); closedir(d); return -1; }
+        base[8 + (size_t)hlen] = 0;   /* the field scans below are unbounded string searches; the terminator keeps them inside the header */
         const char *hp = (const char *)base + 8, *hend = hp + hlen;
         const char *p = hp;
         if (*p == '{') p++;
@@ -171,7 +177,7 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
             if (p >= hend || *p == '}') break;
             char name[128];
             const char *q = js_string(p, name, sizeof name);
-            if (!q) { snprintf(why, wl, "%s: header name parse failed", path); closedir(d); return -1; }
+            if (!q) { snprintf(why, wl, "%s: header name parse failed", path); free(base); closedir(d); return -1; }
             p = js_skip(q);
             if (*p == ':') p++;
             p = js_skip(p);
@@ -185,7 +191,7 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
             const char *fp;
             if ((fp = strstr(p, "\"dtype\"")) && fp < e) {
                 const char *s = strchr(fp + 7, '"');
-                if (s && s < e) { const char *s2 = strchr(s + 1, '"'); size_t dl = (size_t)(s2 - s - 1); if (dl >= sizeof dtype) dl = sizeof dtype - 1; memcpy(dtype, s + 1, dl); dtype[dl] = 0; }
+                if (s && s < e) { const char *s2 = strchr(s + 1, '"'); if (s2) { size_t dl = (size_t)(s2 - s - 1); if (dl >= sizeof dtype) dl = sizeof dtype - 1; memcpy(dtype, s + 1, dl); dtype[dl] = 0; } }
             }
             if ((fp = strstr(p, "\"shape\"")) && fp < e) {
                 const char *s = strchr(fp + 7, '[');
@@ -206,7 +212,9 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
                 if (s && s < e) { long v; if (js_long(s + 1, &v)) { off0 = (uint64_t)v; s = strchr(s, ','); if (s && js_long(s + 1, &v)) { off1 = (uint64_t)v; have = 1; } } }
             }
             if (have && !strcmp(dtype, "BF16")) {
-                if (C->n == C->cap) { C->cap = C->cap ? C->cap * 2 : 1024; C->t = (st_tensor *)realloc(C->t, (size_t)C->cap * sizeof(st_tensor)); }
+                uint32_t er = nshape == 2 ? shape[0] : shape[0], ec = nshape == 2 ? shape[1] : 1;
+                if ((nshape != 1 && nshape != 2) || off1 < off0 || (off1 - off0) / 2 != (uint64_t)er * ec || 8 + hlen + off1 > fsize) { snprintf(why, wl, "%s: tensor %s offsets disagree with its shape or the file size", path, name); free(base); closedir(d); return -1; }
+                if (C->n == C->cap) { int ncap = C->cap ? C->cap * 2 : 1024; st_tensor *nt2 = (st_tensor *)realloc(C->t, (size_t)ncap * sizeof(st_tensor)); if (!nt2) { snprintf(why, wl, "out of memory"); free(base); closedir(d); return -1; } C->t = nt2; C->cap = ncap; }
                 st_tensor *T = &C->t[C->n++];
                 snprintf(T->name, sizeof T->name, "%s", name);
                 T->fd = fdi;
@@ -263,8 +271,8 @@ static void wcache_load(wcache *C, const wmat *W, int r) {
         int bs = (r / brows) * brows;
         if (bs + brows > W->rows) brows = W->rows - bs;
         size_t cb = (size_t)brows * rowbytes, sb = (size_t)brows * ng * 2;
-        if (cb > C->bufcap) { C->buf = (uint8_t *)realloc(C->buf, cb); C->bufcap = cb; }
-        if (sb > C->sbufcap) { C->sbuf = (uint8_t *)realloc(C->sbuf, sb); C->sbufcap = sb; }
+        if (cb > C->bufcap) { uint8_t *nb2 = (uint8_t *)realloc(C->buf, cb); if (!nb2) { fprintf(stderr, "out of memory\n"); exit(1); } C->buf = nb2; C->bufcap = cb; }
+        if (sb > C->sbufcap) { uint8_t *nb2 = (uint8_t *)realloc(C->sbuf, sb); if (!nb2) { fprintf(stderr, "out of memory\n"); exit(1); } C->sbuf = nb2; C->sbufcap = sb; }
         if (pread(W->pfd, C->buf, cb, (off_t)(coff + (uint64_t)bs * rowbytes)) != (ssize_t)cb ||
             pread(W->pfd, C->sbuf, sb, (off_t)(soff + (uint64_t)bs * ng * 2)) != (ssize_t)sb) {
             fprintf(stderr, "pack read failed on %s\n", W->name); exit(1);
@@ -277,7 +285,7 @@ static void wcache_load(wcache *C, const wmat *W, int r) {
         int bs = (r / brows) * brows;
         if (bs + brows > W->rows) brows = W->rows - bs;
         size_t cb = (size_t)brows * rowbytes;
-        if (cb > C->bufcap) { C->buf = (uint8_t *)realloc(C->buf, cb); C->bufcap = cb; }
+        if (cb > C->bufcap) { uint8_t *nb2 = (uint8_t *)realloc(C->buf, cb); if (!nb2) { fprintf(stderr, "out of memory\n"); exit(1); } C->buf = nb2; C->bufcap = cb; }
         if (pread(W->fd, C->buf, cb, (off_t)(W->off + (uint64_t)bs * rowbytes)) != (ssize_t)cb) {
             fprintf(stderr, "checkpoint read failed on %s\n", W->name); exit(1);
         }
@@ -375,6 +383,7 @@ typedef struct { const wmat *W; const float **xs; float **ys; int nv; int r0, r1
 static void *gemm_worker(void *arg) {
     gemm_job *J = (gemm_job *)arg;
     float *row = (float *)malloc((size_t)J->W->cols * sizeof(float));
+    if (!row) { fprintf(stderr, "out of memory\n"); exit(1); }
     wcache C; wcache_init(&C);
     for (int r = J->r0; r < J->r1; r++) {
         wmat_row(&C, J->W, r, row);
@@ -386,16 +395,16 @@ static void *gemm_worker(void *arg) {
 }
 static int g_threads = 4;
 static void gemm(const wmat *W, const float **xs, float **ys, int nv) {
-    int nt = g_threads; if (nt > W->rows) nt = W->rows; if (nt < 1) nt = 1;
+    int nt = g_threads; if (nt > 64) nt = 64; if (nt > W->rows) nt = W->rows; if (nt < 1) nt = 1;
     if (nt == 1) { gemm_job J = { W, xs, ys, nv, 0, W->rows }; gemm_worker(&J); return; }
-    pthread_t th[64]; gemm_job J[64];
+    pthread_t th[64]; gemm_job J[64]; int live[64];
     int per = (W->rows + nt - 1) / nt;
     for (int i = 0; i < nt; i++) {
         J[i].W = W; J[i].xs = xs; J[i].ys = ys; J[i].nv = nv;
         J[i].r0 = i * per; J[i].r1 = J[i].r0 + per; if (J[i].r1 > W->rows) J[i].r1 = W->rows;
-        pthread_create(&th[i], NULL, gemm_worker, &J[i]);
+        live[i] = pthread_create(&th[i], NULL, gemm_worker, &J[i]) == 0;
     }
-    for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    for (int i = 0; i < nt; i++) { if (live[i]) pthread_join(th[i], NULL); else gemm_worker(&J[i]); }
 }
 
 /* ================= model loading ================= */
@@ -403,10 +412,12 @@ static float *load_norm(model *M, const char *name, char *why, size_t wl) {
     const st_tensor *st = st_find(&M->ck, name);
     if (!st || st->count != HID) { snprintf(why, wl, "norm %s missing or wrong size", name); return NULL; }
     uint16_t *raw = (uint16_t *)malloc(HID * sizeof(uint16_t));
+    if (!raw) { snprintf(why, wl, "out of memory"); return NULL; }
     if (pread(M->ck.fds[st->fd], raw, HID * sizeof(uint16_t), (off_t)st->off) != (ssize_t)(HID * sizeof(uint16_t))) {
         snprintf(why, wl, "norm %s read failed", name); free(raw); return NULL;
     }
     float *g = (float *)malloc(HID * sizeof(float));
+    if (!g) { snprintf(why, wl, "out of memory"); free(raw); return NULL; }
     for (int i = 0; i < HID; i++) g[i] = bf2f(raw[i]);
     free(raw);
     return g;
@@ -448,6 +459,7 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
     M->n_pa = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
     M->n_pf = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
     M->n_pff = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
+    if (!M->n_in || !M->n_pa || !M->n_pf || !M->n_pff) { snprintf(why, wl, "out of memory"); return -1; }
     float *tmp;
     for (int L = 0; L < LAYERS; L++) {
         snprintf(nm, sizeof nm, "model.language_model.layers.%d.input_layernorm.weight", L);
@@ -515,6 +527,8 @@ static void prompt_alloc(prompt_t *P, int cap) {
         P->vc[L] = (float *)malloc((size_t)cap * KVDIM * sizeof(float));
     }
     P->logits = (float *)malloc(VOCAB * sizeof(float));
+    if (!P->x || !P->h || !P->h2 || !P->q || !P->attn || !P->gt || !P->kt || !P->vt || !P->g8 || !P->u8 || !P->logits) { fprintf(stderr, "out of memory\n"); exit(1); }
+    for (int L = 0; L < LAYERS; L++) if (!P->kc[L] || !P->vc[L]) { fprintf(stderr, "out of memory\n"); exit(1); }
 }
 static void prompt_free(prompt_t *P) {
     free(P->x); free(P->h); free(P->h2); free(P->q); free(P->attn); free(P->gt);
@@ -541,6 +555,7 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
     const float **xs = (const float **)malloc((size_t)maxv * sizeof(float *));
     float **ys = (float **)malloc((size_t)maxv * sizeof(float *));
     float *scores = (float *)malloc(MAXPOS * sizeof(float));
+    if ((maxv > 0 && (!xs || !ys)) || !scores) { free(xs); free(ys); free(scores); snprintf(why, wl, "out of memory"); return -1; }
     char nm[160];
     (void)nm;
     for (int L = 0; L < LAYERS && L < g_upto; L++) {
@@ -763,6 +778,7 @@ static int forward_pass(model *M, prompt_t *ps, int np, char *why, size_t wl) {
     /* final norm + lm_head for each prompt's last processed position */
     for (int p = 0; p < np; p++) {
         prompt_t *P = &ps[p];
+        if (P->t1 <= P->t0) { free(xs); free(ys); free(scores); snprintf(why, wl, "prompt %d has no positions to process", p); return -1; }
         int t = P->t1 - 1;
         rmsnorm(P->x + (size_t)t * HID, M->n_final, P->h, HID, EPS_PRE);
         const float *xs1[1] = { P->h };
@@ -881,7 +897,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--packdec16") && i + 1 < argc) packd16 = argv[++i];
         else if (!strcmp(a, "--ref") && i + 1 < argc) reffile = argv[++i];
         else if (!strcmp(a, "--dump-ref") && i + 1 < argc) dumpref = argv[++i];
-        else if (!strcmp(a, "--gen") && i + 1 < argc) g_gen = atoi(argv[++i]);
+        else if (!strcmp(a, "--gen") && i + 1 < argc) { long gv = strtol(argv[++i], NULL, 10); g_gen = gv < 0 ? 0 : gv > MAXPOS ? MAXPOS : (int)gv; }
         else if (!strcmp(a, "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
         else if (!strcmp(a, "--qk-scale") && i + 1 < argc) qk = (float)atof(argv[++i]);
         else if (!strcmp(a, "--embed-scale") && i + 1 < argc) g_embed_scale = (float)atof(argv[++i]);
@@ -940,7 +956,8 @@ int main(int argc, char **argv) {
         prompt_t ps[2];
         for (int i = 0; i < 2; i++) {
             prompt_alloc(&ps[i], 64);
-            ps[i].n = gtok_encode(&TK, i ? PB : PA, ps[i].ids, MAXPOS);
+            ps[i].n = gtok_encode(&TK, i ? PB : PA, ps[i].ids, 64);
+            if (ps[i].n < 0) { fprintf(stderr, "encode failed\n"); return 1; }
             ps[i].t0 = 0; ps[i].t1 = ps[i].n;
             embed_positions(&ps[i], 0, ps[i].n);
             printf("debug prompt %d (%d tokens): \"%s\"; last-pos embed RMS %.4f\n",
@@ -954,16 +971,21 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "run") || !strcmp(mode, "runids")) {
         if (!arg) { fprintf(stderr, "%s needs an argument\n", mode); return 2; }
         prompt_t P;
-        int cap = 64 + g_gen + 16;
-        prompt_alloc(&P, cap);
+        int tmpids[MAXPOS]; int tn = 0;
         if (!strcmp(mode, "run")) {
-            P.n = gtok_encode(&TK, arg, P.ids, MAXPOS);
-            if (P.n < 0) { fprintf(stderr, "encode failed\n"); return 1; }
+            tn = gtok_encode(&TK, arg, tmpids, MAXPOS);
+            if (tn < 0) { fprintf(stderr, "encode failed (prompt longer than %d tokens?)\n", MAXPOS); return 1; }
         } else {
-            P.n = 0;
             char *s = (char *)arg, *e;
-            while (*s) { long v = strtol(s, &e, 10); if (e == s) break; P.ids[P.n++] = (int)v; s = (*e == ',') ? e + 1 : e; }
+            while (*s) { long v = strtol(s, &e, 10); if (e == s) break;
+                if (tn >= MAXPOS) { fprintf(stderr, "too many token ids (max %d)\n", MAXPOS); return 1; }
+                if (v < 0 || v >= VOCAB) { fprintf(stderr, "token id %ld out of range [0, %d)\n", v, VOCAB); return 1; }
+                tmpids[tn++] = (int)v; s = (*e == ',') ? e + 1 : e; }
+            if (tn == 0) { fprintf(stderr, "runids needs at least one token id\n"); return 2; }
         }
+        int cap = tn + g_gen + 16;
+        prompt_alloc(&P, cap);
+        memcpy(P.ids, tmpids, (size_t)tn * sizeof(int)); P.n = tn;
         printf("prompt ids (%d):", P.n);
         for (int i = 0; i < P.n; i++) printf(" %d", P.ids[i]);
         printf("\n");
@@ -984,7 +1006,7 @@ int main(int argc, char **argv) {
         int cap = 64;
         for (int i = 0; i < NVAL; i++) {
             prompt_alloc(&base[i], cap);
-            base[i].n = gtok_encode(&TK, VAL_PROMPTS[i], base[i].ids, MAXPOS);
+            base[i].n = gtok_encode(&TK, VAL_PROMPTS[i], base[i].ids, cap);
             if (base[i].n < 0) { fprintf(stderr, "encode failed for prompt %d\n", i); return 1; }
             base[i].t0 = 0; base[i].t1 = base[i].n;
             printf("prompt %d (%d tokens): \"%s\"\n", i, base[i].n, VAL_PROMPTS[i]);

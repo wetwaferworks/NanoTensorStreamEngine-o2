@@ -139,9 +139,9 @@ static int gtok_alpha_to_bytes(const char *utf8, uint8_t *out, int cap) {
     while (*s) {
         uint32_t cp;
         if (*s < 0x80) { cp = *s++; }
-        else if ((*s & 0xE0) == 0xC0) { cp = (*s & 0x1F); s++; cp = (cp << 6) | (*s & 0x3F); s++; }
-        else if ((*s & 0xF0) == 0xE0) { cp = (*s & 0x0F); s++; cp = (cp << 6) | (*s & 0x3F); s++; cp = (cp << 6) | (*s & 0x3F); s++; }
-        else if ((*s & 0xF8) == 0xF0) { cp = (*s & 0x07); s++; for (int i = 0; i < 3; i++) { cp = (cp << 6) | (*s & 0x3F); s++; } }
+        else if ((*s & 0xE0) == 0xC0) { if (!s[1]) return -1; cp = (*s & 0x1F); s++; cp = (cp << 6) | (*s & 0x3F); s++; }
+        else if ((*s & 0xF0) == 0xE0) { if (!s[1] || !s[2]) return -1; cp = (*s & 0x0F); s++; cp = (cp << 6) | (*s & 0x3F); s++; cp = (cp << 6) | (*s & 0x3F); s++; }
+        else if ((*s & 0xF8) == 0xF0) { if (!s[1] || !s[2] || !s[3]) return -1; cp = (*s & 0x07); s++; for (int i = 0; i < 3; i++) { cp = (cp << 6) | (*s & 0x3F); s++; } }
         else return -1;
         if (cp >= 1024 || gtok_u2b[cp] < 0) return -1;
         if (o >= cap) return -1;
@@ -152,7 +152,7 @@ static int gtok_alpha_to_bytes(const char *utf8, uint8_t *out, int cap) {
 
 /* ---------- hash table: byte string -> int ---------- */
 typedef struct { uint8_t *key; int klen; int val; int used; } gtok_ent;
-typedef struct { gtok_ent *e; size_t mask; uint8_t *arena; size_t arena_len, arena_cap; } gtok_map;
+typedef struct { gtok_ent *e; size_t mask; size_t count; uint8_t *arena; size_t arena_len, arena_cap; } gtok_map;
 static uint64_t gtok_hash(const uint8_t *p, int n) {
     uint64_t h = 1469598103934665603ull;
     for (int i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
@@ -160,25 +160,31 @@ static uint64_t gtok_hash(const uint8_t *p, int n) {
 }
 static int gtok_map_init(gtok_map *m, size_t pow2) {
     m->e = (gtok_ent *)calloc(pow2, sizeof(gtok_ent));
-    m->mask = pow2 - 1;
+    m->mask = pow2 - 1; m->count = 0;
     m->arena_cap = 1u << 22; m->arena_len = 0;
     m->arena = (uint8_t *)malloc(m->arena_cap);
     return m->e && m->arena ? 0 : -1;
 }
-static void gtok_map_put(gtok_map *m, const uint8_t *key, int klen, int val) {
+static int gtok_map_put(gtok_map *m, const uint8_t *key, int klen, int val) {
     size_t i = (size_t)gtok_hash(key, klen) & m->mask;
     while (m->e[i].used) {
-        if (m->e[i].klen == klen && !memcmp(m->e[i].key, key, (size_t)klen)) { m->e[i].val = val; return; }
+        if (m->e[i].klen == klen && !memcmp(m->e[i].key, key, (size_t)klen)) { m->e[i].val = val; return 0; }
         i = (i + 1) & m->mask;
     }
+    if (m->count >= (m->mask + 1) - (m->mask + 1) / 8) return -1;   /* never let the table fill: probing a full table never terminates */
     if (m->arena_len + (size_t)klen > m->arena_cap) {
-        m->arena_cap *= 2;
-        m->arena = (uint8_t *)realloc(m->arena, m->arena_cap);
+        size_t ncap = m->arena_cap;
+        while (m->arena_len + (size_t)klen > ncap) ncap *= 2;
+        uint8_t *na = (uint8_t *)realloc(m->arena, ncap);
+        if (!na) return -1;
+        if (na != m->arena) { int64_t d = (int64_t)(na - m->arena); for (size_t j = 0; j <= m->mask; j++) if (m->e[j].used) m->e[j].key += (size_t)d; m->arena = na; }   /* every stored key pointed into the old arena */
+        m->arena_cap = ncap;
     }
     uint8_t *k = m->arena + m->arena_len;
     memcpy(k, key, (size_t)klen);
     m->arena_len += (size_t)klen;
-    m->e[i].key = k; m->e[i].klen = klen; m->e[i].val = val; m->e[i].used = 1;
+    m->e[i].key = k; m->e[i].klen = klen; m->e[i].val = val; m->e[i].used = 1; m->count++;
+    return 0;
 }
 static int gtok_map_get(const gtok_map *m, const uint8_t *key, int klen, int *val) {
     size_t i = (size_t)gtok_hash(key, klen) & m->mask;
@@ -206,6 +212,7 @@ static int gtok_load(gtok *T, const char *path, char *why, size_t wl) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(why, wl, "cannot open %s", path); return -1; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); snprintf(why, wl, "cannot size %s", path); return -1; }
     char *buf = (char *)malloc((size_t)sz + 1);
     if (!buf) { fclose(f); snprintf(why, wl, "out of memory"); return -1; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); snprintf(why, wl, "short read"); return -1; }
@@ -232,9 +239,12 @@ static int gtok_load(gtok *T, const char *path, char *why, size_t wl) {
         while (*p == ' ' || *p == ':') p++;
         long id = strtol(p, (char **)&p, 10);
         if (id < 0 || id >= GTOK_VOCAB) { snprintf(why, wl, "vocab id out of range"); return -1; }
-        gtok_map_put(&T->vocab, bytes, bl, (int)id);
+        { int old; if (gtok_map_get(&T->vocab, bytes, bl, &old)) { snprintf(why, wl, "duplicate vocab key"); return -1; } }
+        if (T->id_bytes[id]) { snprintf(why, wl, "duplicate vocab id %ld", id); return -1; }
+        if (gtok_map_put(&T->vocab, bytes, bl, (int)id)) { snprintf(why, wl, "vocab table full or out of memory"); return -1; }
         /* keep a private copy for decode (arena pointers move on realloc) */
         T->id_bytes[id] = (uint8_t *)malloc((size_t)(bl ? bl : 1));
+        if (!T->id_bytes[id]) { snprintf(why, wl, "out of memory"); return -1; }
         memcpy(T->id_bytes[id], bytes, (size_t)bl);
         T->id_len[id] = bl;
         nv++;
@@ -270,7 +280,7 @@ static int gtok_load(gtok *T, const char *path, char *why, size_t wl) {
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
         if (*p != ']') { snprintf(why, wl, "merge pair not closed"); return -1; }
         p++;
-        gtok_map_put(&T->merges, cat, al + bl2, rank);
+        if (gtok_map_put(&T->merges, cat, al + bl2, rank)) { snprintf(why, wl, "merges table full or out of memory"); return -1; }
         rank++;
     }
     T->n_merges = rank;
