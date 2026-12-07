@@ -7,7 +7,7 @@
 set -e
 cd "$(dirname "$0")"
 CC=${CC:-cc}
-FLAGS="-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64"
+FLAGS="-O2 -std=c99 -ffp-contract=off -Wall -Wextra -D_FILE_OFFSET_BITS=64"
 for t in quantize run audit frameprobe errprobe tensorstat entries \
          hadamard pq additive framed fused correct rpq \
          dc dc-adv logitcmp merge-refine; do
@@ -27,4 +27,6 @@ $CC $FLAGS -o test-merge-refine main/tools/test-merge-refine.c
 (cd main/littlenemo && sh ./build.sh)
 # the plus-one pack tools and their test (build/plusone/)
 sh main/tools/plusone/build-plusone.sh
-echo "built all 24 nq2 tools, test-handshake, test-merge-refine, Little Nemo (main/littlenemo/bin/) and the plus-one tools (build/plusone/)"
+# the live Glimmer engine Tensor Pets and Bolt PCHIE drive (build/glimmer-live/); CPU engine only on Linux for now
+sh main/tools/build-glimmer-live.sh
+echo "built all 24 nq2 tools, test-handshake, test-merge-refine, Little Nemo (main/littlenemo/bin/), the plus-one tools (build/plusone/) and the live Glimmer engine (build/glimmer-live/)"

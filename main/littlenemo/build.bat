@@ -5,7 +5,7 @@ rem inspector, and every test suite, into bin\.
 setlocal
 if not exist bin mkdir bin
 if not exist obj mkdir obj
-set FLAGS=-O2 -std=c99 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -static
+set FLAGS=-O2 -std=c99 -ffp-contract=off -Wall -Wextra -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -static
 rem nn_simd.c alone gets AVX2 codegen (H9): it holds the AVX2
 rem kernel, reached only through a runtime CPUID check and only
 rem when the engine is told --simd. Everything else, nn.c's

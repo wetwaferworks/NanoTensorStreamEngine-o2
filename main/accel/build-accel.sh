@@ -4,7 +4,7 @@
 # Builds only under main/accel/ (main/accel/bin, main/accel/obj); no GPU SDK needed.
 set -e
 CC=${CC:-gcc}
-FLAGS="-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64"
+FLAGS="-O2 -std=c99 -ffp-contract=off -Wall -Wextra -D_FILE_OFFSET_BITS=64"
 SRC="main/accel/src/accel_core.c main/accel/src/accel_cuda.c main/accel/src/accel_opencl.c"
 LIBS="-lm -lpthread -ldl"
 mkdir -p main/accel/bin main/accel/obj

@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 CC=${CC:-gcc}
-FLAGS="-O2 -std=c99 -Wall -Wextra -D_FILE_OFFSET_BITS=64"
+FLAGS="-O2 -std=c99 -ffp-contract=off -Wall -Wextra -D_FILE_OFFSET_BITS=64"
 SRC="src/i8_core.c src/i8_sha256.c src/i8_cuda.c src/i8_vulkan.c"
 LIBS="-lpthread -ldl"
 mkdir -p bin

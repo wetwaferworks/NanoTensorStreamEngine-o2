@@ -11,7 +11,7 @@ rem   nq2-quantize-cpu.exe  the plain build, the same as build.bat's
 rem   test_gq_assign.exe    GPU against CPU search and k-means
 rem   gq_mkfixture.exe      synthetic safetensors for the e2e test
 setlocal
-set FLAGS=-O2 -std=c99 -Wall -Wextra -static -D_FILE_OFFSET_BITS=64
+set FLAGS=-O2 -std=c99 -ffp-contract=off -Wall -Wextra -static -D_FILE_OFFSET_BITS=64
 set OUT=build\gpuquant
 if not exist build mkdir build
 if not exist %OUT% mkdir %OUT%

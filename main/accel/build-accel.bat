@@ -7,7 +7,7 @@ rem No CUDA, OpenCL or Vulkan SDK is needed: the vendor runtimes are
 rem loaded at run time, and the binaries run (on the CPU reference)
 rem on machines with no GPU at all.
 setlocal
-set FLAGS=-O2 -std=c99 -Wall -Wextra -static -D_FILE_OFFSET_BITS=64
+set FLAGS=-O2 -std=c99 -ffp-contract=off -Wall -Wextra -static -D_FILE_OFFSET_BITS=64
 set SRC=main\accel\src\accel_core.c main\accel\src\accel_cuda.c main\accel\src\accel_opencl.c
 if not exist main\accel\bin mkdir main\accel\bin
 if not exist main\accel\obj mkdir main\accel\obj

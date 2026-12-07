@@ -10,7 +10,7 @@ if (-not (Test-Path (Join-Path $Root 'littlenemo\src\engine_gui.c'))) {
 }
 Set-Location $Root
 
-$F = '-O2','-std=c99','-Wall','-Wextra','-static','-D_FILE_OFFSET_BITS=64','-D_POSIX_C_SOURCE=200809L'
+$F = '-O2','-std=c99','-ffp-contract=off','-Wall','-Wextra','-static','-D_FILE_OFFSET_BITS=64','-D_POSIX_C_SOURCE=200809L'
 New-Item -ItemType Directory -Force accel\obj, accel\bin | Out-Null
 
 $python = $null
