@@ -2047,7 +2047,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--codes-in-place")) g_inplace = 1;
         else if (!strcmp(a, "--gpu-stream")) g_gpu_stream = 1;
         else if (!strcmp(a, "--gpu-stream-slots") && i + 1 < argc) g_gs_slots = atoi(argv[++i]);
-        else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = 1;
+        else if (!strcmp(a, "--gpu-stream-canary")) g_gs_canary = g_gsv_canary = 1;
         else if (!strcmp(a, "--gpu-stream-vk")) { g_gpu_stream = 1; g_gs_backend = GSB_VK; }
         else if (!strcmp(a, "--gpu-stream-vk-canary")) g_gsv_canary = 1;
         else if (!strcmp(a, "--gpu-stream-backend") && i + 1 < argc) {
