@@ -501,7 +501,7 @@ static int g_dio_pfd = -1;           /* the pack fd the direct handle belongs to
  * are split between the two by chunk number (--mirror-share N of every 8 go
  * to the mirror), so both drives read at once. Which copy a chunk came from
  * cannot change a result: the bytes are the same. */
-static int g_mirror_share = 6;
+static int g_mirror_share = 1;     /* measured Dec 6: C: 5.9 GB/s, D: 1.5 GB/s, so the slower mirror gets 1 of 8 */
 #ifdef _WIN32
 static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
 /* same size, and the same first and last MiB (the caller hashes whole files) */
