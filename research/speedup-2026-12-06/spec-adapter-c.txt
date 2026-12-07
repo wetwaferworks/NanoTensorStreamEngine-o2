@@ -1,0 +1,105 @@
+@@@OLD
+    /* Every interpretation is a fresh engine process: there is no context or KV cache to
+     * carry over. Counting the reset keeps the duty visible. */
+@@@NEW
+    /* A one-shot engine has no context to carry over. A resident one keeps only a cache whose
+     * use cannot change a reply (see gl_run). Counting the reset keeps the duty visible. */
+@@@OLD
+    if (ok && ids.n > 78) {
+@@@NEW
+    if (ok && ids.n > (size_t)g->prompt_room) {
+@@@OLD
+        if (err) pchie_err_set(err, "glimmer: the chat is %zu tokens, over the engine's 78-token prompt room", ids.n);
+@@@NEW
+        if (err) pchie_err_set(err, "glimmer: the chat is %zu tokens, over the engine's %d-token prompt room", ids.n, g->prompt_room);
+@@@OLD
+    char threads[16], gen[16];
+    snprintf(threads, sizeof threads, "%d", g->threads);
+    snprintf(gen, sizeof gen, "%d", g->max_new);
+    const char *argv[] = {g->engine, "--ckpt", g->ckpt, "--pack", g->pack, "--threads", threads,
+                          "--gen", gen, "runids", (const char *)idstr.data, NULL};
+    pchie_buf_free(&g->last_raw);
+    pchie_buf_init(&g->last_raw);
+    const double t0 = wall_seconds();
+    const int rc = pchie_run_capture(argv, &g->last_raw, err);
+    g->last_seconds = wall_seconds() - t0;
+    pchie_buf_free(&idstr);
+@@@NEW
+    /* The twin: the other hemisphere's adapter, on the same pack, persona and settings. If it
+     * just answered exactly these token ids, a second greedy run could only repeat it. */
+    pchie_glimmer_process *tw = g->twin;
+    g->last_reused = false;
+    if (tw && tw->runs > 0 && !strcmp(tw->pack, g->pack) && !strcmp(tw->persona, g->persona) && !strcmp(tw->ckpt, g->ckpt) &&
+        tw->max_new == g->max_new && tw->last_ids.len == idstr.len && idstr.len &&
+        !memcmp(tw->last_ids.data, idstr.data, idstr.len) && pchie_buf_cstr(&tw->last_reply)) {
+        pchie_buf_free(&idstr);
+        pchie_rec_reading_free(out);
+        pchie_rec_reading_init(out);
+        if (!pchie_buf_append_str(&out->text, pchie_buf_cstr(&tw->last_reply))) return false;
+        pchie_sha256(out->text.data, out->text.len, out->digest);
+        g->last_reused = true;
+        ++g->reused;
+        g->last_seconds = 0;
+        g->last_prefill = 0;
+        g->last_prompt_tokens = tw->last_prompt_tokens;
+        snprintf(g->last_stop, sizeof g->last_stop, "%s", tw->last_stop);
+        return true;
+    }
+    pchie_buf_free(&g->last_raw);
+    pchie_buf_init(&g->last_raw);
+    const double t0 = wall_seconds();
+    const int rc = gl_run(g, (const char *)idstr.data, &g->last_raw, err);
+    g->last_seconds = wall_seconds() - t0;
+    pchie_buf_free(&g->last_ids);
+    pchie_buf_init(&g->last_ids);
+    pchie_buf_append(&g->last_ids, idstr.data, idstr.len);
+    pchie_buf_free(&idstr);
+@@@OLD
+    if (!ok) return false;
+    pchie_sha256(out->text.data, out->text.len, out->digest);
+    return true;
+}
+@@@NEW
+    if (!ok) return false;
+    pchie_sha256(out->text.data, out->text.len, out->digest);
+    pchie_buf_free(&g->last_reply);
+    pchie_buf_init(&g->last_reply);
+    pchie_buf_append_str(&g->last_reply, pchie_buf_cstr(&out->text));
+    return true;
+}
+@@@OLD
+    pchie_glimmer_process *g = self;
+    pchie_buf_free(&g->last_raw);
+    pchie_buf_init(&g->last_raw);
+}
+@@@NEW
+    pchie_glimmer_process *g = self;
+    gl_child_stop(g);
+    pchie_buf_free(&g->last_raw);
+    pchie_buf_init(&g->last_raw);
+    pchie_buf_free(&g->last_ids);
+    pchie_buf_free(&g->last_reply);
+    pchie_buf_free(&g->start_raw);
+}
+@@@OLD
+    snprintf(g->pack, sizeof g->pack, "%s", pack_path);
+    ++g->resets;
+@@@NEW
+    if (g->child_up && strcmp(g->pack, pack_path)) gl_child_stop(g); /* a new pack gets a new engine */
+    snprintf(g->pack, sizeof g->pack, "%s", pack_path);
+    ++g->resets;
+@@@OLD
+    pchie_buf_init(&g->last_raw);
+    return true;
+}
+@@@NEW
+    pchie_buf_init(&g->last_raw);
+    pchie_buf_init(&g->last_ids);
+    pchie_buf_init(&g->last_reply);
+    pchie_buf_init(&g->start_raw);
+    g->prompt_room = 78;
+    g->gpu = -1;
+    g->spec = -1;
+    return true;
+}
+@@@END

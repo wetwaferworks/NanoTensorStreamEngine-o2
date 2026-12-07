@@ -1,0 +1,70 @@
+@@@OLD
+static void *fp_worker(void *arg) {
+    fp_job *J = (fp_job *)arg; fp_thread *T = &g_fp[J->tid]; const fp_plan *P = J->plan;
+@@@NEW
+/* --pin-pcores: workers run on the performance cores only (on this i5-12450H, the
+ * logical processors of its 4 P-cores), one worker per logical processor in a fixed
+ * order, so the slower E-cores do not hold up the end of a sweep. Which thread computes
+ * a row never changes the row's sum: each row's dot product is done start to end by one
+ * thread in the kernel's own order. Idea credit: haschka (pinning cut barrier waits in qe). */
+static int g_pin = 0, g_npcpu = 0;
+static unsigned long long g_pcpu[64];
+static void pin_setup(void) {
+#ifdef _WIN32
+    if (!g_pin) return;
+    DWORD len = 0;
+    GetSystemCpuSetInformation(NULL, 0, &len, GetCurrentProcess(), 0);
+    unsigned char *b = (unsigned char *)malloc(len ? len : 1);
+    int best = -1;
+    if (b && GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)b, len, &len, GetCurrentProcess(), 0)) {
+        for (int pass = 0; pass < 2; pass++)
+            for (DWORD o = 0; o < len;) {
+                PSYSTEM_CPU_SET_INFORMATION s = (PSYSTEM_CPU_SET_INFORMATION)(b + o);
+                if (s->Type == CpuSetInformation && s->CpuSet.Group == 0) {
+                    int ec = s->CpuSet.EfficiencyClass;
+                    if (pass == 0 && ec > best) best = ec;
+                    if (pass == 1 && ec == best && g_npcpu < 64) g_pcpu[g_npcpu++] = 1ull << s->CpuSet.LogicalProcessorIndex;
+                }
+                o += s->Size;
+            }
+    }
+    free(b);
+    printf("pinning: %d performance-core logical processors (efficiency class %d)\n", g_npcpu, best);
+#endif
+}
+static void pin_self(int k) {
+#ifdef _WIN32
+    if (g_pin && g_npcpu > 0) SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)g_pcpu[k % g_npcpu]);
+#else
+    (void)k;
+#endif
+}
+static void *fp_worker(void *arg) {
+    fp_job *J = (fp_job *)arg; fp_thread *T = &g_fp[J->tid]; const fp_plan *P = J->plan;
+    pin_self(J->tid);
+@@@OLD
+    rr_job *J = (rr_job *)arg;
+    int maxcols = 0;
+@@@NEW
+    rr_job *J = (rr_job *)arg;
+    pin_self(atomic_fetch_add_explicit(&J->who, 1, memory_order_relaxed));
+    int maxcols = 0;
+@@@OLD
+typedef struct { const fp_mat *mats; int nm; const float **xs; int nv; atomic_int *next; int bfirst[9]; } rr_job;
+@@@NEW
+typedef struct { const fp_mat *mats; int nm; const float **xs; int nv; atomic_int *next; int bfirst[9]; atomic_int who; } rr_job;
+@@@OLD
+    J.mats = mats; J.nm = nm; J.xs = xs; J.nv = nv; J.next = &nx; J.bfirst[0] = 0;
+@@@NEW
+    J.mats = mats; J.nm = nm; J.xs = xs; J.nv = nv; J.next = &nx; J.bfirst[0] = 0; atomic_init(&J.who, 0);
+@@@OLD
+        else if (!strcmp(a, "--stream")) g_stream = 1;
+@@@NEW
+        else if (!strcmp(a, "--stream")) g_stream = 1;
+        else if (!strcmp(a, "--pin-pcores")) g_pin = 1;
+@@@OLD
+    M.threads = threads; g_threads = threads;
+@@@NEW
+    M.threads = threads; g_threads = threads;
+    pin_setup();
+@@@END

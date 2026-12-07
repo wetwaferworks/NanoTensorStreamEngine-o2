@@ -1,0 +1,12 @@
+@@@OLD
+     * --mirror or --kv gives the original engine exactly its old arguments. */
+    pchie_glimmer_process *both[2] = {&left, &right};
+@@@NEW
+     * --mirror or --kv gives the original engine exactly its old arguments. The original
+     * engine (nq2_glimmer_infer) knows none of them, so with it they are all off. */
+    if (strstr(engine, "nq2_glimmer_infer")) {
+        resident = 0; gpu = 0; spec = 0; stream = 0; prefix_kv = 0;
+        printf("engine: the original nq2_glimmer_infer, so the speed-ups are off (one run per reply, no GPU, no drafts, no KV file)\n");
+    }
+    pchie_glimmer_process *both[2] = {&left, &right};
+@@@END

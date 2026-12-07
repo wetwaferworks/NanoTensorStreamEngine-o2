@@ -1,0 +1,14 @@
+@@@OLD
+    void *child_proc, *child_in, *child_out;
+    bool child_up;
+} pchie_glimmer_process;
+@@@NEW
+    void *child_proc, *child_in, *child_out;
+    bool child_up;
+    /* Streaming: with on_piece set, a resident engine runs with --stream and each kept
+     * token's text is handed to on_piece as it arrives. The "@@tok" lines are not kept
+     * in last_raw, so the reading and the journal are the same with or without it. */
+    void (*on_piece)(void *ctx, const char *text);
+    void *on_piece_ctx;
+} pchie_glimmer_process;
+@@@END

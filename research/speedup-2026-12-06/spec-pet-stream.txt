@@ -1,0 +1,51 @@
+@@@OLD
+static double now_s(void) {
+@@@NEW
+/* Streaming: the left hemisphere's reply is shown as it grows, one piece per kept token,
+ * with the time since the reply started, so the first words appear long before the end. */
+typedef struct { double t0; int pieces; } live_view;
+static double now_s(void);
+static void on_piece(void *ctx, const char *text) {
+    live_view *v = (live_view *)ctx;
+    if (v->pieces++ == 0) printf("  live (first token at %.1f s): ", now_s() - v->t0);
+    fputs(text, stdout);
+    fflush(stdout);
+}
+
+static double now_s(void) {
+@@@OLD
+        else if (!strcmp(a, "--right-own-read")) twin = 0;
+@@@NEW
+        else if (!strcmp(a, "--right-own-read")) twin = 0;
+        else if (!strcmp(a, "--no-stream")) stream = 0;
+@@@OLD
+    int threads = 8, gen = 16, right_read = 1, resident = 1, gpu = 1, spec = 4, reverify = 0, twin = 1;
+@@@NEW
+    int threads = 8, gen = 16, right_read = 1, resident = 1, gpu = 1, spec = 4, reverify = 0, twin = 1, stream = 1;
+@@@OLD
+                        " [--no-gpu] [--one-shot] [--reverify] [--right-own-read]\n");
+@@@NEW
+                        " [--no-gpu] [--one-shot] [--reverify] [--right-own-read] [--no-stream]\n");
+@@@OLD
+    if (twin) right.twin = &left;
+@@@NEW
+    if (twin) right.twin = &left;
+    static live_view lv;
+    if (stream && resident) { left.on_piece = on_piece; left.on_piece_ctx = &lv; }
+@@@OLD
+    pchie_rec_reading_init(&reading);
+    t = now_s();
+    if (!pchie_metacognate_system_sample_pillar(&sys, PCHIE_IV_LEFT, PCHIE_PILLAR_MEMORY, (size_t)-1, &reading, &err))
+        return fail("sample_pillar", &err);
+    const double t_reply = now_s() - t;
+@@@NEW
+    pchie_rec_reading_init(&reading);
+    t = now_s();
+    lv.t0 = t;
+    lv.pieces = 0;
+    if (!pchie_metacognate_system_sample_pillar(&sys, PCHIE_IV_LEFT, PCHIE_PILLAR_MEMORY, (size_t)-1, &reading, &err))
+        return fail("sample_pillar", &err);
+    const double t_reply = now_s() - t;
+    if (lv.pieces) printf("\n  (streamed %d pieces in %.1f s)\n", lv.pieces, t_reply);
+    left.on_piece = NULL;
+@@@END

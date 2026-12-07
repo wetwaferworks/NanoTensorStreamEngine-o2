@@ -1,0 +1,22 @@
+@@@OLD
+    if (kvfile) snprintf(left.kv, sizeof left.kv, "%s", kvfile);
+@@@NEW
+    /* Prefix KV: the keys and values of the fixed persona and earlier turns are kept in
+     * the self folder and reused for the longest matching start of the token ids, so a
+     * reply only prefills what is new. --no-kv turns it off. */
+    if (kvfile) snprintf(left.kv, sizeof left.kv, "%s", kvfile);
+    else if (prefix_kv && self_dir) snprintf(left.kv, sizeof left.kv, "%s/kv-left.bin", self_dir);
+@@@OLD
+        else if (!strcmp(a, "--no-stream")) stream = 0;
+@@@NEW
+        else if (!strcmp(a, "--no-stream")) stream = 0;
+        else if (!strcmp(a, "--no-kv")) prefix_kv = 0;
+@@@OLD
+reverify = 0, twin = 1, stream = 1;
+@@@NEW
+reverify = 0, twin = 1, stream = 1, prefix_kv = 1;
+@@@OLD
+[--right-own-read] [--no-stream]\n");
+@@@NEW
+[--right-own-read] [--no-stream] [--no-kv]\n");
+@@@END

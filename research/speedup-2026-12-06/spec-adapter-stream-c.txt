@@ -1,0 +1,63 @@
+@@@OLD
+static bool gl_read_until_end(HANDLE rd, pchie_buf *out) {
+    char chunk[4096];
+    DWORD got = 0;
+    for (;;) {
+        const char *s = pchie_buf_cstr(out);
+        const size_t n = out->len;
+        if (s && ((n >= 6 && !memcmp(s + n - 6, "@@end\n", 6)) || (n >= 7 && !memcmp(s + n - 7, "@@end\r\n", 7)))) return true;
+        if (!ReadFile(rd, chunk, sizeof chunk, &got, NULL) || got == 0) return false;
+        if (!pchie_buf_append(out, chunk, got)) return false;
+    }
+}
+@@@NEW
+/* "@@tok TEXT" lines go to on_piece (unescaped) and are left out of out. */
+static void gl_piece(const pchie_glimmer_process *g, const char *line, size_t n) {
+    char t[512];
+    size_t k = 0;
+    for (size_t i = 6; i < n && k + 1 < sizeof t; ++i) {
+        char c = line[i];
+        if (c == '\\' && i + 1 < n) {
+            const char e = line[++i];
+            c = e == 'n' ? '\n' : e == 'r' ? '\r' : e;
+        }
+        t[k++] = c;
+    }
+    t[k] = '\0';
+    if (g->on_piece) g->on_piece(g->on_piece_ctx, t);
+}
+static bool gl_read_until_end(const pchie_glimmer_process *g, HANDLE rd, pchie_buf *out) {
+    char chunk[4096], line[8192];
+    size_t ln = 0;
+    DWORD got = 0;
+    for (;;) {
+        if (!ReadFile(rd, chunk, sizeof chunk, &got, NULL) || got == 0) return false;
+        for (DWORD i = 0; i < got; ++i) {
+            if (ln < sizeof line) line[ln] = chunk[i];
+            ++ln;
+            if (chunk[i] != '\n') continue;
+            const size_t n = ln < sizeof line ? ln : sizeof line;
+            ln = 0;
+            if (n >= 6 && !memcmp(line, "@@tok ", 6)) {
+                size_t e = n;
+                while (e > 6 && (line[e - 1] == '\n' || line[e - 1] == '\r')) --e;
+                gl_piece(g, line, e);
+                continue;
+            }
+            if (!pchie_buf_append(out, line, n)) return false;
+            if ((n == 6 && !memcmp(line, "@@end\n", 6)) || (n == 7 && !memcmp(line, "@@end\r\n", 7))) return true;
+        }
+    }
+}
+@@@OLD
+    int n = gl_build_argv(g, argv, threads, gen, spec);
+    argv[n++] = "serve";
+@@@NEW
+    int n = gl_build_argv(g, argv, threads, gen, spec);
+    if (g->on_piece) argv[n++] = "--stream";
+    argv[n++] = "serve";
+@@@OLD
+    if (ok) ok = gl_read_until_end((HANDLE)g->child_out, out);
+@@@NEW
+    if (ok) ok = gl_read_until_end(g, (HANDLE)g->child_out, out);
+@@@END

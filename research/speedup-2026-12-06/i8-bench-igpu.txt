@@ -1,0 +1,32 @@
+# lane cuda: CUDA NVIDIA GeForce RTX 3050 Ti Laptop GPU (sm_86)
+# lane vulkan: Vulkan Intel(R) UHD Graphics [integrated GPU, vendor 0x8086, api 1.4, integer-dot]
+# lane vulkan-plain: Vulkan Intel(R) UHD Graphics [integrated GPU, vendor 0x8086, api 1.4, plain int]
+R	shape	M	N	K	lane	path	kernel_ms	total_ms	GOPS_kernel	GOPS_total	exact_vs_cpu
+R	gemv-4096	4096	1	4096	cuda	cuda dp4a gemv (baseline)	1.564	14.247	21.45	2.36	yes
+R	gemv-4096	4096	1	4096	vulkan	vulkan gemv (baseline), integer-dot	0.844	11.199	39.75	3.00	yes
+R	gemv-4096	4096	1	4096	vulkan-plain	vulkan gemv (baseline), plain int	1.043	3.804	32.18	8.82	yes
+# gemv-4096 result sha256 7f554fe2419de4242b58c87e97bf509d73ff01a4f94d9aabe558c0f4031adecf
+R	gemv-11008x4096	11008	1	4096	cuda	cuda dp4a gemv (baseline)	3.703	47.537	24.36	1.90	yes
+R	gemv-11008x4096	11008	1	4096	vulkan	vulkan gemv (baseline), integer-dot	1.750	20.890	51.52	4.32	yes
+R	gemv-11008x4096	11008	1	4096	vulkan-plain	vulkan gemv (baseline), plain int	1.843	8.611	48.93	10.47	yes
+# gemv-11008x4096 result sha256 a78b29c7043c13da5532b83a03125a07f948c314d799d39822a63ea4e41bc11b
+R	batch2-4096	4096	2	4096	cuda	cuda dp4a gemv int4 x8-col	0.185	12.128	363.30	5.53	yes
+R	batch2-4096	4096	2	4096	vulkan	vulkan gemv (baseline), integer-dot	0.486	10.316	138.14	6.51	yes
+R	batch2-4096	4096	2	4096	vulkan-plain	vulkan gemv (baseline), plain int	0.942	6.291	71.24	10.67	yes
+# batch2-4096 result sha256 df4e80bd6c6e0c58ea78cea9494512e12b59382bbc283259033bee642e251253
+R	batch4-4096	4096	4	4096	cuda	cuda dp4a gemv int4 x8-col	0.203	9.166	662.48	14.64	yes
+R	batch4-4096	4096	4	4096	vulkan	vulkan gemv ivec4 x8-col, integer-dot	1.013	150.752	132.53	0.89	yes
+R	batch4-4096	4096	4	4096	vulkan-plain	vulkan gemv ivec4 x8-col, plain int	1.330	234.411	100.93	0.57	yes
+# batch4-4096 result sha256 68836b911781d1349d44c4f673d31598ffa98db30104bc669aa2894bd2206dd2
+R	batch8-4096	4096	8	4096	cuda	cuda dp4a gemv int4 x8-col	0.243	10.744	1106.35	24.99	yes
+R	batch8-4096	4096	8	4096	vulkan	vulkan gemv ivec4 x8-col, integer-dot	0.919	12.150	292.24	22.09	yes
+R	batch8-4096	4096	8	4096	vulkan-plain	vulkan gemv ivec4 x8-col, plain int	2.338	7.933	114.80	33.84	yes
+# batch8-4096 result sha256 474f4f2a2b050cbc1eee1fa8a0d23539cdb0762f36ba3effb217977b69d521c8
+R	gemm-1024x1024x4096	1024	1024	4096	cuda	cuda dp4a tile 64x64	2.385	11.796	3601.60	728.21	yes
+R	gemm-1024x1024x4096	1024	1024	4096	vulkan	vulkan tile 64x64, integer-dot	10.668	14.099	805.24	609.24	yes
+R	gemm-1024x1024x4096	1024	1024	4096	vulkan-plain	vulkan tile 64x64, plain int	56.302	64.008	152.57	134.20	yes
+# gemm-1024x1024x4096 result sha256 87a0135d2292c715bd49b9682384259cd1f51a00fd52a369df8789a1d13a8ebd
+R	gemm-2048	2048	2048	2048	cuda	cuda dp4a tile 64x64	7.659	38.329	2243.09	448.22	yes
+R	gemm-2048	2048	2048	2048	vulkan	vulkan tile 64x64, integer-dot	22.488	39.076	763.97	439.65	yes
+R	gemm-2048	2048	2048	2048	vulkan-plain	vulkan tile 64x64, plain int	128.093	213.245	134.12	80.56	yes
+# gemm-2048 result sha256 af692e34b660e7c841f5099a6590bf3df31e77500744c530da6b83f18071815d

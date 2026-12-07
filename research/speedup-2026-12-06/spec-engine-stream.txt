@@ -1,0 +1,33 @@
+@@@OLD
+static void add_text(const gtok *T, int id, char *buf, int *nb, size_t cap) {
+    int one[1] = { id }; char tb[64]; gtok_decode(T, one, 1, tb, sizeof tb);
+    size_t l = strlen(tb);
+    if ((size_t)*nb + l < cap - 1) { memcpy(buf + *nb, tb, l); *nb += (int)l; buf[*nb] = 0; }
+}
+@@@NEW
+/* --stream: each kept token's text is also printed at once, as "@@tok TEXT" (newline
+ * written as \n, backslash as \\), so a caller can show the reply while it grows.
+ * It only prints; what is computed, and the final report, are the same either way. */
+static int g_stream = 0;
+static void stream_piece(const char *tb) {
+    fputs("@@tok ", stdout);
+    for (const char *p = tb; *p; p++) {
+        if (*p == '\n') fputs("\\n", stdout);
+        else if (*p == '\r') fputs("\\r", stdout);
+        else if (*p == '\\') fputs("\\\\", stdout);
+        else fputc(*p, stdout);
+    }
+    fputc('\n', stdout); fflush(stdout);
+}
+static void add_text(const gtok *T, int id, char *buf, int *nb, size_t cap) {
+    int one[1] = { id }; char tb[64]; gtok_decode(T, one, 1, tb, sizeof tb);
+    size_t l = strlen(tb);
+    if ((size_t)*nb + l < cap - 1) { memcpy(buf + *nb, tb, l); *nb += (int)l; buf[*nb] = 0; }
+    if (g_stream) stream_piece(tb);
+}
+@@@OLD
+        else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
+@@@NEW
+        else if (!strcmp(a, "--no-ram")) g_ram_mb = 0;
+        else if (!strcmp(a, "--stream")) g_stream = 1;
+@@@END
