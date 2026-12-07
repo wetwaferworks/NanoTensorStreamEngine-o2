@@ -1218,6 +1218,15 @@ static int gsv_engine_setup(model *M, const char *pack) {
     if (gsv_setup(&g_gsv, &M->pk, pack, g_gs_slots, g_gpu_mb, g_gsv_canary, why, sizeof why)) {
         g_gsv = NULL; printf("gpu-stream: Vulkan not used (%s)\n", why); return -1;
     }
+    /* DTC Lane 1 on Vulkan: Seven's integer-arithmetic shader (the product rounded on its own, then the add; 3c458eb).
+     * Set once, before the first sweep, then the self-test checks that lane; a failure is handled like a failed gsv_setup. */
+    if (g_dtc) {
+        if (gsv_set_dtc(g_gsv, 1) || gsv_selftest(g_gsv, 0, why, sizeof why)) {
+            printf("gpu-stream: Vulkan not used (DTC Lane 1 self-test failed: %s)\n", why);
+            gsv_close(g_gsv); g_gsv = NULL; return -1;
+        }
+        printf("gpu-stream: DTC Lane 1 on Vulkan (self-test passed)\n");
+    }
     printf("gpu-stream: %s\n", gsv_describe(g_gsv));
     return 0;
 }
@@ -2129,8 +2138,7 @@ int main(int argc, char **argv) {
             g_dtc = 0;
         }
 #ifdef NQ2_GSTREAM_VK
-        /* The Vulkan shader repeats the fma order only (no Lane 1): never mix it with DTC. */
-        if (g_dtc && g_gsv) { printf("dtc: off for this run (the Vulkan stream driver has no Lane 1 shader yet, so it keeps the fused sequence; --gpu-stream-backend cuda or --no-gpu run DTC)\n"); g_dtc = 0; }
+        /* (Vulkan repeats Lane 1 too since gsv_set_dtc: nothing to force off here.) */
         if (g_gsv) for (int i = 0; i < g_nrrmap; i++) {   /* returns -1 (ignored): the copy goes through the staging ring */
             const up_tensor *u = (const up_tensor *)g_rrmap_ut[i]; size_t ng = u->cols / UP_G;
             gsv_host_register(g_gsv, (void *)g_rrmap_c[i], (size_t)u->rows * ng * up_gbytes(M.pk.bits));
