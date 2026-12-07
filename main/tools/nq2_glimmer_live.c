@@ -450,7 +450,7 @@ static int g_avx2 = 0;
 #endif
 #define FP_CBYTES (FP_CHUNK_BYTES + 16384u)
 #define FP_SBYTES (FP_CHUNK_BYTES / 16u + 16384u)
-typedef struct { int m, r0, n; int pfd; uint64_t caoff, csz, cdelta, clen, saoff, ssz, sdelta, slen; } fp_chunk;
+typedef struct { int m, r0, n; int pfd; int dev; uint64_t caoff, csz, cdelta, clen, saoff, ssz, sdelta, slen; } fp_chunk;
 /* Per-thread read slots: 0 and 1 carry the thread's own pipeline; 2 and 3
  * carry lookahead reads that the main thread requests for the next sweep
  * (alternating by sweep). Windows cancels a thread's reads when it exits,
@@ -463,6 +463,7 @@ typedef struct {
     OVERLAPPED ov[FP_SLOTS][2];
 #endif
     int inflight[FP_SLOTS];
+    int dev[FP_SLOTS];        /* which copy of the pack a slot's read went to */
     int pend_valid[FP_SLOTS];
     fp_chunk pend[FP_SLOTS];
 } fp_thread;
@@ -473,6 +474,28 @@ static unsigned g_sweep = 0;
 static HANDLE g_dio = INVALID_HANDLE_VALUE;
 #endif
 static int g_dio_pfd = -1;           /* the pack fd the direct handle belongs to */
+/* --mirror FILE: a byte-identical copy of the pack on a second drive. Chunks
+ * are split between the two by chunk number (--mirror-share N of every 8 go
+ * to the mirror), so both drives read at once. Which copy a chunk came from
+ * cannot change a result: the bytes are the same. */
+static int g_mirror_share = 6;
+#ifdef _WIN32
+static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
+/* same size, and the same first and last MiB (the caller hashes whole files) */
+static int same_pack_bytes(const char *a, const char *b) {
+    FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb"); int same = fa && fb;
+    static unsigned char ba[1 << 20], bb[1 << 20];
+    if (same) { _fseeki64(fa, 0, SEEK_END); _fseeki64(fb, 0, SEEK_END); same = _ftelli64(fa) == _ftelli64(fb) && _ftelli64(fa) > (2 << 20); }
+    for (int end = 0; same && end < 2; end++) {
+        _fseeki64(fa, end ? -(1 << 20) : 0, end ? SEEK_END : SEEK_SET); _fseeki64(fb, end ? -(1 << 20) : 0, end ? SEEK_END : SEEK_SET);
+        same = fread(ba, 1, sizeof ba, fa) == sizeof ba && fread(bb, 1, sizeof bb, fb) == sizeof bb && !memcmp(ba, bb, sizeof ba);
+    }
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    return same;
+}
+#endif
+
 
 static void *fp_alloc(size_t n) {
 #ifdef _WIN32
@@ -526,6 +549,11 @@ static void fp_plan_chunk(const fp_plan *P, int k, fp_chunk *c) {
     const wmat *W = P->mats[m].W;
     int r0 = (k - P->cfirst[m]) * P->crows[m], nrow = P->crows[m]; if (r0 + nrow > W->rows) nrow = W->rows - r0;
     c->m = m; c->r0 = r0; c->n = nrow; c->pfd = W->pfd;
+    c->dev = 0;
+#ifdef _WIN32
+    if (g_dio2 != INVALID_HANDLE_VALUE && (k & 7) < g_mirror_share) c->dev = 1;
+#endif
+
     int ng = W->cols / UP_G; uint64_t rb = (uint64_t)ng * up_gbytes(W->bits), sb = (uint64_t)ng * 2;
     uint64_t co = W->ut->coff + (uint64_t)r0 * rb, so = W->ut->soff + (uint64_t)r0 * sb;
     c->clen = (uint64_t)nrow * rb; c->slen = (uint64_t)nrow * sb;
@@ -534,31 +562,33 @@ static void fp_plan_chunk(const fp_plan *P, int k, fp_chunk *c) {
 }static long long fp_total(const fp_mat *mats, int nm) { long long t = 0; for (int m = 0; m < nm; m++) t += mats[m].W->rows; return t; }
 static int fp_nthreads(long long total) { int nt = g_threads; if (nt > FP_MAXT) nt = FP_MAXT; if (nt > total) nt = (int)total; return nt < 1 ? 1 : nt; }
 static int fp_same(const fp_chunk *a, const fp_chunk *b) {
-    return a->pfd == b->pfd && a->caoff == b->caoff && a->csz == b->csz && a->saoff == b->saoff && a->ssz == b->ssz;
+    return a->pfd == b->pfd && a->dev == b->dev && a->caoff == b->caoff && a->csz == b->csz && a->saoff == b->saoff && a->ssz == b->ssz;
 }
 #ifdef _WIN32
-static void fp_issue_one(HANDLE ev, OVERLAPPED *ov, uint8_t *buf, uint64_t off, uint64_t sz, const char *name) {
+static void fp_issue_one(HANDLE h, HANDLE ev, OVERLAPPED *ov, uint8_t *buf, uint64_t off, uint64_t sz, const char *name) {
     memset(ov, 0, sizeof *ov); ResetEvent(ev); ov->hEvent = ev;
     ov->Offset = (DWORD)off; ov->OffsetHigh = (DWORD)(off >> 32);
-    if (!ReadFile(g_dio, buf, (DWORD)sz, NULL, ov) && GetLastError() != ERROR_IO_PENDING) {
+    if (!ReadFile(h, buf, (DWORD)sz, NULL, ov) && GetLastError() != ERROR_IO_PENDING) {
         fprintf(stderr, "direct read failed on %s (error %lu)\n", name, (unsigned long)GetLastError()); exit(1);
     }
 }
-static void fp_wait_one(OVERLAPPED *ov, uint64_t need, const char *name) {
+static void fp_wait_one(HANDLE h, OVERLAPPED *ov, uint64_t need, const char *name) {
     DWORD got = 0;
-    if (!GetOverlappedResult(g_dio, ov, &got, TRUE) && GetLastError() != ERROR_HANDLE_EOF) {
+    if (!GetOverlappedResult(h, ov, &got, TRUE) && GetLastError() != ERROR_HANDLE_EOF) {
         fprintf(stderr, "direct read failed on %s (error %lu)\n", name, (unsigned long)GetLastError()); exit(1);
     }
     if ((uint64_t)got < need) { fprintf(stderr, "direct read short on %s\n", name); exit(1); }
 }
 static void fp_issue(fp_thread *T, int sl, const fp_chunk *c, const char *name) {
-    fp_issue_one(T->ev[sl][0], &T->ov[sl][0], T->cbuf[sl], c->caoff, c->csz, name);
-    fp_issue_one(T->ev[sl][1], &T->ov[sl][1], T->sbuf[sl], c->saoff, c->ssz, name);
+    HANDLE h = c->dev ? g_dio2 : g_dio; T->dev[sl] = c->dev;
+    fp_issue_one(h, T->ev[sl][0], &T->ov[sl][0], T->cbuf[sl], c->caoff, c->csz, name);
+    fp_issue_one(h, T->ev[sl][1], &T->ov[sl][1], T->sbuf[sl], c->saoff, c->ssz, name);
     T->inflight[sl] = 1;
 }
 static void fp_wait(fp_thread *T, int sl, const fp_chunk *c, const char *name) {
-    fp_wait_one(&T->ov[sl][0], c ? c->cdelta + c->clen : 0, name);
-    fp_wait_one(&T->ov[sl][1], c ? c->sdelta + c->slen : 0, name);
+    HANDLE h = T->dev[sl] ? g_dio2 : g_dio;
+    fp_wait_one(h, &T->ov[sl][0], c ? c->cdelta + c->clen : 0, name);
+    fp_wait_one(h, &T->ov[sl][1], c ? c->sdelta + c->slen : 0, name);
     T->inflight[sl] = 0;
 }
 #endif
@@ -1283,7 +1313,7 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
 
 int main(int argc, char **argv) {
     const char *ckpt_dir = NULL, *pack = NULL, *pack4 = NULL, *pack6 = NULL, *pack8 = NULL;
-    const char *reffile = NULL, *dumpref = NULL, *dumplogits = NULL, *kvpath = NULL;
+    const char *reffile = NULL, *dumpref = NULL, *dumplogits = NULL, *kvpath = NULL, *mirror = NULL;
     const char *mode = NULL, *arg = NULL;
     float qk = -1; int rope_i = -1, gate_r = -1, threads = 4;
     for (int i = 1; i < argc; i++) {
@@ -1306,6 +1336,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--kv") && i + 1 < argc) kvpath = argv[++i];
         else if (!strcmp(a, "--no-fused")) g_fused = 0;
         else if (!strcmp(a, "--no-direct-io")) g_direct = 0;
+        else if (!strcmp(a, "--mirror") && i + 1 < argc) mirror = argv[++i];
+        else if (!strcmp(a, "--mirror-share") && i + 1 < argc) g_mirror_share = atoi(argv[++i]);
         else if (!strcmp(a, "--no-gpu")) g_gpu = 0;
         else if (!strcmp(a, "--gpu-mb") && i + 1 < argc) g_gpu_mb = atoll(argv[++i]);
         else if (!strcmp(a, "--dump-logits") && i + 1 < argc) dumplogits = argv[++i];
@@ -1353,6 +1385,11 @@ int main(int argc, char **argv) {
     if (g_fused && g_direct && pack && strcmp(mode, "validate")) {
         g_dio = CreateFileA(pack, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
         if (g_dio != INVALID_HANDLE_VALUE) g_dio_pfd = M.pkfd;
+    }
+    if (mirror && g_dio != INVALID_HANDLE_VALUE) {
+        if (!same_pack_bytes(pack, mirror)) printf("mirror: %s does not match the pack (size, first or last MiB); not used\n", mirror);
+        else g_dio2 = CreateFileA(mirror, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
+        if (g_dio2 != INVALID_HANDLE_VALUE) printf("mirror: %s reads %d of every 8 chunks\n", mirror, g_mirror_share);
     }
     int direct_on = g_dio != INVALID_HANDLE_VALUE;
 #else
