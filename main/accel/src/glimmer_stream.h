@@ -77,6 +77,23 @@ int gs_sweep(gs_ctx *s, const gs_mat *mats, int nm, const float *const *xs, int 
  * mismatches (0 = pass) or -1 on an error; why gets a one-line report. */
 int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl);
 
+/* Summation order of the U8 matvec kernels, chosen at run time (default 0).
+ *   0  today's fused order (matches uf_dot and the engine's --no-dtc path):
+ *        part[j] = fma(level, x, part[j]) over a 128-group, level = code - 128.
+ *   1  DTC Lane 1 (matches u8t_row_c in tools/u8_dtc.h and Cortana's
+ *        research/speedup-2026-12-06/DTC-LANE1-SEQUENCE.md):
+ *        part[j] = part[j] + (x * level), the product rounded once, then the add, no fma.
+ * Everything else is the same in both: 8 lanes, acc[j] = fma(scale, part[j], acc[j]) once per
+ * group, then the fixed tree ((a0+a4)+(a2+a6))+((a1+a5)+(a3+a7)). No table is built: mul_rn(x, level)
+ * is bit-equal to the table entry TF[k][c] = x[k] * (float)(c - 128). The setting applies to every
+ * later gs_sweep and gs_selftest (resident matrices of this context too); change it only between
+ * sweeps, from the thread that makes the gs_* calls. gs_set_dtc returns 0, or -1 for a NULL
+ * context or a value other than 0 or 1. A run must not mix lanes: when the engine turns DTC on it
+ * calls gs_set_dtc(s, 1) before the first sweep, and anything else that does U8 dot products on
+ * the GPU (glimmer_resident.c) must use the same lane. */
+int gs_set_dtc(gs_ctx *s, int on);
+int gs_get_dtc(const gs_ctx *s);
+
 /* One line for the engine's start-up report. */
 const char *gs_describe(const gs_ctx *s);
 /* Reader counters (MB from the pack and the mirror, reads, re-syncs, last error) as one line;

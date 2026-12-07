@@ -23,6 +23,7 @@ static void *gs_sym(void *l, const char *n) { return l ? dlsym(l, n) : NULL; }
 static void gs_relax(int *spins) { if (++*spins < 20000) sched_yield(); else { struct timespec t = { 0, 1000000 }; nanosleep(&t, NULL); } }
 #endif
 #include "plusone/u_fused.h"
+#include "u8_dtc.h"
 #ifdef NQ2_GREADER
 #include "glimmer_reader.h"
 #endif
@@ -58,7 +59,14 @@ static const char *gs_src =
 "    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
 "    if (i < 65536u) out[i] = gs_h2f(i);\n"
 "}\n"
-"extern \"C\" __global__ void k_u8dot_h(const unsigned char *codes, const unsigned short *sc, int rows, int cols,\n"
+"#define GS_CAT2(a, b) a##b\n"
+"#define GS_CAT(a, b) GS_CAT2(a, b)\n";
+/* The two matvec kernels, compiled twice into one module by gs_compile: first with
+ * GS_SUF empty and GS_STEP the fused multiply-add (today's sequence, matches uf_dot),
+ * then with GS_SUF _t and GS_STEP a rounded multiply and a rounded add (DTC Lane 1,
+ * matches u8t_row_c in tools/u8_dtc.h: part[j] = part[j] + x * (float)(c - 128)). */
+static const char *gs_src_k =
+"extern \"C\" __global__ void GS_CAT(k_u8dot_h, GS_SUF)(const unsigned char *codes, const unsigned short *sc, int rows, int cols,\n"
 "                                     const float *X, int nv, float *Y) {\n"
 "    int tid = blockIdx.x * blockDim.x + threadIdx.x;\n"
 "    int r = tid >> 3, j = tid & 7, NG = cols >> 7;\n"
@@ -72,7 +80,7 @@ static const char *gs_src =
 "            for (int g = 0; g < NG; g++) {\n"
 "                const unsigned char *qq = row + (size_t)g * 128; const float *xx = x + (size_t)g * 128;\n"
 "                float part = 0.0f;\n"
-"                for (int k = 0; k < 128; k += 8) part = __fmaf_rn((float)((int)qq[k + j] - 128), xx[k + j], part);\n"
+"                for (int k = 0; k < 128; k += 8) part = GS_STEP((float)((int)qq[k + j] - 128), xx[k + j], part);\n"
 "                acc = __fmaf_rn(gs_h2f(s[g]), part, acc);\n"
 "            }\n"
 "        }\n"
@@ -85,7 +93,7 @@ static const char *gs_src =
 "}\n"
 "/* several vectors per pass: each code is loaded once for a tile of up to 8\n"
 "   vectors; every (row, vector) sum runs the same operations in the same order */\n"
-"extern \"C\" __global__ void k_u8dot_hv(const unsigned char *codes, const unsigned short *sc, int rows, int cols,\n"
+"extern \"C\" __global__ void GS_CAT(k_u8dot_hv, GS_SUF)(const unsigned char *codes, const unsigned short *sc, int rows, int cols,\n"
 "                                      const float *X, int nv, float *Y) {\n"
 "    int tid = blockIdx.x * blockDim.x + threadIdx.x;\n"
 "    int r = tid >> 3, j = tid & 7, NG = cols >> 7;\n"
@@ -107,7 +115,7 @@ static const char *gs_src =
 "                for (int k = 0; k < 128; k += 8) {\n"
 "                    float w = (float)((int)qq[k + j] - 128);\n"
 "#pragma unroll\n"
-"                    for (int t = 0; t < 8; t++) if (t < nt) part[t] = __fmaf_rn(w, xx[(size_t)t * cols + k + j], part[t]);\n"
+"                    for (int t = 0; t < 8; t++) if (t < nt) part[t] = GS_STEP(w, xx[(size_t)t * cols + k + j], part[t]);\n"
 "                }\n"
 "                float sg = gs_h2f(s[g]);\n"
 "#pragma unroll\n"
@@ -127,6 +135,9 @@ static const char *gs_src =
 "        }\n"
 "    }\n"
 "}\n";
+
+static const char *gs_lane_f = "#define GS_SUF\n#define GS_STEP(w, x, p) __fmaf_rn(w, x, p)\n";
+static const char *gs_lane_t = "#undef GS_SUF\n#undef GS_STEP\n#define GS_SUF _t\n#define GS_STEP(w, x, p) __fadd_rn(p, __fmul_rn(x, w))\n";
 
 #define GS_KEEP ((size_t)448 << 20)
 #define GS_TV 64                 /* vectors per upload */
@@ -201,6 +212,8 @@ struct gs_ctx {
     gs_api a; void *lcu, *lrtc;
     CUdevice dev; CUcontext ctx; int maj, mnr;
     CUmodule mod, modc; CUfunction f_h, f_hv, f_h2f, fc_h, fc_hv;
+    CUfunction f_t, f_tv, fc_t, fc_tv;         /* DTC Lane 1 kernels (same modules) */
+    int dtc;                                   /* 0 = fma sequence (default), 1 = DTC Lane 1; see gs_set_dtc */
     CUstream copy, comp;
     gs_slot sl[GS_MAXSLOT]; int nslots; size_t slot_bytes; long long seq;
     uint8_t *ring; CUevent ev_ring[GS_RING_N]; int ring_used[GS_RING_N]; int ring_next;
@@ -292,7 +305,13 @@ static int gs_load_api(gs_ctx *s, char *why, size_t wl) {
 /* NVRTC with the 3718e9a options; canary adds -DGS_CANARY (swapped tree). */
 static int gs_compile(gs_ctx *s, int canary, CUmodule *mod, char *why, size_t wl) {
     nvrtcProgram p = NULL;
-    if (s->a.nvrtcCreateProgram(&p, gs_src, "glimmer_stream.cu", 0, NULL, NULL)) { snprintf(why, wl, "nvrtcCreateProgram failed"); return -1; }
+    size_t srcn = strlen(gs_src) + strlen(gs_lane_f) + strlen(gs_src_k) + strlen(gs_lane_t) + strlen(gs_src_k) + 1;
+    char *src = (char *)malloc(srcn);
+    if (!src) { snprintf(why, wl, "out of memory"); return -1; }
+    snprintf(src, srcn, "%s%s%s%s%s", gs_src, gs_lane_f, gs_src_k, gs_lane_t, gs_src_k);
+    int rc_create = s->a.nvrtcCreateProgram(&p, src, "glimmer_stream.cu", 0, NULL, NULL);
+    free(src);
+    if (rc_create) { snprintf(why, wl, "nvrtcCreateProgram failed"); return -1; }
     char arch[64]; snprintf(arch, sizeof arch, "--gpu-architecture=sm_%d%d", s->maj, s->mnr);
     const char *opts[] = { arch, "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DGS_CANARY=1" };
     if (s->a.nvrtcCompileProgram(p, canary ? 6 : 5, opts)) {
@@ -313,7 +332,8 @@ static int gs_compile(gs_ctx *s, int canary, CUmodule *mod, char *why, size_t wl
 static int gs_canary_fns(gs_ctx *s, char *why, size_t wl) {
     if (s->modc) return 0;
     if (gs_compile(s, 1, &s->modc, why, wl)) return -1;
-    if (s->a.cuModuleGetFunction(&s->fc_h, s->modc, "k_u8dot_h") || s->a.cuModuleGetFunction(&s->fc_hv, s->modc, "k_u8dot_hv")) {
+    if (s->a.cuModuleGetFunction(&s->fc_h, s->modc, "k_u8dot_h") || s->a.cuModuleGetFunction(&s->fc_hv, s->modc, "k_u8dot_hv") ||
+        s->a.cuModuleGetFunction(&s->fc_t, s->modc, "k_u8dot_h_t") || s->a.cuModuleGetFunction(&s->fc_tv, s->modc, "k_u8dot_hv_t")) {
         snprintf(why, wl, "canary kernels missing"); return -1;
     }
     return 0;
@@ -646,7 +666,8 @@ static int gs_run(gs_ctx *s, int n, const CUdeviceptr *cp, const CUdeviceptr *sp
     if (!R || nv < 1) return 0;
     int tile = GS_TV; while (tile > 1 && (size_t)tile * R > s->ycap) tile--;
     if ((size_t)tile * R > s->ycap || (size_t)tile * cols > s->xcap) return -2;
-    CUfunction f1 = canary ? s->fc_h : s->f_h, fv = canary ? s->fc_hv : s->f_hv;
+    CUfunction f1 = s->dtc ? (canary ? s->fc_t : s->f_t) : (canary ? s->fc_h : s->f_h);
+    CUfunction fv = s->dtc ? (canary ? s->fc_tv : s->f_tv) : (canary ? s->fc_hv : s->f_hv);
     for (int v0 = 0; v0 < nv; v0 += tile) {
         int k = nv - v0 < tile ? nv - v0 : tile;
         for (int v = 0; v < k; v++) memcpy(s->hx + (size_t)v * cols, xs[v0 + v], (size_t)cols * 4);
@@ -863,7 +884,8 @@ int gs_setup(gs_ctx **out, const void *pkv, const char *pack_path, int nslots, l
     if (s->a.cuDevicePrimaryCtxRetain(&s->ctx, s->dev) || s->a.cuCtxSetCurrent(s->ctx)) { s->ctx = NULL; snprintf(why, wl, "no CUDA context"); goto fail; }
     if (gs_compile(s, 0, &s->mod, why, wl)) goto fail;
     if (s->a.cuModuleGetFunction(&s->f_h, s->mod, "k_u8dot_h") || s->a.cuModuleGetFunction(&s->f_hv, s->mod, "k_u8dot_hv") ||
-        s->a.cuModuleGetFunction(&s->f_h2f, s->mod, "k_h2f_all")) { snprintf(why, wl, "kernels missing"); goto fail; }
+        s->a.cuModuleGetFunction(&s->f_h2f, s->mod, "k_h2f_all") ||
+        s->a.cuModuleGetFunction(&s->f_t, s->mod, "k_u8dot_h_t") || s->a.cuModuleGetFunction(&s->f_tv, s->mod, "k_u8dot_hv_t")) { snprintf(why, wl, "kernels missing"); goto fail; }
     if (canary && gs_canary_fns(s, why, wl)) goto fail;
     if (s->a.cuStreamCreate(&s->copy, 1) || s->a.cuStreamCreate(&s->comp, 1)) { snprintf(why, wl, "no CUDA streams"); goto fail; }
     for (int i = 0; i < GS_RING_N; i++) if (s->a.cuEventCreate(&s->ev_ring[i], 2)) { snprintf(why, wl, "no CUDA events"); goto fail; }
@@ -988,8 +1010,26 @@ void gs_test_counters(const gs_ctx *s, long long *sweeps, long long *hits, long 
 
 /* compare GPU outputs with uf_dot (C and AVX2): returns mismatching values */
 static long long gs_check(const uint8_t *codes, const uint16_t *sc, int rows, int cols, const float *const *xs, int nv,
-                          float *const *yg, int *fr, int *fv, uint32_t *gbits, uint32_t *cbits) {
+                          float *const *yg, int *fr, int *fv, uint32_t *gbits, uint32_t *cbits, int dtc) {
     int ng = cols / UP_G, avx2 = uf_have_avx2(); long long bad = 0;
+    if (dtc) {                                 /* DTC Lane 1: the engine's own u8t_row_c and u8t_row, one table per vector */
+        float *T = (float *)malloc(u8t_floats(cols) * 4);
+        if (!T) return (long long)rows * nv;
+        for (int v = 0; v < nv; v++) {
+            const float *tp[1] = { T }; u8t_build(xs[v], 0, cols, T);
+            for (int r = 0; r < rows; r++) {
+                float o1, o2;
+                u8t_row_c(codes + (size_t)r * cols, sc + (size_t)r * ng, cols, tp, 1, &o1);
+                u8t_row(avx2, codes + (size_t)r * cols, sc + (size_t)r * ng, cols, tp, 1, &o2);
+                if (memcmp(&o1, &yg[v][r], 4) || memcmp(&o2, &yg[v][r], 4)) {
+                    if (!bad) { *fr = r; *fv = v; memcpy(gbits, &yg[v][r], 4); memcpy(cbits, &o1, 4); }
+                    bad++;
+                }
+            }
+        }
+        free(T);
+        return bad;
+    }
     int8_t *q = (int8_t *)malloc((size_t)cols); float *sd = (float *)malloc((size_t)ng * 4), *o1 = (float *)malloc((size_t)nv * 4), *o2 = (float *)malloc((size_t)nv * 4);
     for (int r = 0; r < rows; r++) {
         uf_unpack_row(codes + (size_t)r * cols, sc + (size_t)r * ng, cols, 8, q, sd);
@@ -1005,6 +1045,12 @@ static long long gs_check(const uint8_t *codes, const uint16_t *sc, int rows, in
     free(q); free(sd); free(o1); free(o2);
     return bad;
 }
+
+int gs_set_dtc(gs_ctx *s, int on) {
+    if (!s || on < 0 || on > 1) return -1;
+    s->dtc = on; return 0;
+}
+int gs_get_dtc(const gs_ctx *s) { return s ? s->dtc : 0; }
 
 int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl) {
     if (canary && gs_canary_fns(s, why, wl)) return -1;
@@ -1049,7 +1095,7 @@ int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl) {
                 int r = gs_test_gemv_host(s, cb, sb, rows, cols, (const float *const *)x, nv, y, canary);
                 if (r) { snprintf(why, wl, "self-test: kernel run failed (%d)", r); return -1; }
                 int fr = -1, fv = -1; uint32_t g = 0, c = 0;
-                long long b = gs_check(cb, sb, rows, cols, (const float *const *)x, nv, y, &fr, &fv, &g, &c);
+                long long b = gs_check(cb, sb, rows, cols, (const float *const *)x, nv, y, &fr, &fv, &g, &c, s->dtc);
                 if (b && !edge_bad) { er = fr; ev = fv; eg = g; ec = c; eshape = si == 0 ? "200x6656" : si == 1 ? "64x4096" : si == 2 ? "24x19968" : si == 3 ? "37x128" : "9x256"; }
                 edge_bad += b; edge_n += (long long)rows * nv;
                 for (int v = 0; v < nv; v++) { free(x[v]); free(y[v]); }
@@ -1078,17 +1124,17 @@ int gs_selftest(gs_ctx *s, int canary, char *why, size_t wl) {
             int r = gs_sweep_impl(s, &m, 1, (const float *const *)x, n, canary, 0, 1);
             if (r) { snprintf(why, wl, "self-test: async path failed (%d)", r); return -1; }
             int fr, fv; uint32_t g, c;
-            real_bad += gs_check(cb, sb, rows, cols, (const float *const *)x, n, y, &fr, &fv, &g, &c); real_n += (long long)rows * n;
+            real_bad += gs_check(cb, sb, rows, cols, (const float *const *)x, n, y, &fr, &fv, &g, &c, s->dtc); real_n += (long long)rows * n;
         }
         for (int v = 0; v < nv; v++) { free(x[v]); free(y[v]); }
         free(cb); free(sb);
     }
     long long mis = h2f_bad + edge_bad + real_bad;
     if (mis)
-        snprintf(why, wl, "self-test FAIL%s: fp16 %lld of 65536 differ, edge %lld of %lld differ (first %s row %d vec %d: gpu %08x c %08x), real chunk %lld of %lld differ",
-                 canary ? " (canary tree)" : "", h2f_bad, edge_bad, edge_n, eshape, er, ev, eg, ec, real_bad, real_n);
+        snprintf(why, wl, "self-test FAIL%s%s: fp16 %lld of 65536 differ, edge %lld of %lld differ (first %s row %d vec %d: gpu %08x c %08x), real chunk %lld of %lld differ",
+                 canary ? " (canary tree)" : "", s->dtc ? " [DTC Lane 1]" : "", h2f_bad, edge_bad, edge_n, eshape, er, ev, eg, ec, real_bad, real_n);
     else
-        snprintf(why, wl, "self-test PASS%s: fp16 65536 of 65536 equal, edge %lld outputs equal, real chunk %lld outputs equal (async path)",
-                 canary ? " (canary tree)" : "", edge_n, real_n);
+        snprintf(why, wl, "self-test PASS%s%s: fp16 65536 of 65536 equal, edge %lld outputs equal, real chunk %lld outputs equal (async path)",
+                 canary ? " (canary tree)" : "", s->dtc ? " [DTC Lane 1]" : "", edge_n, real_n);
     return mis > 0x7fffffff ? 0x7fffffff : (int)mis;
 }
