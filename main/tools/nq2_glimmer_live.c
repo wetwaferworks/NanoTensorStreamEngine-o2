@@ -605,7 +605,8 @@ static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
  * 1-in-8 split, identical hashes); --mirror-share N goes back to the fixed split, --mirror-auto 0 too. */
 static atomic_int g_dev1_live;   /* g_mirror_auto itself is declared above, outside _WIN32 */
 
-/* same size, and the same first and last MiB (the caller hashes whole files) */
+/* same size, and the same first and last MiB. A sample, not a proof: nothing hashes the whole files,
+ * so a same-size mirror that differs only in the middle is not caught. */
 static int same_pack_bytes(const char *a, const char *b) {
     FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb"); int same = fa && fb;
     static unsigned char ba[1 << 20], bb[1 << 20];
@@ -2016,11 +2017,14 @@ static void generate(model *M, prompt_t *P, const gtok *T, char *why, size_t wl)
 
 /* The one-line summary of what this run uses, printed once the run has settled it: the stream backend that
  * actually came up, whether Lane 1 survived the pack check and the self-checks, and whether direct I/O opened. */
-static void print_speedups(int gs_on, const char *kvpath, int direct_on, int has_mirror) {
+static void print_speedups(int gs_on, const char *kvpath, int direct_on, int has_mirror, int validate) {
     ntse_speed_settings ss; ntse_speed_defaults(&ss);
-    ss.dtc = g_dtc; ss.readahead = !g_no_readahead; ss.mirror_auto = has_mirror ? g_mirror_auto : 0;
-    ss.cpu_chunk_mb = (int)(g_fp_chunk >> 20); ss.reader_chunk_mb = g_rd_chunk_mb; ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = direct_on;
-    ss.stream = !g_gpu_stream || !g_gpu ? "off" : "cpu-fallback";   /* wanted, but no backend came up */
+    ss.dtc = g_dtc && g_fused;                       /* Lane 1 runs only inside the fused path */
+    ss.readahead = !g_no_readahead && gs_on;         /* read-ahead belongs to the stream drivers */
+    ss.mirror_auto = has_mirror ? g_mirror_auto : 0; /* has_mirror: the mirror passed the pack check */
+    ss.cpu_chunk_mb = (int)(g_fp_chunk >> 20); ss.reader_chunk_mb = g_rd_chunk_mb > 0 ? g_rd_chunk_mb : 16;
+    ss.spec_k = g_spec; ss.fused = g_fused; ss.direct_io = direct_on;
+    ss.stream = validate || !g_gpu_stream || !g_gpu ? "off" : "cpu-fallback";   /* wanted, but no backend came up */
 #ifdef NQ2_GSTREAM
     if (gs_on && g_gs) ss.stream = "cuda";
 #endif
@@ -2148,9 +2152,12 @@ int main(int argc, char **argv) {
         if (g_dio != INVALID_HANDLE_VALUE) g_dio_pfd = M.pkfd;
     }
 
+    if (mirror && pack && !same_pack_bytes(pack, mirror)) {   /* checked once for every reader: a rejected mirror is not used anywhere */
+        printf("mirror: %s does not match the pack (size, first or last MiB); not used\n", mirror);
+        mirror = NULL;
+    }
     if (mirror && g_dio != INVALID_HANDLE_VALUE) {
-        if (!same_pack_bytes(pack, mirror)) printf("mirror: %s does not match the pack (size, first or last MiB); not used\n", mirror);
-        else g_dio2 = CreateFileA(mirror, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
+        g_dio2 = CreateFileA(mirror, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
         if (g_dio2 != INVALID_HANDLE_VALUE) { if (g_mirror_auto) printf("mirror: %s takes a chunk whenever fewer than %d of its reads are in flight (--mirror-auto)\n", mirror, g_mirror_auto); else printf("mirror: %s reads %d of every 8 chunks\n", mirror, g_mirror_share); }
     }
 
@@ -2171,7 +2178,7 @@ int main(int argc, char **argv) {
         g_dtc = 0;
     }
     int gs_on = 0;
-    if (!strcmp(mode, "validate")) print_speedups(0, kvpath, direct_on, mirror != NULL);
+    if (!strcmp(mode, "validate")) print_speedups(0, kvpath, direct_on, mirror != NULL, 1);
     if (strcmp(mode, "validate")) {
 #ifdef NQ2_GREADER
         {   /* settings for the stream driver's reader, read when it opens */
@@ -2228,7 +2235,7 @@ int main(int argc, char **argv) {
                 gr_set_dtc(g_gr, 0); g_dtc = 0;
             } else if (bad == 0) printf("dtc: resident GPU tail on Lane 1 (rows of resident layers match the CPU Lane 1 bit for bit, NaN by class)\n");
         }
-        print_speedups(gs_on, kvpath, direct_on, mirror != NULL);   /* after every choice above is made */
+        print_speedups(gs_on, kvpath, direct_on, mirror != NULL, 0);   /* after every choice above is made */
 #ifdef NQ2_GSTREAM_VK
         /* (Vulkan repeats Lane 1 too since gsv_set_dtc: nothing to force off here.) */
         if (g_gsv) for (int i = 0; i < g_nrrmap; i++) {   /* returns -1 (ignored): the copy goes through the staging ring */
