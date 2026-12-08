@@ -585,6 +585,8 @@ static int g_dio_pfd = -1;           /* the pack fd the direct handle belongs to
  * are split between the two by chunk number (--mirror-share N of every 8 go
  * to the mirror), so both drives read at once. Which copy a chunk came from
  * cannot change a result: the bytes are the same. */
+static int g_mirror_auto = NTSE_DEFAULT_MIRROR_AUTO;   /* --mirror-auto (see below); read on every platform */
+static atomic_llong g_dev_bytes[2];   /* --io-prof: chunk bytes read from the main copy and the mirror (Windows reader) */
 static int g_mirror_share = 1;     /* measured Dec 6: C: 5.9 GB/s, D: 1.5 GB/s, so the slower mirror gets 1 of 8 */
 #ifdef _WIN32
 static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
@@ -594,9 +596,8 @@ static HANDLE g_dio2 = INVALID_HANDLE_VALUE;
  * speeds are right now (heat, other programs). The bytes are the same, so no result changes.
  * On by default at 3 (measured Dec 6, 11:28 PM ET: 8.79 vs 9.49 s per token against the fixed
  * 1-in-8 split, identical hashes); --mirror-share N goes back to the fixed split, --mirror-auto 0 too. */
-static int g_mirror_auto = NTSE_DEFAULT_MIRROR_AUTO;
-static atomic_int g_dev1_live;
-static atomic_llong g_dev_bytes[2];   /* --io-prof: chunk bytes read from the main copy and the mirror */
+static atomic_int g_dev1_live;   /* g_mirror_auto itself is declared above, outside _WIN32 */
+
 /* same size, and the same first and last MiB (the caller hashes whole files) */
 static int same_pack_bytes(const char *a, const char *b) {
     FILE *fa = fopen(a, "rb"), *fb = fopen(b, "rb"); int same = fa && fb;
