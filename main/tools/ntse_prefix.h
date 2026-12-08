@@ -30,6 +30,7 @@
 #include <io.h>
 #else
 #include <unistd.h>
+#include <fcntl.h>
 #endif
 
 /* 64-bit file positions (a state file can pass 2 GiB; long is 32 bits on Windows) */
@@ -91,6 +92,14 @@ static inline int ntse_state_finish(ntse_state_writer *w) {
     if (!MoveFileExA(w->tmp, w->path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { remove(w->tmp); return -1; }
 #else
     if (rename(w->tmp, w->path)) { remove(w->tmp); return -1; }
+    {   /* make the rename itself durable: sync the folder that holds FILE */
+        char dir[4096]; const char *sl = strrchr(w->path, '/');
+        if (!sl) snprintf(dir, sizeof dir, ".");
+        else if (sl == w->path) snprintf(dir, sizeof dir, "/");
+        else snprintf(dir, sizeof dir, "%.*s", (int)(sl - w->path), w->path);
+        int dfd = open(dir, O_RDONLY);
+        if (dfd >= 0) { fsync(dfd); close(dfd); }
+    }
 #endif
     return 0;
 }

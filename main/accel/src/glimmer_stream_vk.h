@@ -49,7 +49,10 @@ void gsv_close(gsv_ctx *s);
 int gsv_host_register(gsv_ctx *s, void *p, size_t n);
 
 /* As gs_sweep: 0, -1 on a Vulkan or read error, -2 when the sweep does not
- * fit a slot or the input buffers (the engine keeps its own path for it). */
+ * fit a slot or the input buffers (the engine keeps its own path for it).
+ * The same caller invariants as gs_sweep apply (slot key, RAM-tier lifetime).
+ * Poison state is per context, and read-ahead is off on single-queue devices,
+ * so the poison-with-read-ahead test mode checks nothing there. */
 int gsv_sweep(gsv_ctx *s, const gs_mat *mats, int nm, const float *const *xs, int nv);
 
 /* As gs_selftest, plus a denormal stress matrix. Returns mismatches (0 =

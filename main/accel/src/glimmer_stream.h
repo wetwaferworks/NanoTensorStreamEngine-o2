@@ -71,7 +71,15 @@ int gs_host_register(gs_ctx *s, void *p, size_t n);
 /* The stream-path matrix-vector entry: for every m with mats[m].ys != NULL,
  * mats[m].ys[v][r] = dot(row r of matrix m, xs[v]) for v < nv. All matrices
  * of one call share the inputs (the same cols). Returns 0, or -1 on a CUDA
- * or read error (the engine stops, as it does for the resident lane). */
+ * or read error. Outputs may then be partly written: the caller must not use
+ * them (the live engine recomputes the whole sweep on the CPU and stops using
+ * the stream driver for the run). */
+/* Invariants the caller keeps (the live engine does):
+ *  - a GPU slot is keyed by (code offset, rows) only, so one code offset names
+ *    one tensor of one pack, and a RAM-tier copy holds the same bytes as the
+ *    pack range it came from;
+ *  - read-ahead keeps RAM-tier host pointers between calls, so RAM-tier
+ *    buffers stay allocated and unchanged for the whole run. */
 int gs_sweep(gs_ctx *s, const gs_mat *mats, int nm, const float *const *xs, int nv);
 
 /* The start-up self-test (gs_setup runs it): all 65,536 fp16 patterns, edge
