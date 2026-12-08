@@ -2,6 +2,10 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-07 (evening): fixes from Elfie's second code review (unreleased)
+
+The review of a7c30b5..2288a68 is in `research/docs/CODE-REVIEW-2026-12-07-evening.md` (no critical findings). Fixed: H1 (`--threads` is 1 to 64, and the non-fused path caps its thread arrays), H2 (token ids outside the vocabulary are refused in `runids` and `serve`), H3 (the DTC lane is part of the KV fingerprint, so KV files saved before this are not reused once), H4 (the NaN exception to GPU bit identity is stated wherever the claim is made), M1 (a Little Nemo U8 pack that is found but does not open is an error), M3 in part (a mirror that fails the pack check is not used by any reader), M4, M5, M6, M7 (the live engine builds on Linux), M8, M10, M14, and L2, L3, L4, L6, L10, L11, L12. Results are unchanged: Lane 1 prefill `6153BDB1CD7510C5` and steps `6144C71A7582F2AE`, `--no-dtc` prefill `931F98C74A1F299D` and steps `56FA30D79DFF3C08`, on CPU, CUDA and Vulkan. Open, waiting on decisions: M2, the rest of M3, M9, M11, M12, M13. The Linux build runs, but its hashes are not the Windows hashes: the logits differ in the last bits (largest difference 3.3e-05, every chosen token the same), most likely from the C library's tanh, exp, sin and cos.
+
 ## 2026-12-07: speed-ups moved into the shared NTSE core, and Elfie's main merged in (unreleased)
 
 Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged.

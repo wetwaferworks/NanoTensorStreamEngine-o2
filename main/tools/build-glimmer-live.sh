@@ -6,7 +6,10 @@
 # Windows; this script builds the CPU engine plus the resident-tail loader (glimmer_resident.c opens the
 # CUDA driver with dlopen at run time and the engine runs on the CPU when there is none). Checked on Linux
 # (WSL) on 2026-12-07.
-# -ffp-contract=off keeps every product and sum rounded on its own, so results are the same on any CPU.
+# -ffp-contract=off keeps every product and sum rounded on its own, so results are the same on any CPU
+# with the same C library. A Linux build does not hash like the Windows build: on 2026-12-07 its logits
+# differed in the last bits (largest difference 3.3e-05 on logits near 17, every chosen token the same),
+# most likely from the C library's tanh, exp, sin and cos.
 # -march=native is the default for speed; set NTSE_MARCH to build for a different machine.
 set -e
 tools=$(cd "$(dirname "$0")" && pwd)
