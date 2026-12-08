@@ -11,6 +11,9 @@
  * exact integer copy of up_h2f, and a multi-vector variant loads each code
  * once for a tile of up to 8 vectors without changing any (row, vector) sum.
  * NVRTC options: --fmad=false --ftz=false --prec-div=true --prec-sqrt=true.
+ * The one exception to "same bits" is NaN: NaN payloads and signs can differ
+ * from the CPU's (and from Vulkan's canonical 0x7FC00000), so NaNs match by
+ * class, not by bit pattern, and hashes match only on NaN-free outputs.
  * No atomics on the GPU; every output is written by exactly one lane.
  *
  * Only the norms, RoPE, attention, softmax, gates, SiLU, soft-cap and argmax

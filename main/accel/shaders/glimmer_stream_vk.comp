@@ -4,6 +4,10 @@
 // 8 lanes, part[j] = fmaf((float)(code-128), x[k+j], part[j]) for k = 0..120
 // step 8 inside each 128-wide group, acc[j] = fmaf(scale_g, part[j], acc[j]),
 // then ((a0+a4)+(a2+a6))+((a1+a5)+(a3+a7)).
+// The one exception is NaN: a NaN result is always the canonical quiet NaN
+// 0x7FC00000, whatever the input payload or sign (CUDA can give 0x7FFFFFFF,
+// x86 0xFFC00000). NaNs match by class, not by bit pattern, so CPU and GPU
+// hashes are identical only while the outputs are NaN-free.
 //
 // How: there is no float arithmetic in this shader at all. Every value is
 // carried as its IEEE-754 binary32 bit pattern in a uint, and the two

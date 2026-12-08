@@ -23,6 +23,8 @@ Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchange
 
 Every switch gives the same results, except `--no-dtc`, which goes back to the fused sequence. That sequence's hashes differ from Lane 1 by design.
 
+GPU results (CUDA stream, Vulkan stream, resident tail) equal the CPU's bit for bit with one exception: NaN. A NaN matches by class, not by bit pattern. The Vulkan shader returns the canonical quiet NaN 0x7FC00000, CUDA can give 0x7FFFFFFF and x86 0xFFC00000, and every comparator treats any NaN as equal to any NaN. So hashes match across backends only while the outputs are NaN-free; a run that produces a NaN can hash differently on CPU, CUDA and Vulkan.
+
 **Shared prefix helpers.** `main/tools/ntse_prefix.h` holds the checksum, the atomic file replace and the rule for how much of a saved prompt a new prompt may reuse. Little Nemo uses it to save and reload the conversation state (Mamba states plus attention KV) between runs.
 
 **Measured, one final before-and-after timing on the workstation (decode, real-world):**

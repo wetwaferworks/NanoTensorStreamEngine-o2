@@ -10,6 +10,7 @@
  * repeats u_fused.h's order exactly: per row, 8 lanes, a fused multiply-add
  * per element, one fused scale multiply-add per group, then the same fixed
  * 8-way reduction, compiled with --fmad=false so nothing else is fused.
+ * NaN results match by class, not by bit pattern.
  *
  * Nothing links against CUDA: nvcuda.dll and NVRTC are loaded at run time.
  * When either is missing, or VRAM is short, gr_open or gr_alloc fail and the

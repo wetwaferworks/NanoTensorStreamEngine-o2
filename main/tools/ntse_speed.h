@@ -21,7 +21,8 @@
  *   fused U-pack kernels                      --no-fused
  *   direct (unbuffered) reads                 --no-direct-io
  *   conversation reuse between runs           --kv FILE gives the file; the engine reuses what it can
- *   Lane 1 summation order is fixed by the format, not a flag: every backend gives the same bits.
+ *   Lane 1 summation order is fixed by the format, not a flag: every backend gives the same bits,
+ *   except NaN: a NaN matches by class, not by bit pattern, so hashes match only on NaN-free outputs.
  * All of them are exact: the same weights, the same math, the same order, so no switch changes a result
  * except --no-dtc (it goes back to the fused sequence, whose hashes differ from Lane 1 by design).
  *

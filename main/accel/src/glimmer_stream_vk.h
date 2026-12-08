@@ -14,7 +14,8 @@
  * uf_dot_c order and bits on any driver, whatever its float modes (no
  * contraction, rounding-mode or denormal-flush question can arise; the
  * build checks the SPIR-V declares no float type). NaN results compare by
- * class. The start-up self-test (fp16 table, edge shapes, a denormal stress
+ * class, not by bit pattern (the shader always returns 0x7FC00000), so hashes
+ * match the CPU's only on NaN-free outputs. The start-up self-test (fp16 table, edge shapes, a denormal stress
  * matrix and a real chunk through the async path) refuses on one differing
  * value, and the engine keeps its existing path (the C fallback).
  *

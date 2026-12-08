@@ -2215,7 +2215,7 @@ int main(int argc, char **argv) {
                 else
                     printf("dtc: off for this run (the resident GPU tail's Lane 1 could not be checked against the CPU)\n");
                 gr_set_dtc(g_gr, 0); g_dtc = 0;
-            } else if (bad == 0) printf("dtc: resident GPU tail on Lane 1 (rows of resident layers match the CPU Lane 1 bit for bit)\n");
+            } else if (bad == 0) printf("dtc: resident GPU tail on Lane 1 (rows of resident layers match the CPU Lane 1 bit for bit, NaN by class)\n");
         }
         print_speedups(gs_on, kvpath, direct_on, mirror != NULL);   /* after every choice above is made */
 #ifdef NQ2_GSTREAM_VK
