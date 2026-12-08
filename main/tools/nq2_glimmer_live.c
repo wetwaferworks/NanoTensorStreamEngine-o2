@@ -2120,6 +2120,7 @@ int main(int argc, char **argv) {
     }
 
     if (threads < 1 || threads > FP_MAXT) { fprintf(stderr, "--threads takes 1 to %d\n", FP_MAXT); return 2; }
+    if (g_gen < 0 || g_gen > MAXPOS) { fprintf(stderr, "--gen takes 0 to %d\n", MAXPOS); return 2; }
     model M;
     if (model_load(&M, ckpt_dir, pack, why, sizeof why)) { fprintf(stderr, "model: %s\n", why); return 1; }
     if (qk > 0) M.qk_scale = qk;
@@ -2263,6 +2264,7 @@ int main(int argc, char **argv) {
             while (*s) {
                 long v = strtol(s, &e, 10); if (e == s) break;
                 if (pn >= MAXPOS) { fprintf(stderr, "prompt longer than %d tokens\n", MAXPOS); return 2; }
+                if (v < 0 || v >= VOCAB) { fprintf(stderr, "token id %ld out of range [0, %d)\n", v, VOCAB); return 2; }
                 pids[pn++] = (int)v; s = (*e == ',') ? e + 1 : e;
             }
         }
@@ -2309,10 +2311,16 @@ int main(int argc, char **argv) {
             if (!strncmp(line, "quit", 4)) break;
             if (strncmp(line, "runids ", 7)) { printf("serve: unknown request\n@@end\n"); fflush(stdout); continue; }
             char *s = line + 7, *e;
-            int gen = (int)strtol(s, &e, 10); s = e; while (*s == ' ') s++;
-            int pn = 0;
-            while (*s && pn < MAXPOS) { long v = strtol(s, &e, 10); if (e == s) break; pids[pn++] = (int)v; s = (*e == ',') ? e + 1 : e; }
-            if (pn < 1 || gen < 0 || pn + gen + 1 > MAXPOS) { printf("serve: bad request (%d prompt ids, gen %d)\n@@end\n", pn, gen); fflush(stdout); continue; }
+            long genl = strtol(s, &e, 10); s = e; while (*s == ' ') s++;
+            int gen = (genl < 0 || genl > MAXPOS) ? -1 : (int)genl;
+            int pn = 0; long badid = 0; int bad = 0;
+            while (*s && pn < MAXPOS) {
+                long v = strtol(s, &e, 10); if (e == s) break;
+                if (v < 0 || v >= VOCAB) { bad = 1; badid = v; break; }
+                pids[pn++] = (int)v; s = (*e == ',') ? e + 1 : e;
+            }
+            if (bad) { printf("serve: bad request (token id %ld out of range [0, %d))\n@@end\n", badid, VOCAB); fflush(stdout); continue; }
+            if (pn < 1 || gen < 0 || pn + gen + 1 > MAXPOS) { printf("serve: bad request (%d prompt ids, gen %ld)\n@@end\n", pn, genl); fflush(stdout); continue; }
             prompt_t P; prompt_alloc(&P, pn + gen + 1);
             P.n = pn; memcpy(P.ids, pids, (size_t)pn * sizeof(int));
             int reuse = 0; const char *from = "none";
