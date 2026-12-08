@@ -193,7 +193,9 @@ int grd_open(grd **out, const char *path, const char *mirror, void *ring, size_t
     r->h[0] = r->h[1] = INVALID_HANDLE_VALUE;
     r->ring = (uint8_t *)ring; r->ring_bytes = ring_bytes & ~(size_t)(GRD_PAGE - 1); r->o = *o;
     if (r->o.qd_mirror < 1) r->o.qd_mirror = 1;
-    r->plan = (grd_seg *)malloc(sizeof *plan * (size_t)nseg); memcpy(r->plan, plan, sizeof *plan * (size_t)nseg); r->nseg = nseg;
+    r->plan = (grd_seg *)malloc(sizeof *plan * (size_t)nseg);
+    if (!r->plan) { snprintf(why, wl, "reader: out of memory"); free(r); return -1; }
+    memcpy(r->plan, plan, sizeof *plan * (size_t)nseg); r->nseg = nseg;
     r->pub_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     r->seek_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     r->port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
