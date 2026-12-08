@@ -392,6 +392,7 @@ static int gv_run(gsv_ctx *s, int n, gv_buf *const *bufs, const size_t *co, cons
     int tile = GV_TV; while (tile > 1 && (size_t)tile * R > s->ycap) tile--;
     if ((size_t)tile * R > s->ycap || (size_t)tile * cols > s->xcap) return -2;
     for (int m = 0; m < n; m++) if (((size_t)rows[m] * 8 + GV_WG - 1) / GV_WG > s->max_groups) return -2;
+    for (int m = 0; m < n; m++) if ((uint64_t)co[m] / 4 > UINT32_MAX || (uint64_t)so[m] / 4 > UINT32_MAX) return -2;   /* push constants are 32-bit word offsets */
     VkPipeline pp = s->dtc ? (canary ? s->p_dotc_t : s->p_dot_t) : (canary ? s->p_dotc : s->p_dot);
     VkCommandBuffer cb = s->cb_c;
     for (int v0 = 0; v0 < nv; v0 += tile) {
@@ -736,6 +737,7 @@ int gsv_setup(gsv_ctx **out, const void *pkv, const char *pack_path, int nslots,
     size_t budget = vram_mb >= 0 ? (size_t)vram_mb << 20 : (s->freeb > GV_KEEP ? s->freeb - GV_KEEP : 0);
     size_t need0 = s->xcap * 4 + s->ycap * 4 + (size_t)nslots * s->slot_bytes;
     if (need0 > budget) { snprintf(why, wl, "VRAM short: %.2f GB needed for slots and buffers, %.2f GB budget", need0 / 1e9, budget / 1e9); goto fail; }
+    if ((VkDeviceSize)s->xcap * 4 > s->max_range || (VkDeviceSize)s->ycap * 4 > s->max_range) { snprintf(why, wl, "activation buffers exceed this device's maxStorageBufferRange"); goto fail; }
     if (gv_buf_make(s, &s->dX, s->xcap * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0) ||
         gv_buf_make(s, &s->dY, s->ycap * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0)) { snprintf(why, wl, "VRAM alloc failed (buffers)"); goto fail; }
     if (gv_buf_make(s, &s->hX, s->xcap * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1) ||

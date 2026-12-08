@@ -196,7 +196,7 @@ size_t gr_bytes(const gr_ctx *g, int h) {
 }
 
 int gr_alloc(gr_ctx *g, int rows, int cols) {
-    if (!g || g->nm >= GR_MAXM || cols % 128) return -1;
+    if (!g || g->nm >= GR_MAXM || rows <= 0 || cols <= 0 || cols % 128) return -1;
     gr_mat *M = &g->m[g->nm];
     size_t cb = (size_t)rows * cols, sb = (size_t)rows * (cols / 128) * 4;
     if (g->cuMemAlloc(&M->codes, cb)) return -1;
@@ -205,6 +205,7 @@ int gr_alloc(gr_ctx *g, int rows, int cols) {
     return g->nm++;
 }
 int gr_upload(gr_ctx *g, int h, int r0, int n, const uint8_t *codes, const float *scales) {
+    if (!g || h < 0 || h >= g->nm || r0 < 0 || n < 0 || n > g->m[h].rows - r0) return -1;
     gr_mat *M = &g->m[h];
     size_t ng = (size_t)(M->cols / 128);
     if (g->cuMemcpyHtoD(M->codes + (size_t)r0 * M->cols, codes, (size_t)n * M->cols)) return -1;
@@ -224,6 +225,7 @@ int gr_set_dtc(gr_ctx *g, int on) {
 }
 
 int gr_gemv(gr_ctx *g, int h, const float *const *xs, int nv, float *const *ys) {
+    if (!g || h < 0 || h >= g->nm || nv < 0) return -1;
     gr_mat *M = &g->m[h];
     for (int v0 = 0; v0 < nv; v0 += GR_MAXV) {
         int n = nv - v0 < GR_MAXV ? nv - v0 : GR_MAXV;
