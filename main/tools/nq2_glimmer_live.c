@@ -1708,8 +1708,9 @@ static void embed_positions(prompt_t *P, int t0, int t1) {
  * --embed-scale, --no-fused, and every norm gain read from the checkpoint. Saved in
  * the KV header (since NTSEKV3/NTSEKV4); a file made under other math is not reused. */
 static uint64_t kv_math_fp(const model *M) {
-    uint64_t h = kv_fnv(1469598103934665603ull, "glimmer-kv-math-1", 17);
-    int32_t sw[3] = { M->rope_interleaved, M->gate_raw, g_fused };
+    uint64_t h = kv_fnv(1469598103934665603ull, "glimmer-kv-math-2", 17);
+    /* Lane 1 (DTC) and the fused sequence write different K/V bits, so the lane in use is part of the math */
+    int32_t sw[4] = { M->rope_interleaved, M->gate_raw, g_fused, g_fused && g_dtc };
     h = kv_fnv(h, &M->qk_scale, sizeof M->qk_scale); h = kv_fnv(h, &g_embed_scale, sizeof g_embed_scale); h = kv_fnv(h, sw, sizeof sw);
     const size_t nl = (size_t)LAYERS * HID * sizeof(float);
     h = kv_fnv(h, M->n_in, nl); h = kv_fnv(h, M->n_pa, nl); h = kv_fnv(h, M->n_pf, nl); h = kv_fnv(h, M->n_pff, nl);
@@ -1743,7 +1744,7 @@ static int kv_load(const char *path, const model *M, prompt_t *P) {
         || n < 1 || n > MAXPOS) goto done;
     const size_t lb = (size_t)n * KVDIM * 4;
     if ((unsigned long long)sz != 40 + (unsigned long long)n * 4 + (unsigned long long)LAYERS * 2 * lb + 8) goto done;
-    if (fp != kv_math_fp(M)) { printf("kv: %s was made under other math settings (qk-scale, rope, gate, embed-scale, fused, or norm gains); not used\n", path); goto done; }
+    if (fp != kv_math_fp(M)) { printf("kv: %s was made under other math settings (qk-scale, rope, gate, embed-scale, fused, dtc, or norm gains); not used\n", path); goto done; }
     ids = (int32_t *)malloc((size_t)n * 4); lay = (uint8_t *)malloc(lb);
     if (!ids || !lay || fread(ids, 4, (size_t)n, f) != (size_t)n) goto done;
     h = kv_fnv(kv_fnv(1469598103934665603ull, head, 40), ids, (size_t)n * 4);
