@@ -56,3 +56,13 @@ build-*.log
 scan-*.tmp
 scan-*.txt
 data/
+
+# Raw run data stays private (JD, 2026-12-07): run logs, run outputs, engine-run dumps
+*.err
+*.out
+*.bin
+*.partial
+*.done
+research/readahead-2026-12-07/engine-runs/
+research/dtc-battery-seven-2026-12-07/results-*/runs/
+research/keyes-io-2026-12-06/runs/
