@@ -645,7 +645,7 @@ static void fp_init_all(void) {
     g_fp_ready = 1;
 }
 static int fp_usable(const wmat *W) {
-    return g_fused && W->ut && uf_ok(W->cols) && (size_t)(W->cols / UP_G) * up_gbytes(W->bits) <= g_fp_chunk;
+    return g_fused && W->ut && uf_ok(W->cols) && uf_bits_ok(W->bits) && (size_t)(W->cols / UP_G) * up_gbytes(W->bits) <= g_fp_chunk;
 }
 
 typedef struct { const wmat *W; float **ys; } fp_mat;

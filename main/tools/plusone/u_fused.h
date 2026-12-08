@@ -23,6 +23,9 @@
 #endif
 
 static inline int uf_ok(int cols) { return cols > 0 && cols % UP_G == 0; }
+/* The unpack below is exact only for 4, 6 and 8 bits: wider codes do not fit int8_t and would wrap.
+ * Callers that take the width from a pack header check this before using the fused path. */
+static inline int uf_bits_ok(int b) { return b == 4 || b == 6 || b == 8; }
 
 /* Unpack one row to centered int8 codes (code - 2^(b-1)) and fp32 group scales. */
 static inline void uf_unpack_row(const uint8_t *codes, const uint16_t *scales, int cols, int b, int8_t *q, float *sd) {
