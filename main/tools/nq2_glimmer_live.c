@@ -1823,7 +1823,7 @@ static int kv_load_sealed(const char *path, const model *M, prompt_t *P) {
     size_t per = (size_t)nb * blkb + (size_t)(n - nb * KVS_B) * KVDIM * 4;
     size_t need = 44 + (size_t)(n > 0 ? n : 0) * 4 + (size_t)LAYERS * 2 * per + 8;
     if (memcmp(buf, "NTSEKV4", 8) || gen != want || hdr[0] != (M->have_pack ? M->pk.bits : 16) || hdr[2] != LAYERS || hdr[3] != KVDIM
-        || (bits != 4 && bits != 8) || n < 1 || n > MAXPOS || (size_t)sz != need || fp != kv_math_fp(M)) goto done;
+        || bits != g_kv_seal || n < 1 || n > MAXPOS || (size_t)sz != need || fp != kv_math_fp(M)) goto done;
     memcpy(&h, buf + need - 8, 8);
     if (kv_fnv(1469598103934665603ull, buf, need - 8) != h) goto done;
     const int32_t *ids = (const int32_t *)(buf + 44);
@@ -2131,13 +2131,16 @@ int main(int argc, char **argv) {
     M.threads = threads; g_threads = threads;
     pin_setup();
     g_avx2 = uf_have_avx2();
+    if (g_kv_seal != 0 && g_kv_seal != 4 && g_kv_seal != 8) { fprintf(stderr, "--kv-seal takes 4 or 8\n"); return 2; }
+    if (g_spec > SPEC_MAX) g_spec = SPEC_MAX;
+    if (g_spec < 0) g_spec = 0;
+    if (g_mirror_share < 0 || g_mirror_share > 8) { fprintf(stderr, "--mirror-share takes 0 to 8\n"); return 2; }
 #ifdef _WIN32
     if (g_fused && g_direct && pack && strcmp(mode, "validate")) {
         g_dio = CreateFileA(pack, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
         if (g_dio != INVALID_HANDLE_VALUE) g_dio_pfd = M.pkfd;
     }
-    if (g_kv_seal != 0 && g_kv_seal != 4 && g_kv_seal != 8) { fprintf(stderr, "--kv-seal takes 4 or 8\n"); return 2; }
-    if (g_spec > SPEC_MAX) g_spec = SPEC_MAX;
+
     if (mirror && g_dio != INVALID_HANDLE_VALUE) {
         if (!same_pack_bytes(pack, mirror)) printf("mirror: %s does not match the pack (size, first or last MiB); not used\n", mirror);
         else g_dio2 = CreateFileA(mirror, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
