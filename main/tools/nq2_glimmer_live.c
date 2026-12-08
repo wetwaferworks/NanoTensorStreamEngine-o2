@@ -169,7 +169,7 @@ static const char *js_string(const char *p, char *out, size_t cap) {
         if (o + 1 < cap) out[o++] = c;
     }
     if (*p != '"') return NULL;
-    out[o] = 0; return p + 1;
+    out[o] = 0; return *p == '"' ? p + 1 : NULL;   /* an unterminated string is a parse failure */
 }
 static int js_long(const char *p, long long *v) { char *e; *v = strtoll(p, &e, 10); return e != p; }
 
@@ -191,8 +191,11 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
         C->fds[C->nfd++] = fd;
         uint64_t hlen;
         if (pread(fd, &hlen, 8, 0) != 8) { snprintf(why, wl, "%s: cannot read header length", path); closedir(d); return -1; }
-        uint8_t *base = (uint8_t *)malloc(8 + (size_t)hlen);
+        if (hlen > (1ull << 30)) { snprintf(why, wl, "%s: header length %llu is not plausible", path, (unsigned long long)hlen); closedir(d); return -1; }
+        uint8_t *base = (uint8_t *)malloc(8 + (size_t)hlen + 1);
+        if (!base) { snprintf(why, wl, "%s: out of memory for the header", path); closedir(d); return -1; }
         if (pread(fd, base, 8 + (size_t)hlen, 0) != (ssize_t)(8 + (size_t)hlen)) { snprintf(why, wl, "%s: cannot read header", path); free(base); closedir(d); return -1; }
+        base[8 + hlen] = 0;   /* the string scans below stop at the end of the header */
         const char *hp = (const char *)base + 8, *hend = hp + hlen;
         const char *p = hp;
         if (*p == '{') p++;
@@ -201,11 +204,15 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
             if (p >= hend || *p == '}') break;
             char name[128];
             const char *q = js_string(p, name, sizeof name);
-            if (!q) { snprintf(why, wl, "%s: header name parse failed", path); closedir(d); return -1; }
+            if (!q) { snprintf(why, wl, "%s: header name parse failed", path); free(base); closedir(d); return -1; }
             p = js_skip(q);
             if (*p == ':') p++;
             p = js_skip(p);
-            if (*p != '{') continue;
+            if (*p != '{') {   /* a value that is not a tensor entry (a string, a number): step over it */
+                if (*p == '"') { char skip[8]; const char *q2 = js_string(p, skip, sizeof skip); if (!q2 || q2 <= p) break; p = q2; }
+                else while (p < hend && *p && *p != ',' && *p != '}') p++;
+                continue;
+            }
             /* find this entry's closing brace (no nested objects inside) */
             const char *e = p; int depth = 0;
             while (e < hend) { if (*e == '{') depth++; else if (*e == '}') { depth--; if (!depth) break; } e++; }
@@ -215,7 +222,7 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
             const char *fp;
             if ((fp = strstr(p, "\"dtype\"")) && fp < e) {
                 const char *s = strchr(fp + 7, '"');
-                if (s && s < e) { const char *s2 = strchr(s + 1, '"'); size_t dl = (size_t)(s2 - s - 1); if (dl >= sizeof dtype) dl = sizeof dtype - 1; memcpy(dtype, s + 1, dl); dtype[dl] = 0; }
+                if (s && s < e) { const char *s2 = strchr(s + 1, '"'); if (!s2 || s2 > e) s2 = s + 1; size_t dl = (size_t)(s2 - s - 1); if (dl >= sizeof dtype) dl = sizeof dtype - 1; memcpy(dtype, s + 1, dl); dtype[dl] = 0; }
             }
             if ((fp = strstr(p, "\"shape\"")) && fp < e) {
                 const char *s = strchr(fp + 7, '[');
@@ -236,7 +243,7 @@ static int ckpt_open(ckpt *C, const char *dir, char *why, size_t wl) {
                 if (s && s < e) { long long v; if (js_long(s + 1, &v)) { off0 = (uint64_t)v; s = strchr(s, ','); if (s && js_long(s + 1, &v)) { off1 = (uint64_t)v; have = 1; } } }
             }
             if (have && !strcmp(dtype, "BF16")) {
-                if (C->n == C->cap) { C->cap = C->cap ? C->cap * 2 : 1024; C->t = (st_tensor *)realloc(C->t, (size_t)C->cap * sizeof(st_tensor)); }
+                if (C->n == C->cap) { C->cap = C->cap ? C->cap * 2 : 1024; st_tensor *nt2 = (st_tensor *)realloc(C->t, (size_t)C->cap * sizeof(st_tensor)); if (!nt2) { snprintf(why, wl, "out of memory"); free(base); closedir(d); return -1; } C->t = nt2; }
                 st_tensor *T = &C->t[C->n++];
                 snprintf(T->name, sizeof T->name, "%s", name);
                 T->fd = fdi;
