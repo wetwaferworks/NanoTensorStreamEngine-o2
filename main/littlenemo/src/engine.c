@@ -11,7 +11,8 @@
  * The layer matrices run from a U8 pack (nn_u8.h, the Glimmer engine's Lane 1 kernel) whenever one is
  * found: --u8-pack FILE names it, otherwise nemo9b-u8.nq2 in the folder <model>-nanotensor beside the
  * model's folder (D:/models/nemotron-nano-9b-v2/original -> D:/models/nemotron-nano-9b-v2-nanotensor/).
- * --no-u8 keeps the bf16 weights. With no pack found the engine says so on stderr and runs bf16.
+ * --no-u8 keeps the bf16 weights. With no pack found the engine says so on stderr and runs bf16;
+ * a pack that is found but does not open (truncated or malformed) is an error.
  * (The GBS figure in telemetry is still the bf16 estimate.)
  *
  * --state FILE keeps the conversation between runs: the Mamba and attention state is
@@ -737,6 +738,13 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "nemo-engine: cannot use the U8 pack: %s\n", why);
                 return 1;
             } else {
+                /* only a missing pack falls back to bf16; one that is there but will not open is an error */
+                FILE *probe = fopen(pp, "rb");
+                if (probe) {
+                    fclose(probe);
+                    fprintf(stderr, "nemo-engine: cannot use the U8 pack %s: %s (use --no-u8 to run bf16)\n", pp, why);
+                    return 1;
+                }
                 fprintf(stderr, "nemo-engine: no U8 pack at %s; running bf16\n", pp);
             }
         }
