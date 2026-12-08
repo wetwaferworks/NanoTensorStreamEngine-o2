@@ -471,12 +471,13 @@ static void *gemm_worker(void *arg) {
     free(row);
     return NULL;
 }
+#define FP_MAXT 64   /* the most worker threads any path uses; --threads is checked against it */
 static int g_threads = 4;
 /* the original decode-then-dot path (kept as is; --no-fused uses it everywhere) */
 static void gemm_orig(const wmat *W, const float **xs, float **ys, int nv) {
-    int nt = g_threads; if (nt > W->rows) nt = W->rows; if (nt < 1) nt = 1;
+    int nt = g_threads; if (nt > FP_MAXT) nt = FP_MAXT; if (nt > W->rows) nt = W->rows; if (nt < 1) nt = 1;
     if (nt == 1) { gemm_job J = { W, xs, ys, nv, 0, W->rows }; gemm_worker(&J); return; }
-    pthread_t th[64]; gemm_job J[64];
+    pthread_t th[FP_MAXT]; gemm_job J[FP_MAXT];
     int per = (W->rows + nt - 1) / nt;
     for (int i = 0; i < nt; i++) {
         J[i].W = W; J[i].xs = xs; J[i].ys = ys; J[i].nv = nv;
@@ -536,7 +537,6 @@ static int g_tab_live = 0;                                   /* tables of this s
 #define DTC_TAB_MAX ((size_t)1 << 28)                        /* floats: 1 GiB of tables at most; more vectors are split */
 static int g_direct = NTSE_DEFAULT_DIRECT_IO;
 static int g_avx2 = 0;
-#define FP_MAXT 64
 /* One CPU-path read is g_fp_chunk bytes of rows; two are in flight per thread. 16 MB by default: Keyes
  * measured 8.13 s/token against 12.20 with 4 MB on Dec 7, same hashes (the drive and the mirror both
  * serve larger requests faster). --cpu-chunk-mb N sets it (4 gives the old size); a build can still
@@ -2119,6 +2119,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (threads < 1 || threads > FP_MAXT) { fprintf(stderr, "--threads takes 1 to %d\n", FP_MAXT); return 2; }
     model M;
     if (model_load(&M, ckpt_dir, pack, why, sizeof why)) { fprintf(stderr, "model: %s\n", why); return 1; }
     if (qk > 0) M.qk_scale = qk;
