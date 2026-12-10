@@ -1,0 +1,86 @@
+tabmin: C=4096 RMAX=64 groups of 128
+ENTRY-PROBE bits=8
+  entries probed 20000200; shared-base implied: max ulp 2, differing 1197829 (5.99%); addition-chain: max ulp 2, differing 3422936 (17.11%)
+WIDTH bits=8 NP=2 NC=199  V0 relL2 vs fp64 2.033e-07
+CORRECT bits=8 (vs V0: ndiff of 64, max abs diff; relL2 vs fp64)
+  V1-shared-scale    ndiff  49  maxabsdiff 1.526e-05  relL2-fp64 2.044e-07
+  V2-horner          ndiff  49  maxabsdiff 1.526e-05  relL2-fp64 2.044e-07
+  V3-addchain        ndiff  49  maxabsdiff 1.526e-05  relL2-fp64 2.085e-07
+  V4-zeroelim        ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.033e-07
+  V5-bases           ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.033e-07
+  V6-sign-addsub     ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.033e-07
+  V7-transposed      ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.033e-07
+  V8-fp16            ndiff  64  maxabsdiff 1.203e-02  relL2-fp64 1.846e-04
+  V9-runtime-extract ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.033e-07
+  V10-planes         ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.033e-07
+  FX-fixedpoint      ndiff  54  maxabsdiff 1.144e-05  relL2-fp64 3.363e-08
+TIMING bits=8 (median of 9, rdtsc)
+  V0   build    12.51 cyc/act | apply cyc/weight R=1   4.09 R=8   4.09 R=64   4.23 | sweep(R=64)    1160715 cyc
+  V1   build     4.71 cyc/act | apply cyc/weight R=1   4.08 R=8   4.08 R=64   3.84 | sweep(R=64)    1025910 cyc
+  V2   build     4.71 cyc/act | apply cyc/weight R=1   2.93 R=8   3.30 R=64   3.09 | sweep(R=64)     829290 cyc
+  V3   build    14.11 cyc/act | apply cyc/weight R=1   4.09 R=8   4.09 R=64   4.64 | sweep(R=64)    1273935 cyc
+  V4   build    16.81 cyc/act | apply cyc/weight R=1   4.66 R=8   8.23 R=64  22.24 | sweep(R=64)    5899905 cyc
+  V5   build     2.37 cyc/act | apply cyc/weight R=1   3.54 R=8   3.53 R=64   3.49 | sweep(R=64)     924015 cyc
+  V7   build   200.75 cyc/act | apply cyc/weight R=1   5.78 R=8   6.13 R=64   6.23 | sweep(R=64)    2454915 cyc
+  V8   build   185.19 cyc/act | apply cyc/weight R=1  29.39 R=8  30.53 R=64 120.49 | sweep(R=64)   32343825 cyc
+  FX   build     4.69 cyc/act | apply cyc/weight R=1   1.70 R=8   1.69 R=64   1.74 | sweep(R=64)     475815 cyc
+  V6   build (V0)      | apply cyc/weight R=1   7.84 R=8  16.87 R=64  48.16
+  V9   build (V0)      | apply cyc/weight R=1  27.10 R=8  32.58 R=64  67.02
+  V10  build (V0)      | apply cyc/weight R=1   2.61 R=8   2.60 R=64   2.82
+ENTRY-PROBE bits=12
+  entries probed 30000300; shared-base implied: max ulp 2, differing 2827030 (9.42%); addition-chain: max ulp 2, differing 5285535 (17.62%)
+WIDTH bits=12 NP=3 NC=1999  V0 relL2 vs fp64 2.157e-07
+CORRECT bits=12 (vs V0: ndiff of 64, max abs diff; relL2 vs fp64)
+  V1-shared-scale    ndiff  54  maxabsdiff 1.526e-05  relL2-fp64 2.289e-07
+  V2-horner          ndiff  54  maxabsdiff 1.144e-05  relL2-fp64 2.280e-07
+  V3-addchain        ndiff  50  maxabsdiff 1.526e-05  relL2-fp64 2.624e-07
+  V4-zeroelim        ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.157e-07
+  V5-bases           ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.157e-07
+  V6-sign-addsub     ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.157e-07
+  V7-transposed      ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.157e-07
+  V8-fp16            ndiff  64  maxabsdiff 1.124e-02  relL2-fp64 1.577e-04
+  V9-runtime-extract ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.157e-07
+  V10-planes         ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 2.157e-07
+  FX-fixedpoint      ndiff  58  maxabsdiff 1.526e-05  relL2-fp64 2.970e-08
+TIMING bits=12 (median of 9, rdtsc)
+  V0   build    18.72 cyc/act | apply cyc/weight R=1   7.99 R=8   8.06 R=64  14.66 | sweep(R=64)    3919995 cyc
+  V1   build     4.70 cyc/act | apply cyc/weight R=1   6.42 R=8   6.43 R=64   7.78 | sweep(R=64)    2058210 cyc
+  V2   build     4.71 cyc/act | apply cyc/weight R=1   5.81 R=8   5.81 R=64  10.11 | sweep(R=64)    2669445 cyc
+  V3   build    21.42 cyc/act | apply cyc/weight R=1   8.01 R=8   7.99 R=64   9.66 | sweep(R=64)    2619060 cyc
+  V4   build    26.00 cyc/act | apply cyc/weight R=1   7.72 R=8  16.70 R=64  38.50 | sweep(R=64)   10198995 cyc
+  V5   build     2.56 cyc/act | apply cyc/weight R=1   5.87 R=8   6.45 R=64   6.11 | sweep(R=64)    1611945 cyc
+  V7   build   882.54 cyc/act | apply cyc/weight R=1  11.86 R=8  12.40 R=64  29.37 | sweep(R=64)   11312775 cyc
+  V8   build   312.49 cyc/act | apply cyc/weight R=1  49.45 R=8  52.94 R=64 496.73 | sweep(R=64)  131493810 cyc
+  FX   build     7.46 cyc/act | apply cyc/weight R=1   6.30 R=8   7.58 R=64  13.58 | sweep(R=64)    3590430 cyc
+  V6   build (V0)      | apply cyc/weight R=1   7.21 R=8  18.74 R=64  66.76
+  V9   build (V0)      | apply cyc/weight R=1  18.19 R=8  23.79 R=64  80.50
+  V10  build (V0)      | apply cyc/weight R=1   3.65 R=8   3.67 R=64   5.05
+ENTRY-PROBE bits=16
+  entries probed 40000400; shared-base implied: max ulp 2, differing 4487421 (11.22%); addition-chain: max ulp 2, differing 7180248 (17.95%)
+WIDTH bits=16 NP=4 NC=19999  V0 relL2 vs fp64 1.802e-07
+CORRECT bits=16 (vs V0: ndiff of 64, max abs diff; relL2 vs fp64)
+  V1-shared-scale    ndiff  54  maxabsdiff 1.335e-05  relL2-fp64 2.402e-07
+  V2-horner          ndiff  49  maxabsdiff 1.335e-05  relL2-fp64 2.021e-07
+  V3-addchain        ndiff  49  maxabsdiff 1.240e-05  relL2-fp64 2.159e-07
+  V4-zeroelim        ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 1.802e-07
+  V5-bases           ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 1.802e-07
+  V6-sign-addsub     ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 1.802e-07
+  V7-transposed      ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 1.802e-07
+  V8-fp16            ndiff  64  maxabsdiff 9.083e-03  relL2-fp64 1.690e-04
+  V9-runtime-extract ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 1.802e-07
+  V10-planes         ndiff   0  maxabsdiff 0.000e+00  relL2-fp64 1.802e-07
+  FX-fixedpoint      ndiff  52  maxabsdiff 1.144e-05  relL2-fp64 3.008e-08
+TIMING bits=16 (median of 9, rdtsc)
+  V0   build    26.52 cyc/act | apply cyc/weight R=1   7.54 R=8   7.48 R=64   8.41 | sweep(R=64)    2314305 cyc
+  V1   build     5.47 cyc/act | apply cyc/weight R=1   6.07 R=8   6.08 R=64   6.48 | sweep(R=64)    1720155 cyc
+  V2   build     4.71 cyc/act | apply cyc/weight R=1   6.21 R=8   6.21 R=64   6.48 | sweep(R=64)    1718220 cyc
+  V3   build    26.64 cyc/act | apply cyc/weight R=1   7.57 R=8   7.54 R=64  14.38 | sweep(R=64)    3879645 cyc
+  V4   build    34.95 cyc/act | apply cyc/weight R=1   9.53 R=8  19.99 R=64  23.75 | sweep(R=64)    6370380 cyc
+  V5   build     3.14 cyc/act | apply cyc/weight R=1   6.19 R=8   6.19 R=64   7.91 | sweep(R=64)    2086620 cyc
+  V7   build  1015.84 cyc/act | apply cyc/weight R=1  17.04 R=8  17.76 R=64  19.36 | sweep(R=64)    9236190 cyc
+  V8   build   402.05 cyc/act | apply cyc/weight R=1  65.86 R=8  68.52 R=64  69.58 | sweep(R=64)   19887600 cyc
+  FX   build     6.60 cyc/act | apply cyc/weight R=1   2.14 R=8   2.14 R=64   2.38 | sweep(R=64)     649890 cyc
+  V6   build (V0)      | apply cyc/weight R=1   9.57 R=8  17.75 R=64  21.75
+  V9   build (V0)      | apply cyc/weight R=1  21.07 R=8  25.58 R=64  27.62
+  V10  build (V0)      | apply cyc/weight R=1   4.58 R=8   4.72 R=64   4.91
+sink -38861.331439555

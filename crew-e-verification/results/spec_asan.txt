@@ -1,0 +1,70 @@
+== Part A: up_f2h / up_h2f exhaustive over all 65536 half patterns ==
+NOTE: NaN half patterns: 2046 of 65536; up_h2f maps them to NaN, up_f2h canonicalizes any NaN to s|0x7e00 (payload not preserved)
+  f16 rounding max rel err: normal range 0.00048852 (tight bound 2^-11/(1-2^-11) = 0.00048852, attained just below a binade top), subnormal range 0.999512, overall 0.999512
+NOTE: subnormal-scale f16 rel err reaches 0.9995: relative scale error is NOT bounded by ~2^-11 near underflow
+== Part B: UDEC8 scalar encode/decode, all 256 byte codes ==
+NOTE: udec_decode(c) is the correctly rounded fp32 of the exact decimal (c-99)/10 for all 256 codes, valid and invalid alike
+NOTE: codes 199..255 (57 codes) decode linearly to 10.0..15.6, outside the +-9.9 range; udec_decode performs no validation; digit view on them returns 10..15 (outside the documented 0..9)
+NOTE: encode vs double-product model: 50 mismatches in 40001 samples (first at v=-9.85) - the implementation rounds the fp32 product v*10.f, not the exact product
+NOTE: udec_encode(NaN) = 0 (count -99: the !(v >= -9.9f) guard sends NaN to -9.9)
+NOTE: udec_encode(+Inf) = 198, udec_encode(-Inf) = 0, udec_encode(1e30f) = 198, udec_encode(-1e30f) = 0
+NOTE: udec_add_t saturates at +-99 for every code (incl. invalid) and every dt incl. INT_MIN/INT_MAX: 2816 pairs tested
+== Part C: UDEC12 put/get, all 1999 valid counts, all field codes ==
+NOTE: a zeroed UDEC12 group buffer reads back as code 0 in every slot, i.e. count -999 (value -9.99 x sd), NOT zero counts: the zero count is code 999. udec12_put ORs bits in, so the quantizer's memset is load-bearing
+NOTE: udec12_put overwrite test: put(0xabc) then put(0x123) at k=5 without clearing reads back 0xbbf (bitwise OR accumulation), not 0x123
+NOTE: UDEC12 invalid code 1999 decodes via udec12_decode_row (sd=1) to 10, far outside +-9.99: decode_row performs no code validation
+NOTE: ud_check_tensor refusal for code 1999: "t group 0 weight 0: code 1999 outside the UDEC12 range 0..1998"
+NOTE: UDEC12 invalid code 2000 decodes via udec12_decode_row (sd=1) to 10.01, far outside +-9.99: decode_row performs no code validation
+NOTE: UDEC12 invalid code 3000 decodes via udec12_decode_row (sd=1) to 20.01, far outside +-9.99: decode_row performs no code validation
+NOTE: UDEC12 invalid code 4095 decodes via udec12_decode_row (sd=1) to 30.96, far outside +-9.99: decode_row performs no code validation
+== Part D: UDEC16 put/get, all 19999 valid counts, invalid codes ==
+NOTE: udec16_put assigns bytes (overwrite-safe, no memset needed); udec12_put ORs (memset required). The two widths have different buffer contracts
+NOTE: UDEC16 invalid code 19999 decodes via udec16_decode_row (sd=1) to 100, outside +-99.99: no validation in decode
+NOTE: UDEC16 invalid code 32768 decodes via udec16_decode_row (sd=1) to 227.69, outside +-99.99: no validation in decode
+NOTE: UDEC16 invalid code 65535 decodes via udec16_decode_row (sd=1) to 555.36, outside +-99.99: no validation in decode
+== Part E (UDEC8): grouped quantize/decode ==
+  sd=1 grid: 199 counts, max |decode - exact decimal| = 5.722e-06 steps (bound 0.5 + fp32 slop), decode != input float for 38 counts
+NOTE: UDEC8 at sd=1: decode(count) = fl32(count * fl32(1/10)); 1/10 is not binary-exact, so decoded values carry up to 5.722e-06 steps of pure representation error even with a perfect scale
+NOTE: UDEC8 rounding: rintf ties-to-even on exact ties (verified above); decimal .x5 inputs are NOT ties in fp32 (0.05f is slightly above 0.05) and round by their binary value
+  random rows (200 x 128, Gaussian sigma 0.05, seed 0x452821e638d01377): max error 0.5000 steps (in-range weights), 0.0000 steps across 0 clamped near-max weights
+NOTE: UDEC8 all-zero group stores scale f16(1.0) (not 0) with every code the zero code; scale 0 is reserved for the underflow case
+  underflow threshold: smallest group max with nonzero f16 scale = 2.9504301e-07 (vmax * 2^-25 = 2.9504298e-07, ratio 1.0000)
+NOTE: UDEC8 group with max 2.9209258e-07 (just below threshold) is stored as scale 0 + all zero codes and decodes to all zeros: every weight in the group is silently zeroed
+== Part E (UDEC12): grouped quantize/decode ==
+  sd=1 grid: 1999 counts, max |decode - exact decimal| = 6.866e-05 steps (bound 0.5 + fp32 slop), decode != input float for 546 counts
+NOTE: UDEC12 at sd=1: decode(count) = fl32(count * fl32(1/100)); 1/100 is not binary-exact, so decoded values carry up to 6.866e-05 steps of pure representation error even with a perfect scale
+NOTE: UDEC12 rounding: rintf ties-to-even on exact ties (verified above); decimal .x5 inputs are NOT ties in fp32 (0.05f is slightly above 0.05) and round by their binary value
+  random rows (200 x 128, Gaussian sigma 0.05, seed 0x452821e638d01377): max error 0.5000 steps (in-range weights), 0.0000 steps across 0 clamped near-max weights
+NOTE: UDEC12 all-zero group stores scale f16(1.0) (not 0) with every code the zero code; scale 0 is reserved for the underflow case
+  underflow threshold: smallest group max with nonzero f16 scale = 2.9772522e-07 (vmax * 2^-25 = 2.9772519e-07, ratio 1.0000)
+NOTE: UDEC12 group with max 2.9474796e-07 (just below threshold) is stored as scale 0 + all zero codes and decodes to all zeros: every weight in the group is silently zeroed
+== Part E (UDEC16): grouped quantize/decode ==
+  sd=1 grid: 19999 counts, max |decode - exact decimal| = 0.0005798 steps (bound 0.5 + fp32 slop), decode != input float for 5338 counts
+NOTE: UDEC16 at sd=1: decode(count) = fl32(count * fl32(1/100)); 1/100 is not binary-exact, so decoded values carry up to 0.0005798 steps of pure representation error even with a perfect scale
+NOTE: UDEC16 rounding: rintf ties-to-even on exact ties (verified above); decimal .x5 inputs are NOT ties in fp32 (0.05f is slightly above 0.05) and round by their binary value
+  random rows (200 x 128, Gaussian sigma 0.05, seed 0x452821e638d01377): max error 0.5004 steps (in-range weights), 4.0618 steps across 96 clamped near-max weights
+NOTE: UDEC16: 96 of 25600 random-row weights clamped at hmax purely because the f16 scale rounded down (their relative error stays at the scale's own ~2^-11 class, but in step units it reaches 4.06 steps at this width)
+NOTE: UDEC16 all-zero group stores scale f16(1.0) (not 0) with every code the zero code; scale 0 is reserved for the underflow case
+  underflow threshold: smallest group max with nonzero f16 scale = 2.9799344e-06 (vmax * 2^-25 = 2.9799342e-06, ratio 1.0000)
+NOTE: UDEC16 group with max 2.950135e-06 (just below threshold) is stored as scale 0 + all zero codes and decodes to all zeros: every weight in the group is silently zeroed
+== Part E4: saturation of the group-max weight via scale rounding ==
+  UDEC8: of 100000 random group maxima, 49903 (49.90%) give an unclamped count above hmax (clamp engages), 3515 would round past hmax, 0 underflow to scale 0
+NOTE: UDEC8 saturation is reachable in normal operation: when f16 rounding takes the scale DOWN, the group's own max weight exceeds vmax in scaled units and its count clamps to hmax; the excess is bounded by hmax x 4.8852e-4 = 0.05 steps at this width, on top of the half-step
+  UDEC12: of 100000 random group maxima, 50019 (50.02%) give an unclamped count above hmax (clamp engages), 11158 would round past hmax, 0 underflow to scale 0
+NOTE: UDEC12 saturation is reachable in normal operation: when f16 rounding takes the scale DOWN, the group's own max weight exceeds vmax in scaled units and its count clamps to hmax; the excess is bounded by hmax x 4.8852e-4 = 0.49 steps at this width, on top of the half-step
+  UDEC16: of 100000 random group maxima, 49855 (49.85%) give an unclamped count above hmax (clamp engages), 45580 would round past hmax, 0 underflow to scale 0
+NOTE: UDEC16 saturation is reachable in normal operation: when f16 rounding takes the scale DOWN, the group's own max weight exceeds vmax in scaled units and its count clamps to hmax; the excess is bounded by hmax x 4.8852e-4 = 4.88 steps at this width, on top of the half-step
+== Part E7/E8: short last group, padding, checker refusals ==
+NOTE: checker refusal, UDEC8 code 200: "t group 0 weight 0: code 200 outside the UDEC8 range 0..198"
+NOTE: ud_hmax(4) = -1, ud_step(4) = -1, ud_vmax(24) = 0, ud_gbytes(4) = 64: the width-generic helpers return sentinel/derived values for widths ud_open would refuse (bits must be 8, 12 or 16); ud_quant_row with an invalid width silently dispatches to the UDEC16 path
+== Part F: exact decimal counts vs the binary16-scaled value ==
+  UDEC8 scale sweep (200000 maxima): max rel scale error 0.0004877 (normal f16 scales), 0.2 (subnormal), 0 maxima underflow to scale 0
+  UDEC12 scale sweep (200000 maxima): max rel scale error 0.0004866 (normal f16 scales), 0.2 (subnormal), 0 maxima underflow to scale 0
+  UDEC16 scale sweep (200000 maxima): max rel scale error 0.0004868 (normal f16 scales), 0.9999 (subnormal), 11698 maxima underflow to scale 0
+  UDEC8 decomposition (one seeded group): total max err 0.0009088; of which scale-representation 2.02e-05, fp32 decode arithmetic 8.941e-09; count rounding bound 0.0009315
+NOTE: UDEC8: the counts are exact decimals, but every decoded value is count x (binary16 scale)/10 in fp32: the scale's own rounding (up to 2^-11 relative for normal scales) shifts EVERY value in the group multiplicatively, an error independent of the half-step count rounding
+  UDEC12 decomposition (one seeded group): total max err 9.103e-05; of which scale-representation 2.02e-05, fp32 decode arithmetic 1.192e-08; count rounding bound 9.232e-05
+NOTE: UDEC12: the counts are exact decimals, but every decoded value is count x (binary16 scale)/100 in fp32: the scale's own rounding (up to 2^-11 relative for normal scales) shifts EVERY value in the group multiplicatively, an error independent of the half-step count rounding
+  UDEC16 decomposition (one seeded group): total max err 4.475e-05; of which scale-representation 4.475e-05, fp32 decode arithmetic 8.345e-09; count rounding bound 9.222e-06
+NOTE: UDEC16: the counts are exact decimals, but every decoded value is count x (binary16 scale)/100 in fp32: the scale's own rounding (up to 2^-11 relative for normal scales) shifts EVERY value in the group multiplicatively, an error independent of the half-step count rounding
+== TOTAL: 1018 checks, 0 failures ==

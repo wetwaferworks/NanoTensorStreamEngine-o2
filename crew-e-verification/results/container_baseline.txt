@@ -1,0 +1,18 @@
+Crew E malformed-container battery: valid pack ../../work/validpack.udec12.nq2 (87360 bytes)
+  parsed: tensors=2 gen@52 flags@60 bits@64 table@96
+pass [c00-valid.nq2         ] valid control accepted by ud_open + ud_deep_check (gen 30f45b3c45807509)
+pass [c01-trunc50.nq2       ] ud_open refused: corrupt/c01-trunc50.nq2: test.beta data lies outside the body or past the end of the file
+pass [c02-trunc-header.nq2  ] ud_open refused: corrupt/c02-trunc-header.nq2: header truncated
+pass [c03-trunc-table.nq2   ] ud_open refused: corrupt/c03-trunc-table.nq2: header truncated
+pass [c04-bad-magic.nq2     ] ud_open refused: corrupt/c04-bad-magic.nq2: not an NQ2 stream
+pass [c05-bad-flags.nq2     ] ud_open refused: corrupt/c05-bad-flags.nq2: flags 8, not a UDEC family (flag 32) pack
+pass [c06-bits7.nq2         ] ud_open refused: corrupt/c06-bits7.nq2: UDEC bits 7, not 8, 12 or 16
+pass [c07-huge-n.nq2        ] ud_open refused: corrupt/c07-huge-n.nq2: tensor count 99999 larger than the file
+pass [c08-bad-gen.nq2       ] ud_open accepted header, ud_deep_check refused: generation hash mismatch: header deadbeefdeadbeef, content 30f45b3c45807509 (the pack was changed after it was written)
+pass [c09-cbytes-max.nq2    ] ud_open refused: corrupt/c09-cbytes-max.nq2: test.alpha byte counts do not match its shape
+pass [c10-coff-zero.nq2     ] ud_open refused: corrupt/c10-coff-zero.nq2: test.alpha data lies outside the body or past the end of the file
+pass [c11-rows-zero.nq2     ] ud_open refused: corrupt/c11-rows-zero.nq2: test.alpha has a bad shape or group count
+pass [c12-nan-scale.nq2     ] ud_open accepted header, ud_deep_check refused: test.alpha group 0: scale is not finite
+pass [c13-trailing.nq2      ] ud_open refused: corrupt/c13-trailing.nq2: file size 87424 does not end at the last tensor (87360): truncated or trailing bytes
+pass [c14-empty.nq2         ] ud_open refused: corrupt/c14-empty.nq2: header truncated
+== TOTAL: 15 container probes, 0 failed ==

@@ -1,0 +1,111 @@
+mkdir -p ../../../build/plusone/obj
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/forward.o ../../../main/littlenemo/src/forward.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/nn_u8.o ../../../main/littlenemo/src/nn_u8.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/attn.o ../../../main/littlenemo/src/attn.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/mamba.o ../../../main/littlenemo/src/mamba.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/nn.o ../../../main/littlenemo/src/nn.c
+cc -O2 -std=c99 -mavx2 -D_POSIX_C_SOURCE=200809L -c -o ../../../build/plusone/obj/nn_simd.o ../../../main/littlenemo/src/nn_simd.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/loader.o ../../../main/littlenemo/src/loader.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/json.o ../../../main/littlenemo/src/json.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/pool.o ../../../main/littlenemo/src/pool.c
+cc -O2 -std=c99 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 -c -o ../../../build/plusone/obj/tokenizer.o ../../../main/littlenemo/src/tokenizer.c
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -I../../../main/littlenemo/src -o ../../../build/plusone/nq2_plusone nq2_plusone.c ../../../build/plusone/obj/forward.o ../../../build/plusone/obj/nn_u8.o ../../../build/plusone/obj/attn.o ../../../build/plusone/obj/mamba.o ../../../build/plusone/obj/nn.o ../../../build/plusone/obj/nn_simd.o ../../../build/plusone/obj/loader.o ../../../build/plusone/obj/json.o ../../../build/plusone/obj/pool.o ../../../build/plusone/obj/tokenizer.o -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -I../../../main/littlenemo/src -o ../../../build/plusone/pk_diag pk_diag.c ../../../build/plusone/obj/forward.o ../../../build/plusone/obj/nn_u8.o ../../../build/plusone/obj/attn.o ../../../build/plusone/obj/mamba.o ../../../build/plusone/obj/nn.o ../../../build/plusone/obj/nn_simd.o ../../../build/plusone/obj/loader.o ../../../build/plusone/obj/json.o ../../../build/plusone/obj/pool.o ../../../build/plusone/obj/tokenizer.o -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -I../../../main/littlenemo/src -o ../../../build/plusone/nq2_uconv nq2_uconv.c ../../../build/plusone/obj/forward.o ../../../build/plusone/obj/nn_u8.o ../../../build/plusone/obj/attn.o ../../../build/plusone/obj/mamba.o ../../../build/plusone/obj/nn.o ../../../build/plusone/obj/nn_simd.o ../../../build/plusone/obj/loader.o ../../../build/plusone/obj/json.o ../../../build/plusone/obj/pool.o ../../../build/plusone/obj/tokenizer.o -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -I../../../main/littlenemo/src -o ../../../build/plusone/nq2_uconv_glimmer nq2_uconv_glimmer.c ../../../build/plusone/obj/forward.o ../../../build/plusone/obj/nn_u8.o ../../../build/plusone/obj/attn.o ../../../build/plusone/obj/mamba.o ../../../build/plusone/obj/nn.o ../../../build/plusone/obj/nn_simd.o ../../../build/plusone/obj/loader.o ../../../build/plusone/obj/json.o ../../../build/plusone/obj/pool.o ../../../build/plusone/obj/tokenizer.o -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -I. -I../../../main/littlenemo/src -o ../../../build/plusone/pk_mconv o2mid/pk_mconv.c ../../../build/plusone/obj/forward.o ../../../build/plusone/obj/nn_u8.o ../../../build/plusone/obj/attn.o ../../../build/plusone/obj/mamba.o ../../../build/plusone/obj/nn.o ../../../build/plusone/obj/nn_simd.o ../../../build/plusone/obj/loader.o ../../../build/plusone/obj/json.o ../../../build/plusone/obj/pool.o ../../../build/plusone/obj/tokenizer.o -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/pk_dtc pk_dtc.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/pk_mk pk_mk.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/pk_check pk_check.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_dtc_sgn u_dtc_sgn.c -lm -pthread
+u_dtc_sgn.c: In function 'main':
+u_dtc_sgn.c:106:9: warning: missing initializer for field 'oom' of 'rctx' [-Wmissing-field-initializers]
+  106 |         rctx RC = {b, C, NG, cd, sc, {0}, {0}, {0}};
+      |         ^~~~
+u_dtc_sgn.c:37:127: note: 'oom' declared here
+   37 | typedef struct { int b, C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
+      |                                                                                                                               ^~~
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/mk_u mk_u.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_conv_test u_conv_test.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_io_test u_io_test.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_crt_audit u_crt_audit.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_kmax u_kmax.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -DPK_WITH_UPACK -o ../../../build/plusone/pk_test pk_test.c -lm -pthread
+pk_test.c: In function 'peek':
+pk_test.c:191:112: warning: ignoring return value of 'fread' declared with attribute 'warn_unused_result' [-Wunused-result]
+  191 | static void peek(const char *p, long off, void *v, int n) { FILE *f = xopen(p, "rb"); fseek(f, off, SEEK_SET); fread(v, 1, n, f); fclose(f); }
+      |                                                                                                                ^~~~~~~~~~~~~~~~~
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -I../../../main/littlenemo/src -o ../../../build/plusone/nq2_udec_conv nq2_udec_conv.c ../../../build/plusone/obj/forward.o ../../../build/plusone/obj/nn_u8.o ../../../build/plusone/obj/attn.o ../../../build/plusone/obj/mamba.o ../../../build/plusone/obj/nn.o ../../../build/plusone/obj/nn_simd.o ../../../build/plusone/obj/loader.o ../../../build/plusone/obj/json.o ../../../build/plusone/obj/pool.o ../../../build/plusone/obj/tokenizer.o -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_dtc_dec u_dtc_dec.c -lm -pthread
+u_dtc_dec.c: In function 'main':
+u_dtc_dec.c:109:9: warning: missing initializer for field 'oom' of 'rctx' [-Wmissing-field-initializers]
+  109 |         rctx RC = {bits, C, NG, cd, sc, {0}, {0}, {0}};
+      |         ^~~~
+u_dtc_dec.c:40:130: note: 'oom' declared here
+   40 | typedef struct { int bits, C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
+      |                                                                                                                                  ^~~
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_dec_test u_dec_test.c -lm -pthread
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u_dtc_r16 u_dtc_r16.c -lm -pthread
+u_dtc_r16.c: In function 'main':
+u_dtc_r16.c:116:9: warning: missing initializer for field 'oom' of 'rctx' [-Wmissing-field-initializers]
+  116 |         rctx RC = {C, NG, cd, sc, {0}, {0}, {0}};
+      |         ^~~~
+u_dtc_r16.c:52:124: note: 'oom' declared here
+   52 | typedef struct { int C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
+      |                                                                                                                            ^~~
+cc -O2 -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-misleading-indentation -Wno-format-truncation -D_FILE_OFFSET_BITS=64 -o ../../../build/plusone/u12_test u12_test.c -lm -pthread
+built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in ../../../build/plusone
+../../../build/plusone/u_conv_test
+U4 search+lattice+neg hash 423b736367a2879e at 1, 2, 4, 8 and 12 threads
+U6 search+lattice+neg hash 863a815a44009161 at 1, 2, 4, 8 and 12 threads
+U8 search+lattice hash 2961af2fac64f9b7 at 1, 2, 4, 8 and 12 threads
+clip bound: 32 of 1728 groups clipped (32 weights), largest clip 0.250 steps (bound: 1 per group, 1/4 step, 10% gain)
+CRT compared against 128-bit integer sums: 1500 cases
+u_conv_test: 72108 checks, 0 failed
+mkdir -p ../../../build/plusone/check-tmp
+../../../build/plusone/u_dec_test no-weights ../../../build/plusone/check-tmp/udec-test
+unit (UDEC8): all pass
+unit (UDEC12): all pass
+unit (UDEC16): all pass
+container (UDEC12): ../../../build/plusone/check-tmp/udec-test.udec12.nq2 written, ud_open + ud_deep_check OK, generation 30f45b3c45807509
+container (UDEC16): ../../../build/plusone/check-tmp/udec-test.udec16.nq2 written, ud_open + ud_deep_check OK, generation 5bdff4f9d8653be0
+cannot open no-weights, fidelity skipped
+../../../build/plusone/pk_check ../../../build/plusone/check-tmp/udec-test.udec12.nq2 ../../../build/plusone/check-tmp/udec-test.udec16.nq2
+OK ../../../build/plusone/check-tmp/udec-test.udec12.nq2: UDEC12, generation 30f45b3c45807509, 2 tensors, 57344 weights, 87360 bytes
+OK ../../../build/plusone/check-tmp/udec-test.udec16.nq2: UDEC16, generation 5bdff4f9d8653be0, 2 tensors, 57344 weights, 116032 bytes
+../../../build/plusone/u_dtc_dec --pack ../../../build/plusone/check-tmp/udec-test.udec12.nq2
+u_dtc_dec: UDEC12 pack, generation 30f45b3c45807509, 2 tensors, threads 4; table entries per activation: full 1999, Split DTC 30 (3 places x 10); controls: fp64 reference + fp32 dense (ud_decode_row)
+  0 test.alpha                                       16x256     full PASS B-inv bit-identical vs fp64 2.65e-07 vs dense 2.87e-07  Split DTC PASS B-inv bit-identical vs fp64 2.53e-07 vs dense 3.26e-07  PASS
+  1 test.beta                                         8x6656    full PASS B-inv bit-identical vs fp64 2.90e-07 vs dense 3.84e-07  Split DTC PASS B-inv bit-identical vs fp64 3.33e-07 vs dense 3.96e-07  PASS
+RESULT UDEC12: 2/2 PASS
+  lane full      (1999 entries): worst rel L2 vs fp64 2.90e-07, vs dense 3.84e-07, output hash 97eba50510b36624, vector-0 B=1 time: tables 51.4 ms + apply 1.8 ms (real-world, 4 threads)
+  lane Split DTC (30 entries): worst rel L2 vs fp64 3.33e-07, vs dense 3.96e-07, output hash 72e5313061d7386e, vector-0 B=1 time: tables 1.3 ms + apply 0.8 ms (real-world, 4 threads)
+../../../build/plusone/u_dtc_dec --pack ../../../build/plusone/check-tmp/udec-test.udec16.nq2
+u_dtc_dec: UDEC16 pack, generation 5bdff4f9d8653be0, 2 tensors, threads 4; table entries per activation: full 19999, Split DTC 40 (4 places x 10); controls: fp64 reference + fp32 dense (ud_decode_row)
+  note: the UDEC16 full table is 19999 entries per activation, 507.8 MiB per vector at C = 6656; if that allocation fails the full lane is skipped per tensor and the Split DTC lane runs alone
+  0 test.alpha                                       16x256     full PASS B-inv bit-identical vs fp64 2.83e-07 vs dense 3.40e-07  Split DTC PASS B-inv bit-identical vs fp64 2.20e-07 vs dense 3.00e-07  PASS
+  1 test.beta                                         8x6656    full PASS B-inv bit-identical vs fp64 3.17e-07 vs dense 3.79e-07  Split DTC PASS B-inv bit-identical vs fp64 2.94e-07 vs dense 3.76e-07  PASS
+RESULT UDEC16: 2/2 PASS
+  lane full      (19999 entries): worst rel L2 vs fp64 3.17e-07, vs dense 3.79e-07, output hash 981747a75b5e36af, vector-0 B=1 time: tables 575.1 ms + apply 2.2 ms (real-world, 4 threads)
+  lane Split DTC (40 entries): worst rel L2 vs fp64 2.94e-07, vs dense 3.76e-07, output hash e0de82de21a0606e, vector-0 B=1 time: tables 1.1 ms + apply 0.7 ms (real-world, 4 threads)
+../../../build/plusone/u12_test ../../../build/plusone/check-tmp/u12-test
+stream (U12): all 4096 codes round-trip, layout = UDEC12 stream
+levels (U12): all pass (all 4095 levels exact at scale 2^-6)
+quantizer (U12): saturation, zero row, padding, NaN all pass
+fidelity (one seeded row): U12 rel L2 0.000396, UDEC12 rel L2 0.000811
+container (U12): ../../../build/plusone/check-tmp/u12-test.u12.nq2 written, up_open + up_deep_check OK, generation 0490f8e5e2729955
+container (U12, corrupt): ../../../build/plusone/check-tmp/u12-test.u12-corrupt.nq2 refused as required (generation hash mismatch: header 0490f8e5e2729955, content b6fcd0828d03ff15 (the pack was changed after it was written))
+u12_test: all pass
+../../../build/plusone/pk_check ../../../build/plusone/check-tmp/u12-test.u12.nq2
+OK ../../../build/plusone/check-tmp/u12-test.u12.nq2: U12, generation 0490f8e5e2729955, 2 tensors, 57344 weights, 87360 bytes
+../../../build/plusone/u_dtc_r16 --pack ../../../build/plusone/check-tmp/u12-test.u12.nq2
+u_dtc_r16: U12 pack, generation 0490f8e5e2729955, 2 tensors, threads 4; table entries per activation: full 4096, Split DTC (radix 16, centered) 48
+  0 test.alpha                                       16x256     full PASS B-inv bit-identical vs fp64 2.84e-07 vs dense 4.46e-07  split-c PASS B-inv bit-identical vs fp64 2.83e-07 vs dense 4.96e-07  PASS
+  1 test.beta                                         8x6656    full PASS B-inv bit-identical vs fp64 4.31e-07 vs dense 5.30e-07  split-c PASS B-inv bit-identical vs fp64 2.86e-07 vs dense 4.45e-07  PASS
+RESULT U12: 2/2 PASS
+  lane full    (4096 entries): worst rel L2 vs fp64 4.31e-07, vs dense 5.30e-07, output hash 4cd9b716d78040ef, vector-0 B=1 time: tables 54.1 ms + apply 7.0 ms (real-world, 4 threads)
+  lane split-c (48 entries): worst rel L2 vs fp64 2.86e-07, vs dense 4.96e-07, output hash 10b287e0323d4f70, vector-0 B=1 time: tables 1.2 ms + apply 0.5 ms (real-world, 4 threads)
+../../../build/plusone/pk_test ../../../build/plusone/check-tmp
+pk_test: 1404 PASS, 0 FAIL
+rm -f ../../../build/plusone/check-tmp/udec-test.udec12.nq2 ../../../build/plusone/check-tmp/udec-test.udec16.nq2 ../../../build/plusone/check-tmp/u12-test.u12.nq2 ../../../build/plusone/check-tmp/u12-test.u12-corrupt.nq2
+rmdir ../../../build/plusone/check-tmp

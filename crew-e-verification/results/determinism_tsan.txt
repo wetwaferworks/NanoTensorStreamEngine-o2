@@ -1,0 +1,29 @@
+Crew E determinism battery vs baseline 3d95ad6 (bench cores: 4; nt 8/12 oversubscribed)
+  bits= 8 nt= 1  codes fnv a7311671a32965a2  scales fnv 126831440df728eb  decoded fnv 353d60311a41d797
+  bits= 8 nt= 2  codes fnv a7311671a32965a2  scales fnv 126831440df728eb  decoded fnv 353d60311a41d797
+  bits= 8 nt= 4  codes fnv a7311671a32965a2  scales fnv 126831440df728eb  decoded fnv 353d60311a41d797
+  bits= 8 nt= 8  codes fnv a7311671a32965a2  scales fnv 126831440df728eb  decoded fnv 353d60311a41d797
+  bits= 8 nt=12  codes fnv a7311671a32965a2  scales fnv 126831440df728eb  decoded fnv 353d60311a41d797
+  bits= 8  CLASS 1 (within-backend repeat, bit-exact): PASS   CLASS 2 (cross-thread-count, bit-exact): PASS
+  bits=12 nt= 1  codes fnv 141a950b15233076  scales fnv 755ff22adb519df4  decoded fnv 9873ecb8332a3f6b
+  bits=12 nt= 2  codes fnv 141a950b15233076  scales fnv 755ff22adb519df4  decoded fnv 9873ecb8332a3f6b
+  bits=12 nt= 4  codes fnv 141a950b15233076  scales fnv 755ff22adb519df4  decoded fnv 9873ecb8332a3f6b
+  bits=12 nt= 8  codes fnv 141a950b15233076  scales fnv 755ff22adb519df4  decoded fnv 9873ecb8332a3f6b
+  bits=12 nt=12  codes fnv 141a950b15233076  scales fnv 755ff22adb519df4  decoded fnv 9873ecb8332a3f6b
+  bits=12  CLASS 1 (within-backend repeat, bit-exact): PASS   CLASS 2 (cross-thread-count, bit-exact): PASS
+  bits=16 nt= 1  codes fnv cf00d00940500672  scales fnv 2ca28e8f90294ad2  decoded fnv c8601537ab3a6e72
+  bits=16 nt= 2  codes fnv cf00d00940500672  scales fnv 2ca28e8f90294ad2  decoded fnv c8601537ab3a6e72
+  bits=16 nt= 4  codes fnv cf00d00940500672  scales fnv 2ca28e8f90294ad2  decoded fnv c8601537ab3a6e72
+  bits=16 nt= 8  codes fnv cf00d00940500672  scales fnv 2ca28e8f90294ad2  decoded fnv c8601537ab3a6e72
+  bits=16 nt=12  codes fnv cf00d00940500672  scales fnv 2ca28e8f90294ad2  decoded fnv c8601537ab3a6e72
+  bits=16  CLASS 1 (within-backend repeat, bit-exact): PASS   CLASS 2 (cross-thread-count, bit-exact): PASS
+CLASS 3 (cross-backend numerical equivalence, NOT bit-exactness): from the repo's own
+  u_dtc_dec battery at baseline (make check): UDEC12 Split DTC worst rel L2 vs fp64 3.79e-07-class,
+  UDEC16 Split DTC 2.94e-07 vs fp64 / 3.76e-07 vs dense; full-table lane 3.17e-07 vs fp64.
+  The DTC lanes are reported 'B-inv bit-identical' to their own fp64 reference path by the
+  tool's internal check, but DTC-vs-dense outputs differ (rel L2 ~3.8e-07): numerical
+  equivalence within ~4e-07, not bit-exact equality across backends.
+CLASS 4 (model-level behavioral equivalence): NOT COVERED by this harness at baseline.
+  No controlled-sampling token-sequence comparison was run; the littlenemo inference
+  smoke path in make check exercises the engine but does not compare token sequences
+  across backends or thread counts. Classified PENDING.

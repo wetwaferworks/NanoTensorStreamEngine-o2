@@ -1,0 +1,7 @@
+Crew E interleaved A/B harness - demonstration claim: V5 vs V0 (directive SS7.1)
+bench: shared VM, 4 cores, gcc -O2; TSC ticks (not core cycles); medians reported
+correctness gate: V5 outputs bit-identical to V0 over 64 rows: YES
+SEQUENTIAL  medians: build V0 17.27 V5 1.08 ticks/act -> ratio 15.99x | apply V0 3.32 V5 4.44 ticks/w -> ratio 0.75x
+INTERLEAVED median-of-pair-ratios: build 14.28x (pair range 11.16..90.65) | apply 0.79x (pair range 0.10..13.88)
+CLAIM (SS7.1, research bench): build 7.6x, apply 1.35x at R=64, bit-identical outputs
+VERDICT: bit-identity CONFIRMED; build ratio interleaved 14.28x (claim does not reproduce as stated); apply ratio interleaved 0.79x (claim does not reproduce as stated)
