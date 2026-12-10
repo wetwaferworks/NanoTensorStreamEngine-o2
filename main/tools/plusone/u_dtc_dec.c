@@ -30,6 +30,14 @@
  * wall time, vector 0, B = 1.
  * Build: gcc -O2 -std=gnu11 -o u_dtc_dec.exe u_dtc_dec.c -lm   (u_dec.h, the UDEC pack header, sits beside this file; the root build makes it)
  * usage: u_dtc_dec --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]
+ *
+ * Scale formats (Second Integration Directive section 3, Crew K): tensors are read through
+ * ud_read_tensor_f32, the format-aware read, and the lanes carry binary32 scales. An sfmt 1
+ * payload is widened exactly (every binary16 is a binary32), so the group multiplier each lane
+ * computes is the very float the binary16 read produced before this wiring - the lanes' sfmt 1
+ * outputs are unchanged bit for bit (the make-check output hashes stand as the regression
+ * record). An sfmt 2 payload executes with its exact stored scales; nothing narrows them back
+ * to binary16 anywhere in this tool.
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,8 +50,8 @@
 #define NV 3
 static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
 typedef struct { int bits, hmax, NP, NC, C; const int *places; const float *x; float *TF, *TP, *TB; } tctx;
-typedef struct { int bits, hmax, step, NP, NC, C, NG, lane, nb; const uint8_t *cd; const uint16_t *sc; const float *sg; const uint8_t *dg; const float *TF[NV], *TP[NV], *TB[NV]; float *Y[NV]; } actx;
-typedef struct { int bits, C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
+typedef struct { int bits, hmax, step, NP, NC, C, NG, lane, nb; const uint8_t *cd; const float *sc; const float *sg; const uint8_t *dg; const float *TF[NV], *TP[NV], *TB[NV]; float *Y[NV]; } actx;
+typedef struct { int bits, C, NG; const uint8_t *cd; const float *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
 /* tables: TF per activation (full), TP per activation (digit places, (k * NP + p) * 10 + d),
  * TB per activation (Split V5 bases only, k * NP + p) */
 static void tjob(void *p, long lo, long hi) {
@@ -59,7 +67,7 @@ static void ajob(void *p, long lo, long hi) {
     for (long r = lo; r < hi; r++) {
         float acc[NV] = {0}; const uint8_t *rowc = X->cd + (size_t)r * NG * GB;
         for (int g = 0; g < NG; g++) {
-            float gm = up_h2f(X->sc[(size_t)r * NG + g]) / (float)X->step; float sb[NV] = {0}; const uint8_t *gp = rowc + (size_t)g * GB;
+            float gm = X->sc[(size_t)r * NG + g] / (float)X->step; float sb[NV] = {0}; const uint8_t *gp = rowc + (size_t)g * GB;
             int n = g * UP_G + UP_G <= C ? UP_G : C - g * UP_G;
             for (int kk = 0; kk < n; kk++) { unsigned c = ud_get(bits, gp, kk); size_t k = (size_t)g * UP_G + kk;
                 if (X->lane == 1) { const uint8_t *dp = X->dg + (size_t)c * NP; float sg = X->sg[c];
@@ -78,7 +86,7 @@ static void ajob(void *p, long lo, long hi) {
 static void rjob(void *p, long lo, long hi) {
     rctx *X = p; int C = X->C, NG = X->NG, GB = ud_gbytes(X->bits); float *w = malloc((size_t)C * 4); if (!w) { X->oom = 1; return; }
     for (long r = lo; r < hi; r++) {
-        ud_decode_row(X->cd + (size_t)r * NG * GB, X->sc + (size_t)r * NG, C, X->bits, w);
+        ud_decode_row_f32(X->cd + (size_t)r * NG * GB, X->sc + (size_t)r * NG, C, X->bits, w);
         for (int v = 0; v < NV; v++) { double a = 0; float d = 0; const float *x = X->X[v]; for (int k = 0; k < C; k++) a += (double)w[k] * (double)x[k];
             for (int k0 = 0; k0 < C; k0 += UP_G) { float s = 0; for (int k = k0; k < C && k < k0 + UP_G; k++) s += w[k] * x[k]; d += s; }
             X->Y64[v][r] = a; X->YD[v][r] = d; }
@@ -107,8 +115,9 @@ int main(int argc, char **argv) {
     if (!lsg || !ldg) { fprintf(stderr, "out of memory building the digit lookups\n"); free(lsg); free(ldg); ud_close(&P); return 1; }
     for (int c = 0; c < NC; c++) { int h = c - hmax, a = h < 0 ? -h : h; lsg[c] = h < 0 ? -1.f : 1.f;
         for (int pl = 0; pl < NP; pl++) ldg[(size_t)c * NP + pl] = (uint8_t)((a / places[pl]) % 10); }
-    printf("u_dtc_dec: UDEC%d pack, generation %016llx, %u tensors, threads %d; table entries per activation: full %d, Split DTC %d (%d places x 10), Split V5 %d (bases only); controls: fp64 reference + fp32 dense (ud_decode_row)\n",
-           bits, (unsigned long long)P.gen, P.n, nt, NC, NE, NP, NP);
+    printf("u_dtc_dec: UDEC%d pack (sfmt %d), generation %016llx, %u tensors, threads %d; table entries per activation: full %d, Split DTC %d (%d places x 10), Split V5 %d (bases only); controls: fp64 reference + fp32 dense (ud_decode_row_f32)\n",
+           bits, P.sfmt,
+           (unsigned long long)P.gen, P.n, nt, NC, NE, NP, NP);
     if (bits == 16) printf("  note: the UDEC16 full table is %d entries per activation, %.1f MiB per vector at C = 6656; if that allocation fails the full lane is skipped per tensor and the Split DTC lane runs alone\n",
                            NC, (double)NC * 6656 * 4 / 1048576.0);
     int npass = 0, nrun = 0, lrun[3] = {0, 0, 0}, lskip[3] = {0, 0, 0}; double worst[3] = {0, 0, 0}, worstd[3] = {0, 0, 0}, tb[3] = {0, 0, 0}, ta[3] = {0, 0, 0}; uint64_t H[3] = {UP_FNV0, UP_FNV0, UP_FNV0};
@@ -116,9 +125,9 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < P.n && nrun < maxt; i++) {
         if (only >= 0 && (int)i != only) continue;
         const ud_tensor *T = &P.t[i]; int R = (int)T->rows, C = (int)T->cols, NG = (int)T->ngr;
-        if ((uint32_t)NG != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)R * NG * ud_gbytes(bits) || T->sbytes != (uint64_t)R * NG * 2) { fprintf(stderr, "%s: sizes do not match its shape\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
-        uint8_t *cd; uint16_t *sc;
-        if (ud_read_tensor(&P, T, &cd, &sc)) { fprintf(stderr, "%s: read failed\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
+        if ((uint32_t)NG != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)R * NG * ud_gbytes(bits) || T->sbytes != (uint64_t)R * NG * (uint64_t)ud_sbytes_pg(P.sfmt)) { fprintf(stderr, "%s: sizes do not match its shape\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
+        uint8_t *cd; float *sc;
+        if (ud_read_tensor_f32(&P, T, &cd, &sc)) { fprintf(stderr, "%s: read failed\n", T->name); free(lsg); free(ldg); ud_close(&P); return 1; }
         float *xs[NV]; double *y64[NV]; float *yd[NV]; g_rs = up_fnv(UP_FNV0, T->name, strlen(T->name));
         rctx RC = {bits, C, NG, cd, sc, {0}, {0}, {0}};
         for (int v = 0; v < NV; v++) { xs[v] = xm((size_t)C * 4); for (int k = 0; k < C; k++) xs[v][k] = frand(); y64[v] = xm((size_t)R * 8); yd[v] = xm((size_t)R * 4); RC.X[v] = xs[v]; RC.Y64[v] = y64[v]; RC.YD[v] = yd[v]; }

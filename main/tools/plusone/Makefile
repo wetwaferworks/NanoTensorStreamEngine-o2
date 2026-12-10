@@ -9,8 +9,9 @@
 #                          u_dec_hardening_test, Crew B's u_dtc_v5_test and
 #                          u_dtc_r16_pre_test, Crew C's u_cback_test at
 #                          canonical and native flags, Crew D's
-#                          nt_container_test and nt_layers_test, and Crew I's
-#                          nt_sfmt2_test)
+#                          nt_container_test and nt_layers_test, Crew I's
+#                          nt_sfmt2_test, and Crew K's nt_sfmt2_exec_test
+#                          at canonical and native flags)
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -50,7 +51,8 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/u_dec_hardening_test $(OUT)/u_scale_ceil_experiment \
             $(OUT)/nt_container_test $(OUT)/nt_layers_test $(OUT)/nt_scale_experiment \
             $(OUT)/u_dtc_v5_test $(OUT)/u_dtc_r16_pre_test $(OUT)/u_cback_test $(OUT)/u_cback_test_native \
-            $(OUT)/nt_exec_test $(OUT)/nt_exec_pre_test $(OUT)/nt_sfmt2_test
+            $(OUT)/nt_exec_test $(OUT)/nt_exec_pre_test $(OUT)/nt_sfmt2_test \
+            $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native
 
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
@@ -182,6 +184,22 @@ $(OUT)/nt_exec_pre_test: nt_exec_pre_test.c nt_exec.h nt_layers.h u_cback.h u_x1
 $(OUT)/nt_sfmt2_test: nt_sfmt2_test.c nt_pack_verify.h u_dec.h u_dec_checked.h u_dec_telemetry.h u_pack.h
 	$(CC) $(FLAGS) -o $@ nt_sfmt2_test.c -lm -pthread
 
+# Crew K battery (Second Integration Directive section 3): sfmt 2 execution
+# integration - every production lane wired to the format-aware read
+# (ud_read_tensor_f32), identical-grid bit-identity between the binary16 and
+# binary32 interfaces, the extreme-scale no-silent-narrowing proof, named
+# refusals, hostile regressions, and real-pack execution. Built twice like
+# Crew C's battery: canonical FLAGS and native flags (the AVX-512 dispatch
+# checks compile in only when the target ISA provides them; the native rule
+# keeps -ffp-contract=off so the bit-identity axes compare like with like).
+# The real-pack section takes the Qwen3-1.7B UDEC8 pack path as an argument
+# and skips (does not fail) when the pack is absent, as on a clean clone.
+$(OUT)/nt_sfmt2_exec_test: nt_sfmt2_exec_test.c nt_exec.h nt_layers.h u_cback.h u_x12.h u_dtc_dec.c u_dec.h u_pack.h pk_thr.h nt_pack_verify.h
+	$(CC) $(FLAGS) -o $@ nt_sfmt2_exec_test.c -lm -pthread
+
+$(OUT)/nt_sfmt2_exec_test_native: nt_sfmt2_exec_test.c nt_exec.h nt_layers.h u_cback.h u_x12.h u_dtc_dec.c u_dec.h u_pack.h pk_thr.h nt_pack_verify.h
+	$(CC) -O3 -march=native -std=gnu11 -ffp-contract=off -o $@ nt_sfmt2_exec_test.c -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
@@ -203,6 +221,8 @@ check: all
 	$(OUT)/u_cback_test_native
 	$(OUT)/nt_exec_test ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
 	$(OUT)/nt_exec_pre_test
+	$(OUT)/nt_sfmt2_exec_test $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
+	$(OUT)/nt_sfmt2_exec_test_native $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
 	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test && ../nt_sfmt2_test . no-weights
 	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2
 	rmdir $(OUT)/check-tmp

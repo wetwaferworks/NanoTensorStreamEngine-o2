@@ -52,8 +52,12 @@ static void expectf(int cond, const char *fmt, double a) {
     if (!cond) { fails++; printf("FAIL: %s (%.3e)\n", fmt, a); }
 }
 
-/* ---- factored-lane adapter: the tool's own setup, one vector ---- */
-static int dtc_adapter(int lane, int bits, const uint8_t *cd, const uint16_t *sc,
+/* ---- factored-lane adapter: the tool's own setup, one vector ----
+ * The tool's kernels are format-aware (Crew K): scales arrive as binary32
+ * floats, exactly as ud_read_tensor_f32 produces. Callers holding binary16
+ * scales widen them with up_h2f, which is exact, so the adapter's outputs
+ * are the binary16 lane arithmetic bit for bit. */
+static int dtc_adapter(int lane, int bits, const uint8_t *cd, const float *sc,
                        int R, int C, const float *x, float *y, int nt) {
     int hmax = ud_hmax(bits), step = ud_step(bits), NP = ud_nplaces(bits), NC = 2 * hmax + 1, NE = 10 * NP;
     int NG = (C + UP_G - 1) / UP_G;
@@ -285,11 +289,17 @@ static void smoke_tensor(int bits, int R, int C, const uint8_t *cd, const uint16
     expect(ntx_select(&W, &PV0, &P) == NTX_OK && P.backend_id == NTX_BE_V0, "smoke policy plan for V0");
     expect(ntx_gemv_udec(cd, sc, R, C, bits, x, &PV5, y_dir, &P, NULL) == NTX_ERR_UNBOUND,
            "smoke conventional exec path reports the factored binding route (NTX_ERR_UNBOUND), no substitution");
-    expect(dtc_adapter(2, bits, cd, sc, R, C, x, y_v5, 1) == 0, "smoke V5 adapter runs (nt=1)");
-    expect(dtc_adapter(1, bits, cd, sc, R, C, x, y_v0, 1) == 0, "smoke V0 adapter runs (nt=1)");
-    expect(!memcmp(y_v5, y_v0, yn * 4), "smoke V5 output is bit-identical to V0 output (the lanes' proven invariant)");
-    expect(dtc_adapter(2, bits, cd, sc, R, C, x, y_v5t, 4) == 0 && !memcmp(y_v5, y_v5t, yn * 4),
-           "smoke V5 output is bit-identical across thread counts 1 and 4");
+    /* the factored adapters take binary32 scales: widen exactly (up_h2f is
+     * exact, so the adapter runs the binary16 lane arithmetic unchanged) */
+    { int NG = (C + UP_G - 1) / UP_G; float *scf = (float *)malloc((size_t)R * NG * 4);
+      expect(scf != NULL, "smoke widened-scale allocation");
+      if (scf) { for (int g = 0; g < R * NG; g++) scf[g] = up_h2f(sc[g]);
+        expect(dtc_adapter(2, bits, cd, scf, R, C, x, y_v5, 1) == 0, "smoke V5 adapter runs (nt=1)");
+        expect(dtc_adapter(1, bits, cd, scf, R, C, x, y_v0, 1) == 0, "smoke V0 adapter runs (nt=1)");
+        expect(!memcmp(y_v5, y_v0, yn * 4), "smoke V5 output is bit-identical to V0 output (the lanes' proven invariant)");
+        expect(dtc_adapter(2, bits, cd, scf, R, C, x, y_v5t, 4) == 0 && !memcmp(y_v5, y_v5t, yn * 4),
+               "smoke V5 output is bit-identical across thread counts 1 and 4");
+        free(scf); } }
     /* fp64 reference for the factored class bar. */
     int NG = (C + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
     for (int r = 0; r < R; r++) {
