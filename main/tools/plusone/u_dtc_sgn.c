@@ -91,6 +91,8 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: u_dtc_sgn --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
     if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
     up_pack P; char why[512]; if (up_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    /* Admission (Crew G audit, 2026-12-10): payload admitted (up_deep_check) before any lane reads it. */
+    if (up_deep_check(&P, why, sizeof why)) { fprintf(stderr, "%s: %s\n", pkp, why); free(P.t); return 1; }
     FILE *f = fopen(pkp, "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", pkp); return 1; }
     int b = P.bits, off = P.off, N = 1 << (b - 1), NC = 1 << b;
     printf("u_dtc_sgn: U%d pack, generation %016llx, %u tensors, threads %d; table entries per activation: full %d, sign-sum %d + 4\n", b, (unsigned long long)P.gen, P.n, nt, NC, N);

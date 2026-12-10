@@ -97,6 +97,9 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: u_dtc_dec --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
     if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
     ud_pack P; char why[512]; if (ud_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    /* Admission (Crew G audit, 2026-12-10): the lanes index tables by raw code, so the payload is
+     * admitted (ud_deep_check: code ranges, finite scales, generation hash) before any read. */
+    if (ud_deep_check(&P, why, sizeof why)) { fprintf(stderr, "%s: %s\n", pkp, why); ud_close(&P); return 1; }
     int bits = P.bits, hmax = ud_hmax(bits), step = ud_step(bits), NP = ud_nplaces(bits), NC = 2 * hmax + 1, NE = 10 * NP;
     int places[4] = {0, 0, 0, 0}; for (int pl = 0, pw = 1; pl < NP; pl++) { places[NP - 1 - pl] = pw; pw *= 10; }
     /* per-code digit and sign lookups, built once over c in 0 .. 2*hmax and shared by every vector and tensor */

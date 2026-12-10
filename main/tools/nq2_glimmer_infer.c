@@ -444,11 +444,13 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
     if (pack_path) {
         if (pack_peek_flags(pack_path) == UD_FLAG_DECIMAL) {
             if (ud_open(&M->dk, pack_path, why, wl)) return -1;
+            if (ud_deep_check(&M->dk, why, wl)) return -1; /* admission (Crew G audit, 2026-12-10): payload admitted before inference reads it */
             M->dkfd = open(pack_path, O_RDONLY);
             if (M->dkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
             M->have_dpack = 1;
         } else {
             if (up_open(&M->pk, pack_path, why, wl)) return -1;
+            if (up_deep_check(&M->pk, why, wl)) return -1; /* admission (Crew G audit, 2026-12-10) */
             M->pkfd = open(pack_path, O_RDONLY);
             if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
             M->have_pack = 1;
