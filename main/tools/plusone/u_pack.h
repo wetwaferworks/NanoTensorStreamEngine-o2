@@ -1,8 +1,11 @@
-/* u_pack.h - NTSE uniform packs U4 / U6 / U8 / U12 inside the .nq2 container (format and results for the 4 / 6 / 8 ladder:
+/* u_pack.h - NTSE uniform packs U4 / U6 / U8 / U12 / U16 inside the .nq2 container (format and results for the 4 / 6 / 8 ladder:
  * docs/U-PACK-4-6-8-BIT.md; the 12-bit width and its Radix-16 Split DTC lane: docs/UDEC-FORMAT.md section 8).
+ * U16 was added 2026-12-10 (Crew M): the width-generic stack admitted it once up_put / up_get gained an
+ * explicit aligned path and up_open's width set grew; before that, width 16 fell through to the 6-bit
+ * stream in up_put / up_get and would have silently mis-packed (up_open's width set was the only guard).
  *
  * Numeric recipe = ln_retain's q<b>g128h (the retention emulation, littlenemo/tests/retention/ln_retain.c), bit for bit:
- *   qmax  = 2^(b-1) - 1            (7, 31, 127, 2047: symmetric levels -qmax..+qmax, so 15 / 63 / 255 / 4095 levels; -2^(b-1) is never produced)
+ *   qmax  = 2^(b-1) - 1            (7, 31, 127, 2047, 32767: symmetric levels -qmax..+qmax, so 15 / 63 / 255 / 4095 / 65535 levels; -2^(b-1) is never produced)
  *   per group of 128 consecutive weights along a row (the input dimension), starting at column 0; the last group of a row
  *   may be short (Little Nemo down_proj: 15680 = 122*128 + 64):
  *     m     = max |w| over the group's real weights (fp32, weights are exact bf16 -> fp32)
@@ -13,7 +16,7 @@
  *     w'_k  = (float)q_k * sd                                 (the decode; the retention emulation computes exactly this)
  * Stored code c_k = q_k + 2^(b-1)  (offset binary: 1..2^b-1; code 0 is never written; a short group's missing
  * weights are padded with the code 2^(b-1), i.e. value 0).
- * Byte packing within a 128-weight group (16*b bytes: 64 / 96 / 128):
+ * Byte packing within a 128-weight group (16*b bytes: 64 / 96 / 128 / 192 / 256):
  *   U8: byte k = c_k.
  *   U4: byte k/2, low nibble = even k, high nibble = odd k.
  *   U6: little-endian bit stream: code k occupies bits 6k..6k+5; every 3 bytes hold 4 codes:
@@ -22,6 +25,7 @@
  *       4/3 codes (192 bytes per group). The stream layout is byte-identical to UDEC12's (u_dec.h);
  *       only the meaning of the codes differs (integer levels -2047..+2047 here, decimal hundredths
  *       counts there).
+ *   U16: aligned little-endian 2-byte codes: bytes 2k, 2k+1 = c_k low, high (256 bytes per group).
  */
 #ifndef U_PACK_H
 #define U_PACK_H
@@ -58,21 +62,29 @@ static inline float up_f16r(float x) { if (x == 0.f) return 0.f; int e; float m 
 /* up_put CONTRACT (made explicit 2026-12-10, Crew A): for the packed widths (4, 6, 12) this
  * writer OR-s bits into the destination field; it does NOT clear the field first. The
  * destination field must already hold zero (up_quant_row's memset establishes this for its
- * own writes). Re-writing a nonzero field yields the bitwise OR of old and new codes. This
+ * own writes). Re-writing a nonzero field yields the bitwise OR of old and new codes. The
+ * aligned widths (8, 16) assign their bytes outright, like U8 always did. This
  * differs from u_dec.h's udec12_put, which is overwrite-safe since the 2026-12-10 hardening;
  * the UDEC12 stream layout is shared between the two families, so callers must not confuse
- * the two writers' contracts. */
+ * the two writers' contracts.
+ * WIDTH GUARD (Crew M, 2026-12-10): every supported width has an explicit branch below.
+ * Before U16 landed, the final else WAS the 6-bit stream, so any other width (16 included)
+ * silently packed as 6-bit. Now an unsupported width writes nothing (up_put) and reads 0
+ * (up_get); the refusals proper live at up_open and at the tools' --bits validation. */
 static inline void up_put(int b, uint8_t *gp, int k, unsigned c) {
     if (b == 8) gp[k] = (uint8_t)c;
+    else if (b == 16) { gp[2 * k] = (uint8_t)c; gp[2 * k + 1] = (uint8_t)(c >> 8); }
     else if (b == 4) gp[k >> 1] |= (uint8_t)(c << (4 * (k & 1)));
     else if (b == 12) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); gp[by + 1] |= (uint8_t)(c >> (8 - sh)); if (sh > 4) gp[by + 2] |= (uint8_t)(c >> (16 - sh)); }
-    else { int bit = 6 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); if (sh > 2) gp[by + 1] |= (uint8_t)(c >> (8 - sh)); }
+    else if (b == 6) { int bit = 6 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); if (sh > 2) gp[by + 1] |= (uint8_t)(c >> (8 - sh)); }
 }
 static inline unsigned up_get(int b, const uint8_t *gp, int k) {
     if (b == 8) return gp[k];
+    if (b == 16) return (unsigned)gp[2 * k] | ((unsigned)gp[2 * k + 1] << 8);
     if (b == 4) return (gp[k >> 1] >> (4 * (k & 1))) & 15u;
     if (b == 12) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; unsigned v = gp[by] >> sh; v |= (unsigned)gp[by + 1] << (8 - sh); if (sh > 4) v |= (unsigned)gp[by + 2] << (16 - sh); return v & 4095u; }
-    int bit = 6 * k, by = bit >> 3, sh = bit & 7; unsigned v = gp[by] >> sh; if (sh > 2) v |= (unsigned)gp[by + 1] << (8 - sh); return v & 63u;
+    if (b == 6) { int bit = 6 * k, by = bit >> 3, sh = bit & 7; unsigned v = gp[by] >> sh; if (sh > 2) v |= (unsigned)gp[by + 1] << (8 - sh); return v & 63u; }
+    return 0;
 }
 /* Quantize one row. codes: NG*16b bytes, scales: NG halves. Returns the number of groups whose stored f16 scale
  * differs from ln_retain's f16r (0 means the pack decodes to exactly the retention emulation). */
@@ -147,7 +159,7 @@ static inline int up_open(up_pack *P, const char *path, char *why, size_t wl) {
     RD(&P->gen, 8); RD(&flags, 4);
     if (flags != UP_FLAG_UNIFORM) UP_FAIL("%s: flags %u, not a uniform (flag 8) pack", path, flags);
     uint32_t bits, qmax, off, sfmt, al, rsv; RD(&bits, 4); RD(&qmax, 4); RD(&off, 4); RD(&sfmt, 4); RD(&al, 4); RD(&rsv, 4); RD(&P->body, 8);
-    if (!(bits == 4 || bits == 6 || bits == 8 || bits == 12) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || al != UP_ALIGN || rsv != 0 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
+    if (!(bits == 4 || bits == 6 || bits == 8 || bits == 12 || bits == 16) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || al != UP_ALIGN || rsv != 0 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
     P->bits = (int)bits; P->qmax = (int)qmax; P->off = (int)off;
     uint64_t sw = 0, sg = 0;
     for (uint32_t i = 0; i < n; i++) {

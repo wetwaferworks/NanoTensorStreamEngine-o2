@@ -331,3 +331,43 @@ records the result in the commit message:
   `0490f8e5e2729955`).
 * The fixed `u_crt_audit` is ASan+UBSan clean on valid and hostile
   inputs.
+
+## Crew M delta (2026-12-10): uniform U16 added; U12 verified
+
+Recorded under the standing contract's audit procedure (Part II, II.4; the delta is stated in its form).
+
+* New quantization entry point: the uniform family at width 16 (U16, 65535
+  levels, qmax 32767, aligned little-endian 2-byte codes, 16.125 bpw).
+  up_quant_row's precondition is unchanged (caller refuses non-finite rows
+  first, up_row_ok); the relying call sites are the same writers, extended:
+  nq2_uconv.c and nq2_uconv_glimmer.c now accept --bits 16 (their shared
+  validator uc_check in u_conv.h likewise), and mk_u.c accepts 16 for smoke
+  fixtures. nq2_udec_conv.c --from-pack consumes U16 packs through up_open +
+  up_deep_check, as it does every uniform width.
+* Hazard closed in the same commit: up_put / up_get previously dispatched
+  widths 8 / 4 / 12 explicitly and let every other width fall through to the
+  6-bit stream, so width 16 reaching the packer directly would have silently
+  mis-packed (up_open's width set was the only guard). Every supported width
+  now has an explicit branch; an unsupported width writes nothing and reads
+  0. up_open's width set is {4, 6, 8, 12, 16}; hand-laid headers claiming
+  bits 10 or 24 are refused ("inconsistent uniform header"), as is a bits-16
+  header with a wrong qmax — all pinned in u_wide_test.c.
+* Admission: nt_pack_admit / nt_pack_verify_strict (family 8) cover U16
+  through up_open + up_deep_check with no gate change; the battery proves
+  admit + strict on synthetic U12 and U16 packs and refusal of payload-
+  flipped copies at both widths. pk_check accepts both (it names the U16
+  pack "U16" in its OK line).
+* Battery cases in the same commit, per clause 5: u_wide_test.c, wired into
+  make check (stream, quantizer, requantization convergence, near-zero,
+  container + admission, invalid widths, code-0 refusal, storage accounting,
+  and the Qwen3 fidelity cross-check when the fidelity crew's extracts are
+  passed). U12's cases join U16's there; u12_test.c already covered U12's
+  stream and quantizer.
+* Fidelity note for the record: U16 with binary16 group scales measures
+  ~5-6x WORSE rel L2 than UDEC16 on the Qwen3 extracts (5.9e-4 / 4.9e-4 vs
+  9.5e-5), not 3.28x better as the levels ratio naively predicts: its scales
+  (groupmax / 32767) sit in the binary16 subnormal range at ordinary weight
+  magnitudes (mean |sd/s - 1| ~ 0.5%), and in the ~50% of groups where the
+  stored scale rounds down, the group maximum clamps at qmax and carries
+  that error alone. The format is bit-faithful to the family recipe,
+  weakness included; see u_wide_test.c section 6 and Crew M's report.

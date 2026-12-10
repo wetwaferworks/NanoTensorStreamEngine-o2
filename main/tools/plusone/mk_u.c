@@ -4,7 +4,7 @@
 #include "u_pack.h"
 static uint64_t s = 7; static float fr(void) { s = s * 6364136223846793005ull + 1442695040888963407ull; return (float)((s >> 40) * (1.0 / 16777216.0)) * 2.f - 1.f; }
 int main(int argc, char **argv) {
-    if (argc < 3) return 2; int b = atoi(argv[2]); if (b != 4 && b != 6 && b != 8 && b != 12) { fprintf(stderr, "bits must be 4, 6, 8 or 12\n"); return 2; } const char *nm[2] = {"x.in_proj.weight", "x.down_proj.weight"}; uint32_t rows[2] = {300, 64}, cols[2] = {452, 1570};
+    if (argc < 3) return 2; int b = atoi(argv[2]); if (b != 4 && b != 6 && b != 8 && b != 12 && b != 16) { fprintf(stderr, "bits must be 4, 6, 8, 12 or 16\n"); return 2; } const char *nm[2] = {"x.in_proj.weight", "x.down_proj.weight"}; uint32_t rows[2] = {300, 64}, cols[2] = {452, 1570};
     FILE *f = fopen(argv[1], "wb"); if (!f) { fprintf(stderr, "cannot write %s\n", argv[1]); return 1; } uint32_t v; uint64_t q; uint64_t hdr = 4 + 4 + 4 + 4 + 8 + 8 + 4 + 16 + 8 + 4 + 24 + 8; for (int i = 0; i < 2; i++) hdr += 2 + strlen(nm[i]) + 4 * 3 + 8 * 4;
     uint64_t off = (hdr + 255) & ~255ull, co[2], so[2], cb[2], sb[2], ng[2];
     for (int i = 0; i < 2; i++) { ng[i] = (cols[i] + 127) / 128; cb[i] = rows[i] * ng[i] * up_gbytes(b); sb[i] = rows[i] * ng[i] * 2; co[i] = off; off += cb[i]; so[i] = off; off += sb[i]; }
