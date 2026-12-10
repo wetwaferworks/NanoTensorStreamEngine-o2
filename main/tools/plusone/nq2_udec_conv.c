@@ -1,5 +1,5 @@
-/* nq2_udec_conv.c - write UDEC packs (UDEC8 / UDEC12 / UDEC16, u_dec.h: .nq2 v3, flags 32, one binary16
- * scale per 128-weight group, JD's decimal number family) from three sources, one binary:
+/* nq2_udec_conv.c - write UDEC packs (UDEC8 / UDEC12 / UDEC16, u_dec.h: .nq2 v3, flags 32, one scale
+ * per 128-weight group in the --sfmt storage format, JD's decimal number family) from three sources, one binary:
  *
  *   --ckpt DIR --model glimmer   a Muse Glimmer bf16 checkpoint, streamed in row blocks exactly as
  *                                nq2_uconv_glimmer.c enumerates and reads it (embedding, per-layer probe
@@ -9,7 +9,7 @@
  *                                nothing else: the shipped converter packs the mixer stack only),
  *                                whole tensors loaded with nemo_load_f32 and every width quantized
  *                                from the one load.
- *   --from-pack IN.nq2           an existing uniform U pack (flags 8, any width 4 / 6 / 8 / 12): each tensor
+ *   --from-pack IN.nq2           an existing uniform U pack (flags 8, any width 4 / 6 / 8 / 12 / 16): each tensor
  *                                row is decoded with up_decode_row and requantized with ud_quant_row,
  *                                streamed in row blocks; nothing whole-tensor is held beyond a block.
  *
@@ -28,7 +28,11 @@
  * exists. Rows with NaN or Inf are refused. Each pack gets a manifest sidecar (NAME-udec<bits>.nq2manifest,
  * "nq2-udec-manifest 1") with the per-width median / p95 / max tensor rel L2.
  * usage: nq2_udec_conv (--ckpt DIR --model glimmer|nemo | --from-pack IN.nq2) (--out-dir DIR | --stats-only)
- *                      [--bits 8,12,16] [--name N] [--threads T] [--max-tensors N] [--tsv F]
+ *                      [--bits 8,12,16] [--name N] [--threads T] [--max-tensors N] [--tsv F] [--sfmt 1|2]
+ * --sfmt selects the scale storage format written into the container's sfmt slot:
+ * 1 = binary16 scales (the default; every pack this writer produced before 2026-12-10),
+ * 2 = binary32 scales (Crew I production adoption, directive section 4). The default
+ * stays 1: sfmt 2 is written only when it is explicitly requested.
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,17 +77,26 @@ typedef struct {
     double *rel, *sse;
 } wr;
 
-/* quantize rows [lo, hi) of J->w with ud_quant_row, decode each row back and keep its squared error */
-typedef struct { int bits; const float *w; int C, NG; uint8_t *cd; uint16_t *sc; double *sse; int *bad; } job;
+/* quantize rows [lo, hi) of J->w in J->sfmt's scale storage, decode each row back
+ * with the matching decoder and keep its squared error. J->sc is uint16_t scales
+ * under sfmt 1 and float scales under sfmt 2; the byte counts are the caller's. */
+typedef struct { int bits, sfmt; const float *w; int C, NG; uint8_t *cd; void *sc; double *sse; int *bad; } job;
 static void run_rows(void *p, long lo, long hi) {
     job *J = p; int GB = ud_gbytes(J->bits);
     float *dec = malloc((size_t)J->C * sizeof(float)); if (!dec) { for (long r = lo; r < hi; r++) J->bad[r] = 1; return; }
     for (long r = lo; r < hi; r++) {
         const float *wrow = J->w + (size_t)r * J->C;
         if (!ud_row_ok(wrow, J->C)) { J->bad[r] = 1; J->sse[r] = 0; continue; }
-        uint8_t *cd = J->cd + (size_t)r * J->NG * GB; uint16_t *sc = J->sc + (size_t)r * J->NG;
-        ud_quant_row(wrow, J->C, J->bits, cd, sc);
-        ud_decode_row(cd, sc, J->C, J->bits, dec);
+        uint8_t *cd = J->cd + (size_t)r * J->NG * GB;
+        if (J->sfmt == UD_SFMT_F32) {
+            float *sc = (float *)J->sc + (size_t)r * J->NG;
+            ud_quant_row_f32(wrow, J->C, J->bits, cd, sc);
+            ud_decode_row_f32(cd, sc, J->C, J->bits, dec);
+        } else {
+            uint16_t *sc = (uint16_t *)J->sc + (size_t)r * J->NG;
+            ud_quant_row(wrow, J->C, J->bits, cd, sc);
+            ud_decode_row(cd, sc, J->C, J->bits, dec);
+        }
         double e = 0; for (int k = 0; k < J->C; k++) { double d = (double)wrow[k] - dec[k]; e += d * d; }
         J->sse[r] = e;
     }
@@ -128,7 +141,7 @@ static const struct { const char *leaf; int cls; } LEAF[8] = {
 
 int main(int argc, char **argv) {
     const char *ckpt = NULL, *model = NULL, *frompack = NULL, *odir = NULL, *bl = "12", *nm = NULL, *tsv = NULL;
-    int nt = 4, stats = 0, maxt = 1 << 30;
+    int nt = 4, stats = 0, maxt = 1 << 30, sfmt = UD_SFMT_F16;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--ckpt") && v) { ckpt = v; i++; } else if (!strcmp(a, "--model") && v) { model = v; i++; }
@@ -136,8 +149,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--bits") && v) { bl = v; i++; } else if (!strcmp(a, "--name") && v) { nm = v; i++; }
         else if (!strcmp(a, "--threads") && v) { nt = atoi(v); i++; } else if (!strcmp(a, "--max-tensors") && v) { maxt = atoi(v); i++; }
         else if (!strcmp(a, "--tsv") && v) { tsv = v; i++; } else if (!strcmp(a, "--stats-only")) stats = 1;
-        else { fprintf(stderr, "usage: nq2_udec_conv (--ckpt DIR --model glimmer|nemo | --from-pack IN.nq2) (--out-dir DIR | --stats-only) [--bits 8,12,16] [--name N] [--threads T] [--max-tensors N] [--tsv F]\n"); return 2; }
+        else if (!strcmp(a, "--sfmt") && v) { sfmt = atoi(v); i++; }
+        else { fprintf(stderr, "usage: nq2_udec_conv (--ckpt DIR --model glimmer|nemo | --from-pack IN.nq2) (--out-dir DIR | --stats-only) [--bits 8,12,16] [--name N] [--threads T] [--max-tensors N] [--tsv F] [--sfmt 1|2]\n"); return 2; }
     }
+    if (!ud_sfmt_ok(sfmt)) { fprintf(stderr, "--sfmt must be 1 (binary16 scales) or 2 (binary32 scales)\n"); return 2; }
+    const int SPG = ud_sbytes_pg(sfmt);   /* stored bytes per group scale under the chosen format */
     if ((ckpt && frompack) || (!ckpt && !frompack)) { fprintf(stderr, "need exactly one source: --ckpt DIR --model glimmer|nemo, or --from-pack IN.nq2\n"); return 2; }
     int mode = 0;   /* 1 glimmer, 2 nemo, 3 from-pack */
     if (frompack) mode = 3;
@@ -161,6 +177,7 @@ int main(int argc, char **argv) {
     char src_desc[1400];
     uint64_t skip_text_n = 0, skip_vis_n = 0, skip_oth_n = 0, skip_text_p = 0, skip_vis_p = 0, skip_oth_p = 0;
 #define PUSH(nm_, cls_, ti_) do { \
+        if (strlen(nm_) >= sizeof T[n].name) { fprintf(stderr, "%s: tensor name does not fit the container's %d-byte name field; refusing rather than truncating it into a possible collision\n", nm_, (int)sizeof T[n].name); return 1; } \
         if (n == cap) { cap = cap ? cap * 2 : 64; T = realloc(T, (size_t)cap * sizeof *T); if (!T) { fprintf(stderr, "out of memory\n"); return 1; } } \
         snprintf(T[n].name, sizeof T[n].name, "%s", nm_); T[n].cls = cls_; T[n].ti = ti_; n++; } while (0)
     if (mode == 1 || mode == 2) {
@@ -216,6 +233,9 @@ int main(int argc, char **argv) {
         static const char *fp_cls[1] = {"matrix"};
         cls_name = fp_cls; ncls = 1;
         if (up_open(&SP, frompack, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+        /* Admission (Crew G audit, 2026-12-10): a pack changed after it was written must not be
+         * converted into a fresh trusted pack; admit the payload before decoding any of it. */
+        if (up_deep_check(&SP, why, sizeof why)) { fprintf(stderr, "%s: %s\n", frompack, why); return 1; }
         have_sp = 1;
         snprintf(src_desc, sizeof src_desc, "uniform pack %s (U%d, flags 8)", frompack, SP.bits);
         for (uint32_t i = 0; i < SP.n; i++) { if (SP.t[i].rows > 2147483647u || SP.t[i].cols > 2147483647u) { fprintf(stderr, "%s: shape too large to convert\n", SP.t[i].name); return 1; } PUSH(SP.t[i].name, 0, NULL); T[n - 1].rows = (int)SP.t[i].rows; T[n - 1].cols = (int)SP.t[i].cols; }
@@ -224,6 +244,7 @@ int main(int argc, char **argv) {
     }
 #undef PUSH
     if (n <= 0) { fprintf(stderr, "nothing to convert\n"); return 2; }
+    if (n > 100000) { fprintf(stderr, "too many tensors for the container (the reader's limit is 100000)\n"); return 1; }
 
     /* ---- container geometry, identical for every width except the code byte counts ---- */
     ud_tensor *UT = calloc((size_t)n, sizeof(ud_tensor));
@@ -249,7 +270,7 @@ int main(int argc, char **argv) {
         if (!W[b].cofs || !W[b].sofs || !W[b].cby || !W[b].sby || !W[b].cfnv || !W[b].sfnv || !W[b].rel || !W[b].sse) { fprintf(stderr, "out of memory\n"); return 1; }
         W[b].gen = ud_gen_prefix(B[b], (uint32_t)n, UT);
         uint64_t pos = body;
-        for (int i = 0; i < n; i++) { uint64_t cb = (uint64_t)T[i].rows * UT[i].ngr * (uint64_t)ud_gbytes(B[b]), sb = (uint64_t)T[i].rows * UT[i].ngr * 2;
+        for (int i = 0; i < n; i++) { uint64_t cb = (uint64_t)T[i].rows * UT[i].ngr * (uint64_t)ud_gbytes(B[b]), sb = (uint64_t)T[i].rows * UT[i].ngr * (uint64_t)SPG;
             W[b].cofs[i] = pos; W[b].cby[i] = cb; W[b].sofs[i] = al(pos + cb); W[b].sby[i] = sb; pos = al(W[b].sofs[i] + sb); }
         W[b].pos = pos;
         if (stats) continue;
@@ -265,7 +286,7 @@ int main(int argc, char **argv) {
     /* streaming buffers, sized once for the widest tensor in the list (modes 1 and 3) */
     int maxC = 0, maxNG = 0; for (int i = 0; i < n; i++) { if (T[i].cols > maxC) maxC = T[i].cols; int NG = (T[i].cols + UP_G - 1) / UP_G; if (NG > maxNG) maxNG = NG; }
     uint16_t *raw = NULL; float *bw = NULL;
-    uint8_t *bcd[MAXW] = {0}, *src_cd = NULL; uint16_t *bsc[MAXW] = {0}, *src_sc = NULL;
+    uint8_t *bcd[MAXW] = {0}, *src_cd = NULL; uint8_t *bsc[MAXW] = {0}; uint16_t *src_sc = NULL;
     double *bsse[MAXW];
     int *bbad = malloc((size_t)BROWS * sizeof(int));
     for (int b = 0; b < nb; b++) bsse[b] = malloc((size_t)BROWS * sizeof(double));
@@ -273,7 +294,7 @@ int main(int argc, char **argv) {
     for (int b = 0; b < nb; b++) if (!bsse[b]) { fprintf(stderr, "out of memory\n"); goto fail; }
     if (mode != 2) {
         raw = malloc((size_t)BROWS * (size_t)maxC * 2); bw = malloc((size_t)BROWS * (size_t)maxC * sizeof(float));
-        for (int b = 0; b < nb; b++) { bcd[b] = malloc((size_t)BROWS * (size_t)maxNG * (size_t)ud_gbytes(B[b])); bsc[b] = malloc((size_t)BROWS * (size_t)maxNG * 2); }
+        for (int b = 0; b < nb; b++) { bcd[b] = malloc((size_t)BROWS * (size_t)maxNG * (size_t)ud_gbytes(B[b])); bsc[b] = malloc((size_t)BROWS * (size_t)maxNG * (size_t)SPG); }
         if (!raw || !bw) { fprintf(stderr, "out of memory\n"); goto fail; }
         for (int b = 0; b < nb; b++) if (!bcd[b] || !bsc[b]) { fprintf(stderr, "out of memory\n"); goto fail; }
         if (mode == 3) { src_cd = malloc((size_t)BROWS * (size_t)maxNG * (size_t)up_gbytes(SP.bits)); src_sc = malloc((size_t)BROWS * (size_t)maxNG * 2);
@@ -292,11 +313,11 @@ int main(int argc, char **argv) {
             double *sse_row = malloc((size_t)R * sizeof(double)); int *bad = calloc((size_t)R, sizeof(int));
             if (!sse_row || !bad) { fprintf(stderr, "out of memory\n"); free(w); goto fail; }
             for (int b = 0; b < nb; b++) {
-                int GB = ud_gbytes(B[b]); size_t cb = (size_t)R * NG * GB, sb = (size_t)R * NG * 2;
-                uint8_t *cd = malloc(cb); uint16_t *sc = malloc(sb);
+                int GB = ud_gbytes(B[b]); size_t cb = (size_t)R * NG * GB, sb = (size_t)R * NG * (size_t)SPG;
+                uint8_t *cd = malloc(cb); void *sc = malloc(sb);
                 if (!cd || !sc) { fprintf(stderr, "out of memory\n"); free(cd); free(sc); free(w); free(sse_row); free(bad); goto fail; }
                 memset(bad, 0, (size_t)R * sizeof(int));
-                job J = {B[b], w, C, NG, cd, sc, sse_row, bad};
+                job J = {B[b], sfmt, w, C, NG, cd, sc, sse_row, bad};
                 pk_parallel(nt, R, run_rows, &J);
                 double e = 0;
                 for (int r = 0; r < R; r++) { if (bad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf; refusing\n", T[i].name, r); free(cd); free(sc); free(w); free(sse_row); free(bad); goto fail; } e += sse_row[r]; }
@@ -331,17 +352,17 @@ int main(int argc, char **argv) {
                 for (int b = 0; b < nb; b++) {
                     int GB = ud_gbytes(B[b]);
                     memset(bbad, 0, (size_t)nr * sizeof(int));
-                    job J = {B[b], bw, C, NG, bcd[b], bsc[b], bsse[b], bbad};
+                    job J = {B[b], sfmt, bw, C, NG, bcd[b], bsc[b], bsse[b], bbad};
                     pk_parallel(nt, nr, run_rows, &J);
                     double e = 0;
                     for (int r = 0; r < nr; r++) { if (bbad[r]) { fprintf(stderr, "%s row %d has a NaN or Inf; refusing\n", T[i].name, r0 + r); if (sf) fclose(sf); goto fail; } e += bsse[b][r]; }
                     W[b].sse[i] += e;
-                    size_t cb = (size_t)nr * NG * GB, sb = (size_t)nr * NG * 2;
+                    size_t cb = (size_t)nr * NG * GB, sb = (size_t)nr * NG * (size_t)SPG;
                     W[b].cfnv_run = up_fnv(W[b].cfnv_run, bcd[b], cb);
                     if (W[b].f) {
                         W[b].gen = up_fnv(W[b].gen, bcd[b], cb);   /* codes fold into the chain block by block, in order */
                         if (FSEEK(W[b].f, (long long)(W[b].cofs[i] + (uint64_t)r0 * NG * GB), SEEK_SET) || fwrite(bcd[b], 1, cb, W[b].f) != cb) { fprintf(stderr, "write failed\n"); if (sf) fclose(sf); goto fail; }
-                        if (FSEEK(W[b].f, (long long)(W[b].sofs[i] + (uint64_t)r0 * NG * 2), SEEK_SET) || fwrite(bsc[b], 1, sb, W[b].f) != sb) { fprintf(stderr, "write failed\n"); if (sf) fclose(sf); goto fail; }
+                        if (FSEEK(W[b].f, (long long)(W[b].sofs[i] + (uint64_t)r0 * NG * (uint64_t)SPG), SEEK_SET) || fwrite(bsc[b], 1, sb, W[b].f) != sb) { fprintf(stderr, "write failed\n"); if (sf) fclose(sf); goto fail; }
                     }
                 }
             }
@@ -376,12 +397,12 @@ int main(int argc, char **argv) {
         if (W[b].f) {
             FILE *f = W[b].f; FSEEK(f, 0, SEEK_SET);
             uint32_t ver = 3, blk = 128, ent = 1u << B[b], nn = (uint32_t)n, flags = UD_FLAG_DECIMAL, bits = (uint32_t)B[b],
-                     hmax = (uint32_t)ud_hmax(B[b]), sfmt = 1, aln = UP_ALIGN, rsv = 0;
+                     hmax = (uint32_t)ud_hmax(B[b]), sfmtw = (uint32_t)sfmt, aln = UP_ALIGN, rsv = 0;
 #define UW(ptr, sz, cnt) do { if (fwrite((ptr), (sz), (cnt), f) != (size_t)(cnt)) { fprintf(stderr, "write failed\n"); fclose(f); W[b].f = NULL; remove(W[b].tmpp); rc = 1; goto after_pack; } } while (0)
             UW("NQ2\0", 1, 4); UW(&ver, 4, 1); UW(&blk, 4, 1); UW(&ent, 4, 1); UW(&tw, 8, 1); UW(&tg, 8, 1); UW(&nn, 4, 1);
             for (int i = 0; i < n; i++) { uint64_t g = (uint64_t)T[i].rows * UT[i].ngr; UW(&g, 8, 1); }
             UW(&W[b].gen, 8, 1); UW(&flags, 4, 1);
-            UW(&bits, 4, 1); UW(&hmax, 4, 1); UW(&hmax, 4, 1); UW(&sfmt, 4, 1); UW(&aln, 4, 1); UW(&rsv, 4, 1); UW(&body, 8, 1);
+            UW(&bits, 4, 1); UW(&hmax, 4, 1); UW(&hmax, 4, 1); UW(&sfmtw, 4, 1); UW(&aln, 4, 1); UW(&rsv, 4, 1); UW(&body, 8, 1);
             for (int i = 0; i < n; i++) { uint16_t L = (uint16_t)strlen(T[i].name); uint32_t r = (uint32_t)T[i].rows, c = (uint32_t)T[i].cols, g = UT[i].ngr;
                 UW(&L, 2, 1); UW(T[i].name, 1, L); UW(&r, 4, 1); UW(&c, 4, 1); UW(&g, 4, 1);
                 UW(&W[b].cofs[i], 8, 1); UW(&W[b].cby[i], 8, 1); UW(&W[b].sofs[i], 8, 1); UW(&W[b].sby[i], 8, 1); }
@@ -395,8 +416,8 @@ int main(int argc, char **argv) {
             W[b].f = NULL;
             if (rename(W[b].tmpp, W[b].path)) { fprintf(stderr, "could not finish %s\n", W[b].path); rc = 1; continue; }
             char mp[1320]; snprintf(mp, sizeof mp, "%smanifest", W[b].path); FILE *M = fopen(mp, "w");
-            if (M) { fprintf(M, "nq2-udec-manifest 1\nname %s\nformat UDEC%d\ngeneration %016llx\nbits %d\nflags 32\ngroup 128\ntensors %d\nweights %llu\nsource %s\nrel_l2_median %.6f\nrel_l2_p95 %.6f\nrel_l2_max %.6f\n",
-                    nm, B[b], (unsigned long long)W[b].gen, B[b], n, (unsigned long long)tw, src_desc, med, p95, mx);
+            if (M) { fprintf(M, "nq2-udec-manifest 1\nname %s\nformat UDEC%d\nsfmt %d\ngeneration %016llx\nbits %d\nflags 32\ngroup 128\ntensors %d\nweights %llu\nsource %s\nrel_l2_median %.6f\nrel_l2_p95 %.6f\nrel_l2_max %.6f\n",
+                    nm, B[b], sfmt, (unsigned long long)W[b].gen, B[b], n, (unsigned long long)tw, src_desc, med, p95, mx);
                 for (int i = 0; i < n; i++) fprintf(M, "tensor %d %s %d %d codes_fnv=%016llx scales_fnv=%016llx rel_l2=%.6f\n", i, T[i].name, T[i].rows, T[i].cols, (unsigned long long)W[b].cfnv[i], (unsigned long long)W[b].sfnv[i], W[b].rel[i]);
                 fprintf(M, "end\n"); fclose(M); }
             printf("UDEC%d pack %s\n  generation %016llx  file %llu B (%.3f GiB)\n", B[b], W[b].path, (unsigned long long)W[b].gen, (unsigned long long)fsz, fsz / 1073741824.0);

@@ -26,8 +26,17 @@
  * below recover JD's digits exactly.
  *
  * Grouped quantization mirrors u_pack.h: per group of UP_G (128) weights along a row, one
- * binary16 scale sd = max|w| / vmax (vmax = 9.9 / 9.99 / 99.99), stored RNE; a group whose
- * scale underflows to f16 zero is stored with scale 0 and every code = the zero code.
+ * scale sd = max|w| / vmax (vmax = 9.9 / 9.99 / 99.99); a group whose scale underflows its
+ * storage format to zero is stored with scale 0 and every code = the zero code. The scale
+ * storage format is the container's sfmt slot: 1 = binary16, stored RNE (the original
+ * format); 2 = binary32, stored exactly (adopted 2026-12-10, Crew I, under Gizmo's
+ * Integration and Verification Directive section 4 as authorized by JD: Crew D's section
+ * 6.3 measurements showed the binary16 scale is the fidelity wound at UDEC16, 7,209 clamped
+ * weights and a 152x near-zero collapse that binary32 removes). The row quantizers and
+ * decoders below are the binary16 forms; the binary32 forms carry the _f32 suffix and the
+ * same names otherwise. Both compute counts against the scale AS STORED (the binary16
+ * forms against the RNE-rounded value, the binary32 forms against the exact float), so a
+ * pack decodes identically wherever it is read.
  *   code_k = rint((w_k / sd) * step) clamped to [-hmax, +hmax], step = 10 (UDEC8) or 100.
  *   decode w'_k = (code_k - hmax) / step * sd.
  * Byte packing within a group (16 * bits bytes: 128 / 192 / 256):
@@ -40,15 +49,30 @@
  * flags 8 and the plus-one reader flags 16, and both refuse these files). The header layout is
  * the uniform family's, field for field: after the common prefix (magic, version, block,
  * entries = 1 << bits, totals, tensor count, per-tensor group counts, generation, flags) come
- * six u32 slots: bits, qmax slot = hmax, offset slot = hmax, scale format 1, alignment 256,
- * reserved 0; then the body offset and the tensor table (name, rows, cols, groups, code
- * offset/bytes, scale offset/bytes). Generation chain: FNV-1a from UP_FNV0 over the tag "NQ2D",
+ * six u32 slots: bits, qmax slot = hmax, offset slot = hmax, scale format (1 = binary16
+ * scales, 2 = binary32 scales; any other value is refused by name, never reinterpreted),
+ * alignment 256, reserved 0; then the body offset and the tensor table (name, rows, cols,
+ * groups, code offset/bytes, scale offset/bytes). Generation chain: FNV-1a from UP_FNV0 over the tag "NQ2D",
  * bits, tensor count, then per tensor (name, rows, cols), then per tensor its codes and scales.
  *
  * DTC: a UDEC code is a count of decimal digits, h = sum over places of digit * place, so Split
  * Dense Tensor Compute (Split DTC, u_dtc_dec.c) factors the table by digit place: 2 / 3 / 4
  * tables of 10 entries per activation (20 / 30 / 40 entries) instead of one table of
  * 199 / 1999 / 19999.
+ *
+ * Hardening contracts (2026-12-10, Crew A, per Gizmo's Implementation Hardening Directive,
+ * answering spec findings F2/F3/F4/F6/F7/F8): the contracts below are now explicit and tested
+ * (u_dec_hardening_test.c). udec12_put OVERWRITES its field (the old OR-into-buffer semantics
+ * survive only as udec12_put_or, a named fast path for known-cleared buffers). The width-generic
+ * helpers reject unsupported widths explicitly: sentinel returns from ud_hmax / ud_step /
+ * ud_vmax / ud_nplaces / ud_gbytes, UD_INVALID_CODE from ud_get, and no-write no-ops from
+ * ud_put / ud_quant_row / ud_decode_row; nothing silently dispatches to the UDEC16 path anymore.
+ * The row quantizers in this header are the UNCHECKED internal fast path: their precondition
+ * (finite inputs, a supported width) is enforced by the checked public interface in
+ * u_dec_checked.h, which also carries the validated-pack boundary; quantization telemetry and
+ * the strict no-group-loss mode live in u_dec_telemetry.h. Neutral (all-zero-value) code
+ * buffers are produced by ud_codes_fill_neutral below: a zero-FILLED buffer is count -hmax in
+ * every slot, not zero.
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
 #ifndef U_DEC_H
 #define U_DEC_H
@@ -61,12 +85,34 @@
 
 #define UD_FLAG_DECIMAL 32u
 
+/* ---- scale storage formats (the container's sfmt slot) ---- */
+/* 1 = binary16 scales (the original format), 2 = binary32 scales (adopted 2026-12-10,
+ * Crew I, directive section 4, JD-authorized). Every other value is unsupported and is
+ * refused by name at open time; no reader in this family reinterprets a scale payload
+ * under a format other than the one the header declares. ud_sbytes_pg is the stored
+ * bytes per group scale under a format, or -1 for an unsupported format. */
+#define UD_SFMT_F16 1
+#define UD_SFMT_F32 2
+static inline int ud_sfmt_ok(int sfmt) { return sfmt == UD_SFMT_F16 || sfmt == UD_SFMT_F32; }
+static inline int ud_sbytes_pg(int sfmt) { return sfmt == UD_SFMT_F16 ? 2 : sfmt == UD_SFMT_F32 ? 4 : -1; }
+/* The value of group g's scale under whichever storage format the buffer holds. */
+static inline float ud_scale_value(const void *scales, int sfmt, uint64_t g) {
+    if (sfmt == UD_SFMT_F32) return ((const float *)scales)[g];
+    return up_h2f(((const uint16_t *)scales)[g]);
+}
+
 /* ---- the number, per width ---- */
-static inline int ud_hmax(int bits) { return bits == 8 ? 99 : bits == 12 ? 999 : bits == 16 ? 9999 : -1; }
-static inline int ud_step(int bits) { return bits == 8 ? 10 : (bits == 12 || bits == 16) ? 100 : -1; }
-static inline float ud_vmax(int bits) { return bits == 8 ? 9.9f : bits == 12 ? 9.99f : bits == 16 ? 99.99f : 0.f; }
-static inline int ud_gbytes(int bits) { return 16 * bits; }   /* 128 / 192 / 256, the U-series formula */
-static inline int ud_nplaces(int bits) { return bits == 8 ? 2 : bits == 12 ? 3 : bits == 16 ? 4 : 0; }
+/* Width contract (hardening directive section 4.2): the only supported widths are 8, 12 and
+ * 16. Every width-generic helper below answers an unsupported width with an explicit,
+ * documented invalid result (a sentinel return, UD_INVALID_CODE, or a no-write no-op); no
+ * helper silently substitutes another width's representation. ud_width_ok is the predicate
+ * the checked interfaces (u_dec_checked.h) gate on. */
+static inline int ud_width_ok(int bits) { return bits == 8 || bits == 12 || bits == 16; }
+static inline int ud_hmax(int bits) { return bits == 8 ? 99 : bits == 12 ? 999 : bits == 16 ? 9999 : -1; }   /* -1: invalid width */
+static inline int ud_step(int bits) { return bits == 8 ? 10 : (bits == 12 || bits == 16) ? 100 : -1; }      /* -1: invalid width */
+static inline float ud_vmax(int bits) { return bits == 8 ? 9.9f : bits == 12 ? 9.99f : bits == 16 ? 99.99f : 0.f; }   /* 0: invalid width */
+static inline int ud_gbytes(int bits) { return ud_width_ok(bits) ? 16 * bits : -1; }   /* 128 / 192 / 256 at 8 / 12 / 16; -1: invalid width (was 16*bits for ANY width, e.g. 64 at bits=4) */
+static inline int ud_nplaces(int bits) { return bits == 8 ? 2 : bits == 12 ? 3 : bits == 16 ? 4 : 0; }       /* 0: invalid width */
 
 /* ---- UDEC8: the decimal byte ---- */
 #define UDEC_TMAX 99
@@ -82,7 +128,15 @@ static inline int udec_frac(uint8_t c)  { int t = (int)c - UDEC_TMAX; return (t 
  * inherent: t is the tenths count, so 0.9 + 0.1 lands on t = 10 = 1.0. */
 static inline uint8_t udec_add_t(uint8_t c, int dt) { long long t = (long long)((int)c - UDEC_TMAX) + dt; if (t > UDEC_TMAX) t = UDEC_TMAX; if (t < -UDEC_TMAX) t = -UDEC_TMAX; return (uint8_t)((int)t + UDEC_TMAX); }   /* widened: a dt near INT_MAX would overflow int before the clamp */
 /* Quantize one row into UDEC bytes (one per weight) + one binary16 scale per
- * group of UP_G, mirroring up_quant_row's structure. */
+ * group of UP_G, mirroring up_quant_row's structure.
+ * PRECONDITION (all three row quantizers in this header; spec finding F6): every input value
+ * is finite. A NaN reaching the (int) cast of a rintf result here would be undefined behavior.
+ * Finite magnitude is NOT restricted: since 2026-12-10 the counts are clamped in the float
+ * domain before the cast (the udec_encode discipline), so no finite value, however large,
+ * reaches an out-of-range cast; huge values saturate their group's scale at 65504 and clamp
+ * their counts, definedly. This is the unchecked internal fast path; the checked public
+ * interface that enforces the finiteness precondition is ud_quant_row_checked
+ * (u_dec_checked.h). */
 static inline void udec_quant_row(const float *w, int cols, uint8_t *codes, uint16_t *scales) {
     int NG = (cols + UP_G - 1) / UP_G;
     for (int gi = 0; gi < NG; gi++) {
@@ -94,7 +148,7 @@ static inline void udec_quant_row(const float *w, int cols, uint8_t *codes, uint
         uint8_t *gp = codes + (size_t)gi * UP_G;
         for (int k = 0; k < UP_G; k++) {
             int t = 0;
-            if (k < n && !zs) t = udec_clamp_t((int)rintf((s0[k] / sd) * 10.f));
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 10.f); if (q > 99.f) q = 99.f; if (q < -99.f) q = -99.f; t = (int)q; }   /* clamp in the float domain first (the udec_encode discipline): with a saturated scale (sd = 65504) and a huge finite weight the unclamped count can exceed int range, and casting it would be UB; the float clamp is bit-identical wherever the old cast was defined */
             gp[k] = (uint8_t)(t + UDEC_TMAX);
         }
     }
@@ -115,7 +169,26 @@ static inline void udec_decode_row(const uint8_t *codes, const uint16_t *scales,
 static inline int udec12_clamp_h(int h) { return h > UDEC12_HMAX ? UDEC12_HMAX : (h < -UDEC12_HMAX ? -UDEC12_HMAX : h); }
 static inline int udec12_digit(int h) { return (h < 0 ? -h : h) / 100; }
 static inline int udec12_frac(int h)  { return (h < 0 ? -h : h) % 100; }
-static inline void udec12_put(uint8_t *gp, int k, unsigned c) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); gp[by + 1] |= (uint8_t)(c >> (8 - sh)); if (sh > 4) gp[by + 2] |= (uint8_t)(c >> (16 - sh)); }
+/* udec12_put: OVERWRITE-safe field write (hardening directive section 4.1). Clears exactly the
+ * 12-bit field at slot k, preserves every adjacent field, takes the code modulo 4096, and
+ * touches only the field's own bytes (by, by+1, and by+2 only when the field straddles into
+ * it, sh > 4; at k = 127, sh = 4, so the last group byte touched is 191 of 192). Before
+ * 2026-12-10 this function OR-ed into the buffer: put(0xabc) then put(0x123) at one slot read
+ * back 0xbbf, and the quantizer's memset was load-bearing. That semantics was the F4 defect;
+ * it survives only as the explicitly named fast path below. */
+static inline void udec12_put(uint8_t *gp, int k, unsigned c) {
+    int bit = 12 * k, by = bit >> 3, sh = bit & 7;
+    uint32_t w = (uint32_t)gp[by] | ((uint32_t)gp[by + 1] << 8) | (sh > 4 ? ((uint32_t)gp[by + 2] << 16) : 0u);
+    w = (w & ~(0xfffu << sh)) | ((c & 4095u) << sh);
+    gp[by] = (uint8_t)w; gp[by + 1] = (uint8_t)(w >> 8); if (sh > 4) gp[by + 2] = (uint8_t)(w >> 16);
+}
+/* udec12_put_or: the historical OR-accumulating write, kept as an internal fast path under an
+ * explicit contract: the destination field MUST already hold zero (a memset-cleared or
+ * neutral-managed buffer whose slot was never written). Writing a nonzero field with this
+ * function yields the bitwise OR of old and new codes, by design of the fast path; callers
+ * that cannot prove the precondition use udec12_put. The two semantics are never ambiguous:
+ * the name states which one a call site gets. */
+static inline void udec12_put_or(uint8_t *gp, int k, unsigned c) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); gp[by + 1] |= (uint8_t)(c >> (8 - sh)); if (sh > 4) gp[by + 2] |= (uint8_t)(c >> (16 - sh)); }
 static inline unsigned udec12_get(const uint8_t *gp, int k) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; unsigned v = gp[by] >> sh; v |= (unsigned)gp[by + 1] << (8 - sh); if (sh > 4) v |= (unsigned)gp[by + 2] << (16 - sh); return v & 4095u; }
 static inline void udec12_quant_row(const float *w, int cols, uint8_t *codes, uint16_t *scales) {
     int NG = (cols + UP_G - 1) / UP_G;
@@ -129,7 +202,7 @@ static inline void udec12_quant_row(const float *w, int cols, uint8_t *codes, ui
         uint8_t *gp = codes + (size_t)gi * 192;
         for (int k = 0; k < UP_G; k++) {
             int hv = 0;
-            if (k < n && !zs) hv = udec12_clamp_h((int)rintf((s0[k] / sd) * 100.f));
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 100.f); if (q > 999.f) q = 999.f; if (q < -999.f) q = -999.f; hv = (int)q; }   /* float-domain clamp before the cast, as in udec_quant_row: no finite magnitude can reach an out-of-range cast */
             udec12_put(gp, k, (unsigned)(hv + UDEC12_HMAX));
         }
     }
@@ -163,7 +236,7 @@ static inline void udec16_quant_row(const float *w, int cols, uint8_t *codes, ui
         uint8_t *gp = codes + (size_t)gi * 256;
         for (int k = 0; k < UP_G; k++) {
             int hv = 0;
-            if (k < n && !zs) hv = udec16_clamp_h((int)rintf((s0[k] / sd) * 100.f));
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 100.f); if (q > 9999.f) q = 9999.f; if (q < -9999.f) q = -9999.f; hv = (int)q; }   /* float-domain clamp before the cast, as in udec_quant_row: no finite magnitude can reach an out-of-range cast */
             udec16_put(gp, k, (unsigned)(hv + UDEC16_HMAX));
         }
     }
@@ -180,32 +253,162 @@ static inline void udec16_decode_row(const uint8_t *codes, const uint16_t *scale
 }
 
 /* ---- width-generic row access ---- */
+/* Invalid-width behavior (hardening directive section 4.2; spec finding F7). Before 2026-12-10
+ * every dispatcher below silently routed any width other than 8/12 to the UDEC16 path. Now:
+ * ud_put / ud_quant_row / ud_decode_row write NOTHING on an unsupported width, and ud_get
+ * returns UD_INVALID_CODE, a value no valid code can take (valid codes are 0..2*hmax <= 19998),
+ * so a caller that range-checks its codes catches the misuse. Callers that need a status
+ * return instead of these failure conventions use the checked interfaces in u_dec_checked.h. */
+#define UD_INVALID_CODE 0xffffffffu
 static inline void ud_put(int bits, uint8_t *gp, int k, unsigned c) {
     if (bits == 8) gp[k] = (uint8_t)c;
     else if (bits == 12) udec12_put(gp, k, c);
-    else udec16_put(gp, k, c);
+    else if (bits == 16) udec16_put(gp, k, c);
+    /* unsupported width: no write */
 }
 static inline unsigned ud_get(int bits, const uint8_t *gp, int k) {
     if (bits == 8) return gp[k];
     if (bits == 12) return udec12_get(gp, k);
-    return udec16_get(gp, k);
+    if (bits == 16) return udec16_get(gp, k);
+    return UD_INVALID_CODE;
 }
 static inline void ud_quant_row(const float *w, int cols, int bits, uint8_t *codes, uint16_t *scales) {
     if (bits == 8) udec_quant_row(w, cols, codes, scales);
     else if (bits == 12) udec12_quant_row(w, cols, codes, scales);
-    else udec16_quant_row(w, cols, codes, scales);
+    else if (bits == 16) udec16_quant_row(w, cols, codes, scales);
+    /* unsupported width: no write */
 }
 static inline void ud_decode_row(const uint8_t *codes, const uint16_t *scales, int cols, int bits, float *out) {
     if (bits == 8) udec_decode_row(codes, scales, cols, out);
     else if (bits == 12) udec12_decode_row(codes, scales, cols, out);
-    else udec16_decode_row(codes, scales, cols, out);
+    else if (bits == 16) udec16_decode_row(codes, scales, cols, out);
+    /* unsupported width: no write */
+}
+/* ---- binary32-scale row access (sfmt 2) ---- */
+/* The sfmt 2 twins of the row quantizers and decoders above: identical count grids,
+ * identical grouping, identical clamping discipline; only the scale storage differs.
+ * The ideal scale s = max|w| / vmax is itself a float and is stored exactly, so the
+ * counts are computed against s with no storage rounding at all (the binary16 forms
+ * compute against the RNE-rounded value, which is where their scale error, the F8 clamp
+ * term at the group maximum, and the subnormal underflow cliff come from). The zero-scale
+ * path survives at the float cliff: a group whose ideal scale underflows binary32 to zero
+ * (max|w| below roughly 1e-43) is stored with scale 0 and every code = the zero code,
+ * the same documented loss rule as sfmt 1, at a threshold some 38 orders of magnitude
+ * lower. A genuinely zero group (max == 0) stores scale 1.0 and zero codes, as in sfmt 1.
+ * Preconditions as for the binary16 forms: finite inputs, a supported width (the generic
+ * dispatchers write nothing on an unsupported width). */
+static inline void udec_quant_row_f32(const float *w, int cols, uint8_t *codes, float *scales) {
+    int NG = (cols + UP_G - 1) / UP_G;
+    for (int gi = 0; gi < NG; gi++) {
+        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
+        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+        float sd = m > 0.f ? m / 9.9f : 1.f;
+        int zs = !(sd > 0.f);
+        scales[gi] = zs ? 0.f : sd;
+        uint8_t *gp = codes + (size_t)gi * UP_G;
+        for (int k = 0; k < UP_G; k++) {
+            int t = 0;
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 10.f); if (q > 99.f) q = 99.f; if (q < -99.f) q = -99.f; t = (int)q; }   /* float-domain clamp before the cast, as in udec_quant_row */
+            gp[k] = (uint8_t)(t + UDEC_TMAX);
+        }
+    }
+}
+static inline void udec_decode_row_f32(const uint8_t *codes, const float *scales, int cols, float *out) {
+    int NG = (cols + UP_G - 1) / UP_G;
+    for (int gi = 0; gi < NG; gi++) {
+        float gm = scales[gi] / 10.f;
+        const uint8_t *gp = codes + (size_t)gi * UP_G;
+        int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
+        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = ((int)gp[k] - UDEC_TMAX) * gm;
+    }
+}
+static inline void udec12_quant_row_f32(const float *w, int cols, uint8_t *codes, float *scales) {
+    int NG = (cols + UP_G - 1) / UP_G;
+    memset(codes, 0, (size_t)NG * 192);
+    for (int gi = 0; gi < NG; gi++) {
+        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
+        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+        float sd = m > 0.f ? m / 9.99f : 1.f;
+        int zs = !(sd > 0.f);
+        scales[gi] = zs ? 0.f : sd;
+        uint8_t *gp = codes + (size_t)gi * 192;
+        for (int k = 0; k < UP_G; k++) {
+            int hv = 0;
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 100.f); if (q > 999.f) q = 999.f; if (q < -999.f) q = -999.f; hv = (int)q; }   /* float-domain clamp before the cast, as in udec12_quant_row */
+            udec12_put(gp, k, (unsigned)(hv + UDEC12_HMAX));
+        }
+    }
+}
+static inline void udec12_decode_row_f32(const uint8_t *codes, const float *scales, int cols, float *out) {
+    int NG = (cols + UP_G - 1) / UP_G;
+    for (int gi = 0; gi < NG; gi++) {
+        float gm = scales[gi] / 100.f;
+        const uint8_t *gp = codes + (size_t)gi * 192;
+        int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
+        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = ((int)udec12_get(gp, k) - UDEC12_HMAX) * gm;
+    }
+}
+static inline void udec16_quant_row_f32(const float *w, int cols, uint8_t *codes, float *scales) {
+    int NG = (cols + UP_G - 1) / UP_G;
+    for (int gi = 0; gi < NG; gi++) {
+        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
+        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+        float sd = m > 0.f ? m / 99.99f : 1.f;
+        int zs = !(sd > 0.f);
+        scales[gi] = zs ? 0.f : sd;
+        uint8_t *gp = codes + (size_t)gi * 256;
+        for (int k = 0; k < UP_G; k++) {
+            int hv = 0;
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 100.f); if (q > 9999.f) q = 9999.f; if (q < -9999.f) q = -9999.f; hv = (int)q; }   /* float-domain clamp before the cast, as in udec16_quant_row */
+            udec16_put(gp, k, (unsigned)(hv + UDEC16_HMAX));
+        }
+    }
+}
+static inline void udec16_decode_row_f32(const uint8_t *codes, const float *scales, int cols, float *out) {
+    int NG = (cols + UP_G - 1) / UP_G;
+    for (int gi = 0; gi < NG; gi++) {
+        float gm = scales[gi] / 100.f;
+        const uint8_t *gp = codes + (size_t)gi * 256;
+        int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
+        for (int k = 0; k < n; k++) out[(size_t)gi * UP_G + k] = ((int)udec16_get(gp, k) - UDEC16_HMAX) * gm;
+    }
+}
+static inline void ud_quant_row_f32(const float *w, int cols, int bits, uint8_t *codes, float *scales) {
+    if (bits == 8) udec_quant_row_f32(w, cols, codes, scales);
+    else if (bits == 12) udec12_quant_row_f32(w, cols, codes, scales);
+    else if (bits == 16) udec16_quant_row_f32(w, cols, codes, scales);
+    /* unsupported width: no write */
+}
+static inline void ud_decode_row_f32(const uint8_t *codes, const float *scales, int cols, int bits, float *out) {
+    if (bits == 8) udec_decode_row_f32(codes, scales, cols, out);
+    else if (bits == 12) udec12_decode_row_f32(codes, scales, cols, out);
+    else if (bits == 16) udec16_decode_row_f32(codes, scales, cols, out);
+    /* unsupported width: no write */
+}
+/* ---- neutral buffer initialization (hardening directive section 4.3) ---- */
+/* The zero VALUE of every UDEC width is the offset code hmax (99 / 999 / 9999), so a buffer
+ * cleared with memset or calloc does NOT hold zeros: byte 0 is code 0 = count -hmax, the most
+ * negative value of the format (spec section 2). Any allocation, padding, recombination,
+ * temporary-storage or partial-write path that needs a buffer of numerical zeros must fill it
+ * with the zero code instead. ud_zero_code returns that code (or -1 on an invalid width);
+ * ud_codes_fill_neutral fills ngroups whole group blocks (ud_gbytes(bits) bytes each) with
+ * it and returns 0, or -1 on an invalid width (buffer untouched). Pair it with scales of 0
+ * or f16(1.0) as the container rules require: a zero-scale group must carry all zero codes
+ * (ud_check_tensor enforces exactly that), and a neutral-filled buffer with zero scales is a
+ * well-formed all-zero payload, where a memset buffer is not. */
+static inline int ud_zero_code(int bits) { return ud_hmax(bits); }
+static inline int ud_codes_fill_neutral(int bits, uint8_t *codes, size_t ngroups) {
+    if (!ud_width_ok(bits)) return -1;
+    unsigned zc = (unsigned)ud_hmax(bits), GB = (unsigned)ud_gbytes(bits);
+    for (size_t g = 0; g < ngroups; g++) { uint8_t *gp = codes + g * GB; for (int k = 0; k < UP_G; k++) ud_put(bits, gp, k, zc); }
+    return 0;
 }
 /* 1 if every value in the row is finite (writers refuse NaN / Inf weights) */
 static inline int ud_row_ok(const float *w, int cols) { for (int k = 0; k < cols; k++) if (!isfinite(w[k])) return 0; return 1; }
 
 /* ---- container reader ---- */
 typedef struct { char name[160]; uint32_t rows, cols, ngr; uint64_t coff, cbytes, soff, sbytes; } ud_tensor;
-typedef struct { int bits, hmax; uint32_t n; uint64_t gen, total_w, total_g, body, fsize; ud_tensor *t; char path[1024]; } ud_pack;
+typedef struct { int bits, hmax, sfmt; uint32_t n; uint64_t gen, total_w, total_g, body, fsize; ud_tensor *t; char path[1024]; } ud_pack;
 static inline uint64_t ud_al(uint64_t x) { return (x + UP_ALIGN - 1) / UP_ALIGN * UP_ALIGN; }
 static inline uint64_t ud_gen_prefix(int bits, uint32_t n, const ud_tensor *T) {
     uint64_t g = up_fnv(UP_FNV0, "NQ2D", 4); uint32_t bb = (uint32_t)bits;
@@ -246,9 +449,10 @@ static inline int ud_open(ud_pack *P, const char *path, char *why, size_t wl) {
     if (flags != UD_FLAG_DECIMAL) { free(gc); UD_BAD("%s: flags %u, not a UDEC family (flag 32) pack", path, flags); }
     UD_RD(&bits, 4); UD_RD(&qmax, 4); UD_RD(&off, 4); UD_RD(&sfmt, 4); UD_RD(&aln, 4); UD_RD(&rsv, 4); UD_RD(&P->body, 8);
     if (!(bits == 8 || bits == 12 || bits == 16)) { free(gc); UD_BAD("%s: UDEC bits %u, not 8, 12 or 16", path, bits); }
-    if ((int)qmax != ud_hmax((int)bits) || off != qmax || sfmt != 1 || aln != UP_ALIGN || rsv != 0 || ent != (1u << bits))
+    if (!ud_sfmt_ok((int)sfmt)) { free(gc); UD_BAD("%s: scale format %u unsupported (this reader accepts 1 = binary16 scales and 2 = binary32 scales; the scale payload is never reinterpreted under another format)", path, sfmt); }
+    if ((int)qmax != ud_hmax((int)bits) || off != qmax || aln != UP_ALIGN || rsv != 0 || ent != (1u << bits))
         { free(gc); UD_BAD("%s: inconsistent UDEC header", path); }
-    P->bits = (int)bits; P->hmax = (int)qmax;
+    P->bits = (int)bits; P->hmax = (int)qmax; P->sfmt = (int)sfmt;
     uint64_t sw = 0, sg = 0;
     for (uint32_t i = 0; i < n; i++) {
         ud_tensor *T = &P->t[i]; uint16_t L; if (fread(&L, 2, 1, f) != 1) { free(gc); UD_BAD("%s: header truncated", path); }
@@ -259,12 +463,14 @@ static inline int ud_open(ud_pack *P, const char *path, char *why, size_t wl) {
             { free(gc); UD_BAD("%s: header truncated", path); }
         if (T->rows == 0 || T->cols == 0 || T->ngr != (T->cols + UP_G - 1) / UP_G) { free(gc); UD_BAD("%s: %s has a bad shape or group count", path, T->name); }
         if ((uint64_t)T->rows * T->ngr != gc[i]) { free(gc); UD_BAD("%s: %s group count disagrees with the group table", path, T->name); }
-        if (T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)ud_gbytes((int)bits) || T->sbytes != (uint64_t)T->rows * T->ngr * 2) { free(gc); UD_BAD("%s: %s byte counts do not match its shape", path, T->name); }
+        if (T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)ud_gbytes((int)bits) || T->sbytes != (uint64_t)T->rows * T->ngr * (uint64_t)ud_sbytes_pg((int)sfmt)) { free(gc); UD_BAD("%s: %s byte counts do not match its shape", path, T->name); }
         if (T->coff % UP_ALIGN || T->soff % UP_ALIGN) { free(gc); UD_BAD("%s: %s offset not 256-byte aligned", path, T->name); }
         if (T->coff < P->body || T->cbytes > (uint64_t)-1 - T->coff || T->soff < T->coff + T->cbytes || T->sbytes > (uint64_t)-1 - T->soff || T->soff + T->sbytes > P->fsize) { free(gc); UD_BAD("%s: %s data lies outside the body or past the end of the file", path, T->name); }
         if (i > 0 && T->coff < P->t[i - 1].soff + P->t[i - 1].sbytes) { free(gc); UD_BAD("%s: %s overlaps the previous tensor", path, T->name); }
         for (uint32_t k = 0; k < i; k++) if (!strcmp(P->t[k].name, T->name)) { free(gc); UD_BAD("%s: tensor name %s appears twice", path, T->name); }
-        sw += (uint64_t)T->rows * T->cols; sg += gc[i];
+        { uint64_t term = (uint64_t)T->rows * T->cols;
+          if (term > (uint64_t)-1 - sw || gc[i] > (uint64_t)-1 - sg) { free(gc); UD_BAD("%s: header totals overflow 64 bits", path); }
+          sw += term; sg += gc[i]; }
     }
     free(gc);
     if (P->t[n - 1].soff + P->t[n - 1].sbytes != P->fsize) UD_BAD("%s: file size %llu does not end at the last tensor (%llu): truncated or trailing bytes", path, (unsigned long long)P->fsize, (unsigned long long)(P->t[n - 1].soff + P->t[n - 1].sbytes));
@@ -275,11 +481,14 @@ static inline int ud_open(ud_pack *P, const char *path, char *why, size_t wl) {
     fclose(f); return 0;
 }
 static inline const ud_tensor *ud_find(const ud_pack *P, const char *name) { for (uint32_t i = 0; i < P->n; i++) if (!strcmp(P->t[i].name, name)) return &P->t[i]; return NULL; }
-/* read one tensor's codes and scales (caller frees) */
-static inline int ud_read_tensor(const ud_pack *P, const ud_tensor *T, uint8_t **codes, uint16_t **scales) {
+/* read one tensor's codes and raw scale bytes, in the pack's declared sfmt
+ * (caller frees both). This is the format-agnostic read: the bytes come back
+ * exactly as stored, and interpretation goes through ud_scale_value or one of
+ * the typed reads below. */
+static inline int ud_read_tensor_raw(const ud_pack *P, const ud_tensor *T, uint8_t **codes, uint8_t **scales) {
     *codes = NULL; *scales = NULL;
     if ((uint64_t)(size_t)T->cbytes != T->cbytes || (uint64_t)(size_t)T->sbytes != T->sbytes) return -1;   /* 32-bit size_t guard */
-    uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint16_t *sc = (uint16_t *)malloc((size_t)T->sbytes);
+    uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint8_t *sc = (uint8_t *)malloc((size_t)T->sbytes);
     if (!cd || !sc) { free(cd); free(sc); return -1; }
     FILE *f = fopen(P->path, "rb"); if (!f) { free(cd); free(sc); return -1; }
     int bad = ud_seek(f, (long long)T->coff, SEEK_SET) || fread(cd, 1, (size_t)T->cbytes, f) != (size_t)T->cbytes || ud_seek(f, (long long)T->soff, SEEK_SET) || fread(sc, 1, (size_t)T->sbytes, f) != (size_t)T->sbytes;
@@ -287,28 +496,70 @@ static inline int ud_read_tensor(const ud_pack *P, const ud_tensor *T, uint8_t *
     if (bad) { free(cd); free(sc); return -1; }
     *codes = cd; *scales = sc; return 0;
 }
-/* Deep check of one tensor's payload: scales finite and non-negative; every code in
- * [0, 2*hmax]; padding and zero-scale groups all zero code. 0 or -1 with a reason. */
-static inline int ud_check_tensor(int bits, const ud_tensor *T, const uint8_t *codes, const uint16_t *sc, char *why, size_t wl) {
+/* read one tensor's codes and binary16 scales (caller frees). sfmt 1 packs only:
+ * on an sfmt 2 pack this returns -1 rather than handing the caller binary32 bytes
+ * typed as binary16 (no silent reinterpretation; sfmt 2 callers use
+ * ud_read_tensor_f32 or ud_read_tensor_raw). */
+static inline int ud_read_tensor(const ud_pack *P, const ud_tensor *T, uint8_t **codes, uint16_t **scales) {
+    *codes = NULL; *scales = NULL;
+    if (P->sfmt != UD_SFMT_F16) return -1;
+    uint8_t *sc = NULL;
+    if (ud_read_tensor_raw(P, T, codes, &sc)) return -1;
+    *scales = (uint16_t *)sc; return 0;
+}
+/* read one tensor's codes and binary32 scales (caller frees). Works for both
+ * formats: an sfmt 2 payload is copied as stored; an sfmt 1 payload is widened
+ * value by value through up_h2f, which is exact (every binary16 is a binary32),
+ * so the returned scales are the pack's scales, not an approximation of them. */
+static inline int ud_read_tensor_f32(const ud_pack *P, const ud_tensor *T, uint8_t **codes, float **scales) {
+    *codes = NULL; *scales = NULL;
+    uint8_t *raw = NULL;
+    if (ud_read_tensor_raw(P, T, codes, &raw)) return -1;
+    if (P->sfmt == UD_SFMT_F32) { *scales = (float *)raw; return 0; }
+    uint64_t ng = (uint64_t)T->rows * T->ngr;
+    float *sc = (float *)malloc((size_t)ng * sizeof(float));
+    if (!sc) { free(*codes); *codes = NULL; free(raw); return -1; }
+    const uint16_t *h = (const uint16_t *)raw;
+    for (uint64_t g = 0; g < ng; g++) sc[g] = up_h2f(h[g]);
+    free(raw);
+    *scales = sc; return 0;
+}
+/* Deep check of one tensor's payload under a declared scale format: scales finite
+ * and non-negative (a negative-zero scale is negative, as in the binary16 bit rule);
+ * every code in [0, 2*hmax]; padding and zero-scale groups all zero code. The scale
+ * legality rules are the sfmt 1 rules carried across unchanged: read through
+ * ud_scale_value, a binary16 payload answers exactly as the original bit-pattern
+ * checks did (non-finite exponent patterns convert to non-finite floats; the sign
+ * bit converts to a signbit, negative zero included). 0 or -1 with a reason. */
+static inline int ud_check_tensor_sfmt(int bits, int sfmt, const ud_tensor *T, const uint8_t *codes, const void *sc, char *why, size_t wl) {
+    if (!ud_width_ok(bits)) { snprintf(why, wl, "UDEC bits %d, not 8, 12 or 16", bits); return -1; }   /* was: hmax -1 and gbytes 16*bits silently produced a meaningless pass/fail */
+    int spg = ud_sbytes_pg(sfmt);
+    if (spg < 0) { snprintf(why, wl, "%s: scale format %d unsupported (1 = binary16, 2 = binary32)", T->name, sfmt); return -1; }
     int hmax = ud_hmax(bits), GB = ud_gbytes(bits);
+    if (hmax < 0 || T->ngr != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)GB || T->sbytes != (uint64_t)T->rows * T->ngr * (uint64_t)spg)
+        { snprintf(why, wl, "%s: byte counts do not match its shape", T->name); return -1; }
     for (uint64_t g = 0; g < (uint64_t)T->rows * T->ngr; g++) {
-        uint16_t h = sc[g]; int gi = (int)(g % T->ngr); int n = gi * UP_G + UP_G <= (int)T->cols ? UP_G : (int)T->cols - gi * UP_G;
-        if ((h & 0x7c00u) == 0x7c00u) { snprintf(why, wl, "%s group %llu: scale is not finite", T->name, (unsigned long long)g); return -1; }
-        if (h & 0x8000u) { snprintf(why, wl, "%s group %llu: negative scale", T->name, (unsigned long long)g); return -1; }
+        float sv = ud_scale_value(sc, sfmt, g); int gi = (int)(g % T->ngr); int n = gi * UP_G + UP_G <= (int)T->cols ? UP_G : (int)T->cols - gi * UP_G;
+        if (!isfinite(sv)) { snprintf(why, wl, "%s group %llu: scale is not finite", T->name, (unsigned long long)g); return -1; }
+        if (sv < 0.f || (sv == 0.f && signbit(sv))) { snprintf(why, wl, "%s group %llu: negative scale", T->name, (unsigned long long)g); return -1; }
         const uint8_t *gp = codes + g * (uint64_t)GB;
         for (int k = 0; k < UP_G; k++) { unsigned c = ud_get(bits, gp, k);
             if (c > (unsigned)(2 * hmax)) { snprintf(why, wl, "%s group %llu weight %d: code %u outside the UDEC%d range 0..%d", T->name, (unsigned long long)g, k, c, bits, 2 * hmax); return -1; }
-            if ((k >= n || h == 0) && c != (unsigned)hmax) { snprintf(why, wl, "%s group %llu weight %d: padding or zero-scale group without the zero code", T->name, (unsigned long long)g, k); return -1; } }
+            if ((k >= n || sv == 0.f) && c != (unsigned)hmax) { snprintf(why, wl, "%s group %llu weight %d: padding or zero-scale group without the zero code", T->name, (unsigned long long)g, k); return -1; } }
     }
     return 0;
+}
+/* The binary16 form, as before: a call with sfmt 1 semantics on a uint16_t payload. */
+static inline int ud_check_tensor(int bits, const ud_tensor *T, const uint8_t *codes, const uint16_t *sc, char *why, size_t wl) {
+    return ud_check_tensor_sfmt(bits, UD_SFMT_F16, T, codes, sc, why, wl);
 }
 /* Deep check of the whole pack: every payload as above, and the generation hash recomputed over
  * the header parameters, tensor table, codes and scales. */
 static inline int ud_deep_check(const ud_pack *P, char *why, size_t wl) {
     uint64_t g = ud_gen_prefix(P->bits, P->n, P->t);
     for (uint32_t i = 0; i < P->n; i++) {
-        uint8_t *cd; uint16_t *sc; if (ud_read_tensor(P, &P->t[i], &cd, &sc)) { snprintf(why, wl, "%s: read failed", P->t[i].name); return -1; }
-        if (ud_check_tensor(P->bits, &P->t[i], cd, sc, why, wl)) { free(cd); free(sc); return -1; }
+        uint8_t *cd; uint8_t *sc; if (ud_read_tensor_raw(P, &P->t[i], &cd, &sc)) { snprintf(why, wl, "%s: read failed", P->t[i].name); return -1; }
+        if (ud_check_tensor_sfmt(P->bits, P->sfmt, &P->t[i], cd, sc, why, wl)) { free(cd); free(sc); return -1; }
         g = up_fnv(g, cd, (size_t)P->t[i].cbytes); g = up_fnv(g, sc, (size_t)P->t[i].sbytes); free(cd); free(sc);
     }
     if (g != P->gen) { snprintf(why, wl, "generation hash mismatch: header %016llx, content %016llx (the pack was changed after it was written)", (unsigned long long)P->gen, (unsigned long long)g); return -1; }

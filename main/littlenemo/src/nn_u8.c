@@ -45,6 +45,9 @@ nemo_u8pack *nemo_u8pack_open(const char *path, char *why, size_t whyn) {
         snprintf(why, whyn, "%s: a %d-bit pack; the U8 kernel needs 8 bits", path, p->P.bits);
         free(p->P.t); free(p); return NULL;
     }
+    /* Admission (Crew G audit, 2026-12-10): the payload is admitted (up_deep_check: code ranges,
+     * finite scales, generation hash) before the engine fetches or dots any of it. */
+    if (up_deep_check(&p->P, why, whyn)) { free(p->P.t); free(p); return NULL; }
     /* Every tensor must lie inside the file, so a truncated or half-copied pack fails here with a name,
      * not as a short read in the middle of a token. */
     FILE *f = fopen(path, "rb");

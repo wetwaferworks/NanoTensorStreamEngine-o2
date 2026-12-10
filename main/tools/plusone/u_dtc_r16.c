@@ -24,6 +24,13 @@
  * Do not re-ship the offset-corrected form.
  *   lane full   : one table TF[k][c] = x_k * (c - 2048), 4096 entries per activation, one lookup per weight (control).
  *   lane split-c: the centered radix-16 tables above, 48 entries per activation, three lookups + two adds per weight.
+ *   lane split-pre: the same centered tables, but the three nibbles come from a per-code digit table built once
+ * over all 4096 codes (4096 * 3 bytes, a pack-level preprocessing step whose cost and size are printed at startup)
+ * instead of being extracted inline by shift and mask per weight. The generalized radix investigation
+ * (2026-12-10) measured precomputed digit extraction (PRE) beating inline extraction (INL) by about 3.4x on the
+ * apply stage at this geometry, INL losing at every radix; split-c is retained unchanged as the inline control.
+ * The two lanes read the same table entries in the same order, so their outputs must agree bit for bit; that
+ * equality is checked per tensor (memcmp against the split-c outputs) and required for the lane's PASS.
  * Controls: an fp32 dense GEMV on the matrix expanded by u_pack.h's own up_decode_row (summed per 128-weight group)
  * and an fp64 reference on the same matrix. Per tensor PASS: each lane within 1e-6 rel L2 of fp64 and of the dense
  * control, and the B = 3 and B = 2 batched passes equal the B = 1 passes bit for bit. Rows are split over threads
@@ -48,7 +55,7 @@
 #endif
 static double now_s(void) { struct timespec t; timespec_get(&t, TIME_UTC); return t.tv_sec + 1e-9 * t.tv_nsec; }
 typedef struct { int C; const float *x; float *TF, *TP; } tctx;
-typedef struct { int C, NG, lane, nb; const uint8_t *cd; const uint16_t *sc; const float *TF[NV], *TP[NV]; float *Y[NV]; } actx;
+typedef struct { int C, NG, lane, nb; const uint8_t *cd; const uint16_t *sc; const uint8_t *dg; const float *TF[NV], *TP[NV]; float *Y[NV]; } actx;
 typedef struct { int C, NG; const uint8_t *cd; const uint16_t *sc; const float *X[NV]; double *Y64[NV]; float *YD[NV]; int oom; } rctx;
 /* tables: TF per activation (full, 4096 entries); TP per activation (split-c, (k * 3 + p) * 16 + n, p = 0 high, 1 mid, 2 low) */
 static void tjob(void *p, long lo, long hi) {
@@ -69,6 +76,8 @@ static void ajob(void *p, long lo, long hi) {
             for (int kk = 0; kk < n; kk++) { unsigned c = up_get(12, gp, kk); size_t k = (size_t)g * UP_G + kk;
                 if (X->lane == 1) { unsigned n2 = c >> 8, n1 = (c >> 4) & 15u, n0 = c & 15u;
                     for (int v = 0; v < nb; v++) { const float *tv = X->TP[v] + k * 48; sb[v] += tv[n2] + tv[16 + n1] + tv[32 + n0]; }
+                } else if (X->lane == 2) { const uint8_t *dp = X->dg + (size_t)c * 3;
+                    for (int v = 0; v < nb; v++) { const float *tv = X->TP[v] + k * 48; sb[v] += tv[dp[0]] + tv[16 + dp[1]] + tv[32 + dp[2]]; }
                 } else {
                     for (int v = 0; v < nb; v++) sb[v] += X->TF[v][k * 4096 + c];
                 }
@@ -100,11 +109,20 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: u_dtc_r16 --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
     if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
     up_pack P; char why[512]; if (up_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    /* Admission (Crew G audit, 2026-12-10): payload admitted (up_deep_check) before any lane reads it. */
+    if (up_deep_check(&P, why, sizeof why)) { fprintf(stderr, "%s: %s\n", pkp, why); free(P.t); return 1; }
     if (P.bits != 12) { fprintf(stderr, "%s: U%d pack; the Radix-16 Split DTC lane runs U12 packs only\n", pkp, P.bits); free(P.t); return 1; }
     FILE *f = fopen(pkp, "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", pkp); free(P.t); return 1; }
-    printf("u_dtc_r16: U12 pack, generation %016llx, %u tensors, threads %d; table entries per activation: full 4096, Split DTC (radix 16, centered) 48\n",
-           (unsigned long long)P.gen, P.n, nt);
-    int npass = 0, nrun = 0; double worst[2] = {0, 0}, worstd[2] = {0, 0}, tb[2] = {0, 0}, ta[2] = {0, 0}; uint64_t H[2] = {UP_FNV0, UP_FNV0};
+    /* per-code nibble table for the split-pre lane: built once per run over all 4096 codes (12 KiB), shared by
+     * every tensor and vector; its build cost is the preprocessing the PRE form pays instead of per-weight shifts */
+    uint8_t *ndg = xm((size_t)4096 * 3);
+    double tp0 = now_s();
+    for (int c = 0; c < 4096; c++) { ndg[(size_t)c * 3 + 0] = (uint8_t)(c >> 8); ndg[(size_t)c * 3 + 1] = (uint8_t)((c >> 4) & 15); ndg[(size_t)c * 3 + 2] = (uint8_t)(c & 15); }
+    double tpre = now_s() - tp0;
+    printf("u_dtc_r16: U12 pack, generation %016llx, %u tensors, threads %d; table entries per activation: full 4096, Split DTC (radix 16, centered) 48; split-pre digit table: %d bytes built once in %.3f ms\n",
+           (unsigned long long)P.gen, P.n, nt, 4096 * 3, tpre * 1e3);
+    int npass = 0, nrun = 0; double worst[3] = {0, 0, 0}, worstd[3] = {0, 0, 0}, tb[3] = {0, 0, 0}, ta[3] = {0, 0, 0}; uint64_t H[3] = {UP_FNV0, UP_FNV0, UP_FNV0};
+    const char *lname[3] = {"full", "split-c", "split-pre"};
     for (uint32_t i = 0; i < P.n && nrun < maxt; i++) {
         if (only >= 0 && (int)i != only) continue;
         const up_tensor *T = &P.t[i]; int R = (int)T->rows, C = (int)T->cols, NG = (int)T->ngr;
@@ -118,10 +136,11 @@ int main(int argc, char **argv) {
         pk_parallel(nt, R, rjob, &RC);
         if (RC.oom) { fprintf(stderr, "%s: out of memory in the reference pass\n", T->name); fclose(f); free(P.t); return 1; }
         int ok = 1; char line[1024]; int lp = snprintf(line, sizeof line, "%3u %-44s %6dx%-6d", i, T->name, R, C);
-        for (int L = 0; L < 2; L++) {   /* L 0 = full, L 1 = Split DTC (radix 16, centered) */
+        float *ysp[NV] = {0};   /* the split-c lane's B = 1 outputs, kept so split-pre is checked against them bit for bit */
+        for (int L = 0; L < 3; L++) {   /* L 0 = full, L 1 = split-c (inline extraction), L 2 = split-pre (digit table) */
             float *TFv[NV], *TPv[NV], *y1[NV], *yb[NV];
-            for (int v = 0; v < NV; v++) { TFv[v] = L ? NULL : xm((size_t)C * 4096 * 4); TPv[v] = L ? xm((size_t)C * 48 * 4) : NULL; y1[v] = xm((size_t)R * 4); yb[v] = xm((size_t)R * 4); }
-            actx A = {C, NG, L, 1, cd, sc, {0}, {0}, {0}};
+            for (int v = 0; v < NV; v++) { TFv[v] = L == 0 ? xm((size_t)C * 4096 * 4) : NULL; TPv[v] = L ? xm((size_t)C * 48 * 4) : NULL; y1[v] = xm((size_t)R * 4); yb[v] = xm((size_t)R * 4); }
+            actx A = {C, NG, L, 1, cd, sc, ndg, {0}, {0}, {0}};
             for (int v = 0; v < NV; v++) {
                 double t1 = now_s(); tctx tc = {C, xs[v], TFv[v], TPv[v]}; pk_parallel(nt, C, tjob, &tc);
                 double t2 = now_s();
@@ -134,19 +153,24 @@ int main(int argc, char **argv) {
             double e64 = 0, ed = 0; for (int v = 0; v < NV; v++) { double a = rel64(y1[v], y64[v], R), d = relf(y1[v], yd[v], R); if (a > e64) e64 = a; if (d > ed) ed = d; H[L] = up_fnv(H[L], y1[v], (size_t)R * 4); }
             if (e64 > worst[L]) worst[L] = e64;
             if (ed > worstd[L]) worstd[L] = ed;
-            int lok = binv && e64 <= 1e-6 && ed <= 1e-6; ok &= lok;
-            lp += snprintf(line + lp, sizeof line - lp, "  %s %s B-inv %s vs fp64 %.2e vs dense %.2e", L ? "split-c" : "full", lok ? "PASS" : "FAIL", binv ? "bit-identical" : "DIFFERS", e64, ed);
+            int preeq = 1;
+            if (L == 1) for (int v = 0; v < NV; v++) { ysp[v] = xm((size_t)R * 4); memcpy(ysp[v], y1[v], (size_t)R * 4); }
+            if (L == 2) for (int v = 0; v < NV; v++) if (memcmp(y1[v], ysp[v], (size_t)R * 4)) preeq = 0;
+            int lok = binv && e64 <= 1e-6 && ed <= 1e-6 && (L != 2 || preeq); ok &= lok;
+            lp += snprintf(line + lp, sizeof line - lp, "  %s %s B-inv %s vs fp64 %.2e vs dense %.2e", lname[L], lok ? "PASS" : "FAIL", binv ? "bit-identical" : "DIFFERS", e64, ed);
+            if (L == 2) lp += snprintf(line + lp, sizeof line - lp, " PRE=INL %s", preeq ? "bit-identical" : "DIFFERS");
             for (int v = 0; v < NV; v++) { free(TFv[v]); free(TPv[v]); free(y1[v]); free(yb[v]); }
         }
+        for (int v = 0; v < NV; v++) free(ysp[v]);
         printf("%s  %s\n", line, ok ? "PASS" : "FAIL"); fflush(stdout);
         npass += ok; nrun++;
         for (int v = 0; v < NV; v++) { free(xs[v]); free(y64[v]); free(yd[v]); } free(cd); free(sc);
     }
     fclose(f);
     printf("RESULT U12: %d/%d PASS\n", npass, nrun);
-    for (int L = 0; L < 2; L++)
-        printf("  lane %-7s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)\n",
-               L ? "split-c" : "full", L ? 48 : 4096, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt);
+    for (int L = 0; L < 3; L++)
+        printf("  lane %-9s (%d entries): worst rel L2 vs fp64 %.2e, vs dense %.2e, output hash %016llx, vector-0 B=1 time: tables %.1f ms + apply %.1f ms (real-world, %d threads)\n",
+               lname[L], L ? 48 : 4096, worst[L], worstd[L], (unsigned long long)H[L], tb[L] * 1e3, ta[L] * 1e3, nt);
     if (nrun == 0) fprintf(stderr, "u_dtc_r16: no tensors ran; refusing a vacuous pass\n");
-    free(P.t); return nrun > 0 && npass == nrun ? 0 : 1;
+    free(ndg); free(P.t); return nrun > 0 && npass == nrun ? 0 : 1;
 }

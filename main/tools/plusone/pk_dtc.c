@@ -92,6 +92,8 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: pk_dtc --pack FILE [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
     if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
     pk_pack P; char why[512]; if (pk_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    /* Admission (Crew G audit, 2026-12-10): payload admitted (pk_deep_check) before any lane reads it. */
+    if (pk_deep_check(&P, why, sizeof why)) { fprintf(stderr, "%s: %s\n", pkp, why); pk_close(&P); return 1; }
     const pk_fmt *F = &P.F; int S = F->kind == PK_S; char fn[32]; pk_fmt_name(F, fn, sizeof fn);
     printf("pk_dtc: %s pack, generation %016llx, %u tensors, threads %d; table entries per activation: %s%d%s\n", fn, (unsigned long long)P.gen, P.n, nt,
            S ? "decomposed " : "", S ? F->N + 2 : F->ncodes, S ? "" : " (full)");
