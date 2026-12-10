@@ -40,7 +40,8 @@ LIB      := $(OBJ)/forward.o $(OBJ)/nn_u8.o $(OBJ)/attn.o $(OBJ)/mamba.o $(OBJ)/
 TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_glimmer $(OUT)/pk_mconv \
             $(OUT)/pk_dtc $(OUT)/pk_mk $(OUT)/pk_check $(OUT)/u_dtc_sgn $(OUT)/mk_u \
             $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test \
-            $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test $(OUT)/u_dtc_r16 $(OUT)/u12_test
+            $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test $(OUT)/u_dtc_r16 $(OUT)/u12_test \
+            $(OUT)/u_dec_hardening_test $(OUT)/u_scale_ceil_experiment
 
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
@@ -113,6 +114,12 @@ $(OUT)/u_dtc_r16: u_dtc_r16.c
 
 $(OUT)/u12_test: u12_test.c
 	$(CC) $(FLAGS) -o $@ u12_test.c -lm -pthread
+
+$(OUT)/u_dec_hardening_test: u_dec_hardening_test.c u_dec.h u_dec_checked.h u_dec_telemetry.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_dec_hardening_test.c -lm
+
+$(OUT)/u_scale_ceil_experiment: u_scale_ceil_experiment.c u_dec.h u_dec_telemetry.h u_dec_checked.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_scale_ceil_experiment.c -lm
 
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
