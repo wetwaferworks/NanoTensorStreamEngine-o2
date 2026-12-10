@@ -55,6 +55,13 @@ static inline float up_h2f(uint16_t h) {
 /* ln_retain's f16r (kept here only to count where the stored f16 differs from the emulation) */
 static inline float up_f16r(float x) { if (x == 0.f) return 0.f; int e; float m = frexpf(x, &e); m = rintf(m * 2048.f) / 2048.f; return ldexpf(m, e); }
 
+/* up_put CONTRACT (made explicit 2026-12-10, Crew A): for the packed widths (4, 6, 12) this
+ * writer OR-s bits into the destination field; it does NOT clear the field first. The
+ * destination field must already hold zero (up_quant_row's memset establishes this for its
+ * own writes). Re-writing a nonzero field yields the bitwise OR of old and new codes. This
+ * differs from u_dec.h's udec12_put, which is overwrite-safe since the 2026-12-10 hardening;
+ * the UDEC12 stream layout is shared between the two families, so callers must not confuse
+ * the two writers' contracts. */
 static inline void up_put(int b, uint8_t *gp, int k, unsigned c) {
     if (b == 8) gp[k] = (uint8_t)c;
     else if (b == 4) gp[k >> 1] |= (uint8_t)(c << (4 * (k & 1)));

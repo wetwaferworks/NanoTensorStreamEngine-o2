@@ -49,6 +49,20 @@
  * Dense Tensor Compute (Split DTC, u_dtc_dec.c) factors the table by digit place: 2 / 3 / 4
  * tables of 10 entries per activation (20 / 30 / 40 entries) instead of one table of
  * 199 / 1999 / 19999.
+ *
+ * Hardening contracts (2026-12-10, Crew A, per Gizmo's Implementation Hardening Directive,
+ * answering spec findings F2/F3/F4/F6/F7/F8): the contracts below are now explicit and tested
+ * (u_dec_hardening_test.c). udec12_put OVERWRITES its field (the old OR-into-buffer semantics
+ * survive only as udec12_put_or, a named fast path for known-cleared buffers). The width-generic
+ * helpers reject unsupported widths explicitly: sentinel returns from ud_hmax / ud_step /
+ * ud_vmax / ud_nplaces / ud_gbytes, UD_INVALID_CODE from ud_get, and no-write no-ops from
+ * ud_put / ud_quant_row / ud_decode_row; nothing silently dispatches to the UDEC16 path anymore.
+ * The row quantizers in this header are the UNCHECKED internal fast path: their precondition
+ * (finite inputs, a supported width) is enforced by the checked public interface in
+ * u_dec_checked.h, which also carries the validated-pack boundary; quantization telemetry and
+ * the strict no-group-loss mode live in u_dec_telemetry.h. Neutral (all-zero-value) code
+ * buffers are produced by ud_codes_fill_neutral below: a zero-FILLED buffer is count -hmax in
+ * every slot, not zero.
  * Direction by JD. Implementation by Elfie (Muse Wonder). */
 #ifndef U_DEC_H
 #define U_DEC_H
@@ -62,11 +76,17 @@
 #define UD_FLAG_DECIMAL 32u
 
 /* ---- the number, per width ---- */
-static inline int ud_hmax(int bits) { return bits == 8 ? 99 : bits == 12 ? 999 : bits == 16 ? 9999 : -1; }
-static inline int ud_step(int bits) { return bits == 8 ? 10 : (bits == 12 || bits == 16) ? 100 : -1; }
-static inline float ud_vmax(int bits) { return bits == 8 ? 9.9f : bits == 12 ? 9.99f : bits == 16 ? 99.99f : 0.f; }
-static inline int ud_gbytes(int bits) { return 16 * bits; }   /* 128 / 192 / 256, the U-series formula */
-static inline int ud_nplaces(int bits) { return bits == 8 ? 2 : bits == 12 ? 3 : bits == 16 ? 4 : 0; }
+/* Width contract (hardening directive section 4.2): the only supported widths are 8, 12 and
+ * 16. Every width-generic helper below answers an unsupported width with an explicit,
+ * documented invalid result (a sentinel return, UD_INVALID_CODE, or a no-write no-op); no
+ * helper silently substitutes another width's representation. ud_width_ok is the predicate
+ * the checked interfaces (u_dec_checked.h) gate on. */
+static inline int ud_width_ok(int bits) { return bits == 8 || bits == 12 || bits == 16; }
+static inline int ud_hmax(int bits) { return bits == 8 ? 99 : bits == 12 ? 999 : bits == 16 ? 9999 : -1; }   /* -1: invalid width */
+static inline int ud_step(int bits) { return bits == 8 ? 10 : (bits == 12 || bits == 16) ? 100 : -1; }      /* -1: invalid width */
+static inline float ud_vmax(int bits) { return bits == 8 ? 9.9f : bits == 12 ? 9.99f : bits == 16 ? 99.99f : 0.f; }   /* 0: invalid width */
+static inline int ud_gbytes(int bits) { return ud_width_ok(bits) ? 16 * bits : -1; }   /* 128 / 192 / 256 at 8 / 12 / 16; -1: invalid width (was 16*bits for ANY width, e.g. 64 at bits=4) */
+static inline int ud_nplaces(int bits) { return bits == 8 ? 2 : bits == 12 ? 3 : bits == 16 ? 4 : 0; }       /* 0: invalid width */
 
 /* ---- UDEC8: the decimal byte ---- */
 #define UDEC_TMAX 99
@@ -82,7 +102,15 @@ static inline int udec_frac(uint8_t c)  { int t = (int)c - UDEC_TMAX; return (t 
  * inherent: t is the tenths count, so 0.9 + 0.1 lands on t = 10 = 1.0. */
 static inline uint8_t udec_add_t(uint8_t c, int dt) { long long t = (long long)((int)c - UDEC_TMAX) + dt; if (t > UDEC_TMAX) t = UDEC_TMAX; if (t < -UDEC_TMAX) t = -UDEC_TMAX; return (uint8_t)((int)t + UDEC_TMAX); }   /* widened: a dt near INT_MAX would overflow int before the clamp */
 /* Quantize one row into UDEC bytes (one per weight) + one binary16 scale per
- * group of UP_G, mirroring up_quant_row's structure. */
+ * group of UP_G, mirroring up_quant_row's structure.
+ * PRECONDITION (all three row quantizers in this header; spec finding F6): every input value
+ * is finite. A NaN reaching the (int) cast of a rintf result here would be undefined behavior.
+ * Finite magnitude is NOT restricted: since 2026-12-10 the counts are clamped in the float
+ * domain before the cast (the udec_encode discipline), so no finite value, however large,
+ * reaches an out-of-range cast; huge values saturate their group's scale at 65504 and clamp
+ * their counts, definedly. This is the unchecked internal fast path; the checked public
+ * interface that enforces the finiteness precondition is ud_quant_row_checked
+ * (u_dec_checked.h). */
 static inline void udec_quant_row(const float *w, int cols, uint8_t *codes, uint16_t *scales) {
     int NG = (cols + UP_G - 1) / UP_G;
     for (int gi = 0; gi < NG; gi++) {
@@ -94,7 +122,7 @@ static inline void udec_quant_row(const float *w, int cols, uint8_t *codes, uint
         uint8_t *gp = codes + (size_t)gi * UP_G;
         for (int k = 0; k < UP_G; k++) {
             int t = 0;
-            if (k < n && !zs) t = udec_clamp_t((int)rintf((s0[k] / sd) * 10.f));
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 10.f); if (q > 99.f) q = 99.f; if (q < -99.f) q = -99.f; t = (int)q; }   /* clamp in the float domain first (the udec_encode discipline): with a saturated scale (sd = 65504) and a huge finite weight the unclamped count can exceed int range, and casting it would be UB; the float clamp is bit-identical wherever the old cast was defined */
             gp[k] = (uint8_t)(t + UDEC_TMAX);
         }
     }
@@ -115,7 +143,26 @@ static inline void udec_decode_row(const uint8_t *codes, const uint16_t *scales,
 static inline int udec12_clamp_h(int h) { return h > UDEC12_HMAX ? UDEC12_HMAX : (h < -UDEC12_HMAX ? -UDEC12_HMAX : h); }
 static inline int udec12_digit(int h) { return (h < 0 ? -h : h) / 100; }
 static inline int udec12_frac(int h)  { return (h < 0 ? -h : h) % 100; }
-static inline void udec12_put(uint8_t *gp, int k, unsigned c) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); gp[by + 1] |= (uint8_t)(c >> (8 - sh)); if (sh > 4) gp[by + 2] |= (uint8_t)(c >> (16 - sh)); }
+/* udec12_put: OVERWRITE-safe field write (hardening directive section 4.1). Clears exactly the
+ * 12-bit field at slot k, preserves every adjacent field, takes the code modulo 4096, and
+ * touches only the field's own bytes (by, by+1, and by+2 only when the field straddles into
+ * it, sh > 4; at k = 127, sh = 4, so the last group byte touched is 191 of 192). Before
+ * 2026-12-10 this function OR-ed into the buffer: put(0xabc) then put(0x123) at one slot read
+ * back 0xbbf, and the quantizer's memset was load-bearing. That semantics was the F4 defect;
+ * it survives only as the explicitly named fast path below. */
+static inline void udec12_put(uint8_t *gp, int k, unsigned c) {
+    int bit = 12 * k, by = bit >> 3, sh = bit & 7;
+    uint32_t w = (uint32_t)gp[by] | ((uint32_t)gp[by + 1] << 8) | (sh > 4 ? ((uint32_t)gp[by + 2] << 16) : 0u);
+    w = (w & ~(0xfffu << sh)) | ((c & 4095u) << sh);
+    gp[by] = (uint8_t)w; gp[by + 1] = (uint8_t)(w >> 8); if (sh > 4) gp[by + 2] = (uint8_t)(w >> 16);
+}
+/* udec12_put_or: the historical OR-accumulating write, kept as an internal fast path under an
+ * explicit contract: the destination field MUST already hold zero (a memset-cleared or
+ * neutral-managed buffer whose slot was never written). Writing a nonzero field with this
+ * function yields the bitwise OR of old and new codes, by design of the fast path; callers
+ * that cannot prove the precondition use udec12_put. The two semantics are never ambiguous:
+ * the name states which one a call site gets. */
+static inline void udec12_put_or(uint8_t *gp, int k, unsigned c) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; gp[by] |= (uint8_t)(c << sh); gp[by + 1] |= (uint8_t)(c >> (8 - sh)); if (sh > 4) gp[by + 2] |= (uint8_t)(c >> (16 - sh)); }
 static inline unsigned udec12_get(const uint8_t *gp, int k) { int bit = 12 * k, by = bit >> 3, sh = bit & 7; unsigned v = gp[by] >> sh; v |= (unsigned)gp[by + 1] << (8 - sh); if (sh > 4) v |= (unsigned)gp[by + 2] << (16 - sh); return v & 4095u; }
 static inline void udec12_quant_row(const float *w, int cols, uint8_t *codes, uint16_t *scales) {
     int NG = (cols + UP_G - 1) / UP_G;
@@ -129,7 +176,7 @@ static inline void udec12_quant_row(const float *w, int cols, uint8_t *codes, ui
         uint8_t *gp = codes + (size_t)gi * 192;
         for (int k = 0; k < UP_G; k++) {
             int hv = 0;
-            if (k < n && !zs) hv = udec12_clamp_h((int)rintf((s0[k] / sd) * 100.f));
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 100.f); if (q > 999.f) q = 999.f; if (q < -999.f) q = -999.f; hv = (int)q; }   /* float-domain clamp before the cast, as in udec_quant_row: no finite magnitude can reach an out-of-range cast */
             udec12_put(gp, k, (unsigned)(hv + UDEC12_HMAX));
         }
     }
@@ -163,7 +210,7 @@ static inline void udec16_quant_row(const float *w, int cols, uint8_t *codes, ui
         uint8_t *gp = codes + (size_t)gi * 256;
         for (int k = 0; k < UP_G; k++) {
             int hv = 0;
-            if (k < n && !zs) hv = udec16_clamp_h((int)rintf((s0[k] / sd) * 100.f));
+            if (k < n && !zs) { float q = rintf((s0[k] / sd) * 100.f); if (q > 9999.f) q = 9999.f; if (q < -9999.f) q = -9999.f; hv = (int)q; }   /* float-domain clamp before the cast, as in udec_quant_row: no finite magnitude can reach an out-of-range cast */
             udec16_put(gp, k, (unsigned)(hv + UDEC16_HMAX));
         }
     }
@@ -180,25 +227,54 @@ static inline void udec16_decode_row(const uint8_t *codes, const uint16_t *scale
 }
 
 /* ---- width-generic row access ---- */
+/* Invalid-width behavior (hardening directive section 4.2; spec finding F7). Before 2026-12-10
+ * every dispatcher below silently routed any width other than 8/12 to the UDEC16 path. Now:
+ * ud_put / ud_quant_row / ud_decode_row write NOTHING on an unsupported width, and ud_get
+ * returns UD_INVALID_CODE, a value no valid code can take (valid codes are 0..2*hmax <= 19998),
+ * so a caller that range-checks its codes catches the misuse. Callers that need a status
+ * return instead of these failure conventions use the checked interfaces in u_dec_checked.h. */
+#define UD_INVALID_CODE 0xffffffffu
 static inline void ud_put(int bits, uint8_t *gp, int k, unsigned c) {
     if (bits == 8) gp[k] = (uint8_t)c;
     else if (bits == 12) udec12_put(gp, k, c);
-    else udec16_put(gp, k, c);
+    else if (bits == 16) udec16_put(gp, k, c);
+    /* unsupported width: no write */
 }
 static inline unsigned ud_get(int bits, const uint8_t *gp, int k) {
     if (bits == 8) return gp[k];
     if (bits == 12) return udec12_get(gp, k);
-    return udec16_get(gp, k);
+    if (bits == 16) return udec16_get(gp, k);
+    return UD_INVALID_CODE;
 }
 static inline void ud_quant_row(const float *w, int cols, int bits, uint8_t *codes, uint16_t *scales) {
     if (bits == 8) udec_quant_row(w, cols, codes, scales);
     else if (bits == 12) udec12_quant_row(w, cols, codes, scales);
-    else udec16_quant_row(w, cols, codes, scales);
+    else if (bits == 16) udec16_quant_row(w, cols, codes, scales);
+    /* unsupported width: no write */
 }
 static inline void ud_decode_row(const uint8_t *codes, const uint16_t *scales, int cols, int bits, float *out) {
     if (bits == 8) udec_decode_row(codes, scales, cols, out);
     else if (bits == 12) udec12_decode_row(codes, scales, cols, out);
-    else udec16_decode_row(codes, scales, cols, out);
+    else if (bits == 16) udec16_decode_row(codes, scales, cols, out);
+    /* unsupported width: no write */
+}
+/* ---- neutral buffer initialization (hardening directive section 4.3) ---- */
+/* The zero VALUE of every UDEC width is the offset code hmax (99 / 999 / 9999), so a buffer
+ * cleared with memset or calloc does NOT hold zeros: byte 0 is code 0 = count -hmax, the most
+ * negative value of the format (spec section 2). Any allocation, padding, recombination,
+ * temporary-storage or partial-write path that needs a buffer of numerical zeros must fill it
+ * with the zero code instead. ud_zero_code returns that code (or -1 on an invalid width);
+ * ud_codes_fill_neutral fills ngroups whole group blocks (ud_gbytes(bits) bytes each) with
+ * it and returns 0, or -1 on an invalid width (buffer untouched). Pair it with scales of 0
+ * or f16(1.0) as the container rules require: a zero-scale group must carry all zero codes
+ * (ud_check_tensor enforces exactly that), and a neutral-filled buffer with zero scales is a
+ * well-formed all-zero payload, where a memset buffer is not. */
+static inline int ud_zero_code(int bits) { return ud_hmax(bits); }
+static inline int ud_codes_fill_neutral(int bits, uint8_t *codes, size_t ngroups) {
+    if (!ud_width_ok(bits)) return -1;
+    unsigned zc = (unsigned)ud_hmax(bits), GB = (unsigned)ud_gbytes(bits);
+    for (size_t g = 0; g < ngroups; g++) { uint8_t *gp = codes + g * GB; for (int k = 0; k < UP_G; k++) ud_put(bits, gp, k, zc); }
+    return 0;
 }
 /* 1 if every value in the row is finite (writers refuse NaN / Inf weights) */
 static inline int ud_row_ok(const float *w, int cols) { for (int k = 0; k < cols; k++) if (!isfinite(w[k])) return 0; return 1; }
@@ -290,6 +366,7 @@ static inline int ud_read_tensor(const ud_pack *P, const ud_tensor *T, uint8_t *
 /* Deep check of one tensor's payload: scales finite and non-negative; every code in
  * [0, 2*hmax]; padding and zero-scale groups all zero code. 0 or -1 with a reason. */
 static inline int ud_check_tensor(int bits, const ud_tensor *T, const uint8_t *codes, const uint16_t *sc, char *why, size_t wl) {
+    if (!ud_width_ok(bits)) { snprintf(why, wl, "UDEC bits %d, not 8, 12 or 16", bits); return -1; }   /* was: hmax -1 and gbytes 16*bits silently produced a meaningless pass/fail */
     int hmax = ud_hmax(bits), GB = ud_gbytes(bits);
     for (uint64_t g = 0; g < (uint64_t)T->rows * T->ngr; g++) {
         uint16_t h = sc[g]; int gi = (int)(g % T->ngr); int n = gi * UP_G + UP_G <= (int)T->cols ? UP_G : (int)T->cols - gi * UP_G;
