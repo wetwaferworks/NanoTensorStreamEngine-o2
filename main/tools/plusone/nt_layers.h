@@ -39,12 +39,15 @@
  * checked against decode-then-dot in double precision.
  *
  * Scale storage formats (section 6.3): the container's scale-format slot
- * (sfmt) carries 1 (binary16) today and both family readers reject anything
- * else. The experimental assignments below are PROPOSED, recorded here and in
- * the Crew D report, and implemented only inside the investigation program
- * (nt_scale_experiment.c) and this layer's in-memory scale accessor. No
- * production reader accepts them; an existing pack is never silently
- * reinterpreted. */
+ * (sfmt) carries 1 (binary16) or, since the Crew I production adoption
+ * (2026-12-10, Gizmo's Integration and Verification Directive section 4,
+ * authorized by JD), 2 (binary32): the UDEC reader (u_dec.h) accepts both and
+ * dispatches on the slot, writers emit 2 only on explicit opt-in, and any
+ * other value is refused by name. 3 (binary64) remains an experimental
+ * assignment, implemented only inside the investigation program
+ * (nt_scale_experiment.c) and this layer's in-memory scale accessor; no
+ * production reader accepts it, and an existing pack is never silently
+ * reinterpreted under any format but its own. */
 #ifndef NT_LAYERS_H
 #define NT_LAYERS_H
 #include <stdint.h>
@@ -85,9 +88,9 @@ static const nt_rep NT_REP_U8     = {"U8",     NT_GRID_INTEGER, -127,  127,  128
 static const nt_rep NT_REP_U12    = {"U12",    NT_GRID_INTEGER, -2047, 2047, 2048, 1,   4, NT_SCALE_ABSMAX_QMAX, NT_ROUND_RNE, NT_SAT_CLAMP};
 
 /* ---------------- Layer B: physical encoding ---------------- */
-enum { NT_SFMT_F16 = 1,  /* binary16 scales: the only value the production container carries */
-       NT_SFMT_F32 = 2,  /* EXPERIMENTAL (Crew D proposal, 2026-12-10): binary32 scales */
-       NT_SFMT_F64 = 3 };/* EXPERIMENTAL (Crew D proposal, 2026-12-10): binary64 scales */
+enum { NT_SFMT_F16 = 1,  /* binary16 scales: the original production format */
+       NT_SFMT_F32 = 2,  /* binary32 scales: production in the UDEC container since the Crew I adoption (2026-12-10) */
+       NT_SFMT_F64 = 3 };/* EXPERIMENTAL (Crew D proposal, 2026-12-10): binary64 scales; no production reader accepts it */
 static inline int nt_sfmt_bytes(int sfmt) { return sfmt == NT_SFMT_F16 ? 2 : sfmt == NT_SFMT_F32 ? 4 : sfmt == NT_SFMT_F64 ? 8 : -1; }
 
 typedef struct {
@@ -105,11 +108,12 @@ static const nt_enc NT_ENC_UDEC12 = {"UDEC12/f16", 12, UP_G, 192, NT_SFMT_F16, 3
 static const nt_enc NT_ENC_UDEC16 = {"UDEC16/f16", 16, UP_G, 256, NT_SFMT_F16, 32, 32};
 static const nt_enc NT_ENC_U8     = {"U8/f16",     8,  UP_G, 128, NT_SFMT_F16, 8, 8};
 static const nt_enc NT_ENC_U12    = {"U12/f16",    12, UP_G, 192, NT_SFMT_F16, 8, 8};
-/* Experimental encodings: identical grids and packing, wider scale storage.
- * In-memory only until a container revision identifies them (sfmt 2 / 3):
- * container_flags 0 records that no current container carries them, while
- * code_family still names the accessor for the packed codes. */
-static const nt_enc NT_ENC_UDEC16_F32 = {"UDEC16/f32-experimental", 16, UP_G, 256, NT_SFMT_F32, 0, 32};
+/* Wider-scale encodings: identical grids and packing, wider scale storage.
+ * UDEC16/f32 is carried by the container as of the Crew I adoption (sfmt 2,
+ * flags 32). UDEC16/f64 remains in-memory only: container_flags 0 records
+ * that no current container carries sfmt 3, while code_family still names
+ * the accessor for the packed codes. */
+static const nt_enc NT_ENC_UDEC16_F32 = {"UDEC16/f32", 16, UP_G, 256, NT_SFMT_F32, 32, 32};
 static const nt_enc NT_ENC_UDEC16_F64 = {"UDEC16/f64-experimental", 16, UP_G, 256, NT_SFMT_F64, 0, 32};
 
 /* Layer B accessors: the only route Layer C has to counts and scales.

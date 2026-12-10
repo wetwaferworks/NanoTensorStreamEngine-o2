@@ -52,6 +52,14 @@ typedef struct {
 static const char *TNAMES[NT_NT] = {"t.one", "t.two"};
 static const uint32_t TROWS[NT_NT] = {3, 2}, TCOLS[NT_NT] = {200, 128};
 
+/* Scale format the UDEC builder writes (1 = binary16, 2 = binary32). sfmt 2 became
+ * a production format on 2026-12-10 (Crew I, Gizmo's Integration and Verification
+ * Directive section 4, authorized by JD): the case that used to require the reader
+ * to refuse slot 2 is replaced below by a valid sfmt 2 control plus the two refusal
+ * shapes that remain (slot 2 over a binary16 layout, and slot 3). This is a
+ * deliberate contract change, recorded here per the wave's section 24 discipline. */
+static int build_sfmt = 1;
+
 /* Build a valid pack. Payload: every group scale = f16(0.01); codes are the
  * zero code except a few real positions carrying small valid counts; padding
  * positions carry the zero code, as the writers leave them. */
@@ -63,7 +71,7 @@ static void build_pack(pack_img *P, int family, int bits) {
     for (int i = 0; i < NT_NT; i++) {
         P->rows[i] = TROWS[i]; P->cols[i] = TCOLS[i]; P->ngr[i] = (TCOLS[i] + UP_G - 1) / UP_G;
         P->cbytes[i] = (uint64_t)P->rows[i] * P->ngr[i] * (uint64_t)GB;
-        P->sbytes[i] = (uint64_t)P->rows[i] * P->ngr[i] * 2;
+        P->sbytes[i] = (uint64_t)P->rows[i] * P->ngr[i] * (uint64_t)(family == NT_FAM_UDEC ? ud_sbytes_pg(build_sfmt) : 2);
         tw += (uint64_t)P->rows[i] * P->cols[i]; tg += (uint64_t)P->rows[i] * P->ngr[i];
     }
     /* header size first (offsets depend on it), using the family's own formula */
@@ -83,9 +91,9 @@ static void build_pack(pack_img *P, int family, int bits) {
         uint64_t ng = (uint64_t)P->rows[i] * P->ngr[i];
         codes[i] = calloc(1, (size_t)P->cbytes[i]); scales[i] = calloc(1, (size_t)P->sbytes[i]);
         if (!codes[i] || !scales[i]) { fprintf(stderr, "oom\n"); exit(1); }
-        uint16_t *sc = (uint16_t *)scales[i];
+        uint16_t *sc = (uint16_t *)scales[i]; float *scf = (float *)scales[i];
         for (uint64_t g = 0; g < ng; g++) {
-            sc[g] = up_f2h(0.01f);
+            if (family == NT_FAM_UDEC && build_sfmt == 2) scf[g] = 0.01f; else sc[g] = up_f2h(0.01f);
             int gi = (int)(g % P->ngr[i]); int nreal = gi * UP_G + UP_G <= (int)P->cols[i] ? UP_G : (int)P->cols[i] - gi * UP_G;
             for (int k = 0; k < UP_G; k++) {
                 unsigned c = (unsigned)zcode;
@@ -116,7 +124,7 @@ static void build_pack(pack_img *P, int family, int bits) {
     P->bits_off = B->len; bu32(B, (uint32_t)bits);
     P->qmax_off = B->len; bu32(B, (uint32_t)(family == NT_FAM_UDEC ? ud_hmax(bits) : up_qmax(bits)));
     P->off_off = B->len; bu32(B, (uint32_t)(family == NT_FAM_UDEC ? ud_hmax(bits) : up_off(bits)));
-    P->sfmt_off = B->len; bu32(B, 1);
+    P->sfmt_off = B->len; bu32(B, family == NT_FAM_UDEC ? (uint32_t)build_sfmt : 1u);
     P->aln_off = B->len; bu32(B, UP_ALIGN);
     P->rsv_off = B->len; bu32(B, 0);
     P->body_off = B->len; bu64(B, P->body);
@@ -188,6 +196,21 @@ int main(void) {
         expect(ok, lbl, ok ? "" : why[0] ? why : w2);
     }
 
+    /* ---- sfmt 2 valid controls: a binary32-scale UDEC pack opens, deep-checks,
+     * admits, and passes the strict verifier, at two widths ---- */
+    build_sfmt = 2;
+    for (int w = 0; w < 2; w++) {
+        char lbl[96];
+        fresh(NT_FAM_UDEC, w ? 16 : 12);
+        snprintf(lbl, sizeof lbl, "valid UDEC%d sfmt 2 (binary32 scales) control: open+deep+admit+strict", w ? 16 : 12);
+        nt_strict_report rep; char w2[512] = "";
+        int ok = fam_open(NT_FAM_UDEC, why, sizeof why) == 0 && fam_deep(NT_FAM_UDEC, why, sizeof why) == 0
+              && nt_pack_admit(TPATH, NT_FAM_UDEC, why, sizeof why) == 0
+              && nt_pack_verify_strict(TPATH, NT_FAM_UDEC, &rep, w2, sizeof w2) == 0;
+        expect(ok, lbl, ok ? "" : why[0] ? why : w2);
+    }
+    build_sfmt = 1;
+
     /* ---- header mutations on a UDEC12 image: the reader must refuse ---- */
     fresh(NT_FAM_UDEC, 12);
     base.img.b[0] = 'X'; reject_open("magic byte wrong", "not an NQ2 stream"); fresh(NT_FAM_UDEC, 12);
@@ -198,7 +221,8 @@ int main(void) {
     p32(base.img.b, base.bits_off, 7); reject_open("bits 7", "not 8, 12 or 16"); fresh(NT_FAM_UDEC, 12);
     p32(base.img.b, base.qmax_off, 998); reject_open("qmax slot 998 for UDEC12", "inconsistent UDEC header"); fresh(NT_FAM_UDEC, 12);
     p32(base.img.b, base.off_off, 998); reject_open("offset slot != qmax slot", "inconsistent UDEC header"); fresh(NT_FAM_UDEC, 12);
-    p32(base.img.b, base.sfmt_off, 2); reject_open("scale format slot 2 (experimental f32 scales) refused by the production reader: no silent reinterpretation", "inconsistent UDEC header"); fresh(NT_FAM_UDEC, 12);
+    p32(base.img.b, base.sfmt_off, 2); reject_open("scale format slot 2 over a binary16-layout image: refused on byte counts in the declared format, never reinterpreted", "byte counts do not match"); fresh(NT_FAM_UDEC, 12);
+    p32(base.img.b, base.sfmt_off, 3); reject_open("scale format slot 3 (binary64, still experimental) refused by name", "scale format 3 unsupported"); fresh(NT_FAM_UDEC, 12);
     p32(base.img.b, base.aln_off, 128); reject_open("alignment slot 128", "inconsistent UDEC header"); fresh(NT_FAM_UDEC, 12);
     p32(base.img.b, base.rsv_off, 1); reject_open("reserved slot nonzero", "inconsistent UDEC header"); fresh(NT_FAM_UDEC, 12);
     p32(base.img.b, 32, 0); reject_open("tensor count 0", "out of range"); fresh(NT_FAM_UDEC, 12);
@@ -243,6 +267,17 @@ int main(void) {
     { uint16_t *sc = (uint16_t *)(base.img.b + base.soff[1]); sc[0] = 0; ud_put(12, base.img.b + base.coff[1], 0, 999 + 5);
       reject_deep("zero-scale group carrying a nonzero count", "zero-scale group"); fresh(NT_FAM_UDEC, 12); }
     ud_put(12, base.img.b + base.coff[0] + 192, 100, 999 + 4); reject_deep("padding position carrying a nonzero count", "zero code"); fresh(NT_FAM_UDEC, 12);   /* group 1 of tensor 0: 72 real weights, position 100 is padding */
+
+    /* ---- sfmt 2 payload mutations: the deep check applies the same scale rules
+     * to binary32 scales (finiteness, sign, zero-scale discipline) ---- */
+    build_sfmt = 2; fresh(NT_FAM_UDEC, 12);
+    { float *sf = (float *)(base.img.b + base.soff[0]); uint32_t nanbits = 0x7fc00000u; memcpy(&sf[0], &nanbits, 4);
+      reject_deep("sfmt 2 NaN group scale", "not finite"); fresh(NT_FAM_UDEC, 12); }
+    { float *sf = (float *)(base.img.b + base.soff[0]); sf[0] = -0.01f;
+      reject_deep("sfmt 2 negative group scale", "negative scale"); fresh(NT_FAM_UDEC, 12); }
+    { float *sf = (float *)(base.img.b + base.soff[1]); sf[0] = 0.f; ud_put(12, base.img.b + base.coff[1], 0, 999 + 5);
+      reject_deep("sfmt 2 zero-scale group carrying a nonzero count", "zero-scale group"); fresh(NT_FAM_UDEC, 12); }
+    build_sfmt = 1;
 
     /* ---- uniform family: the code-0 payload case (Crew D fix regression) ---- */
     fresh(NT_FAM_UNIFORM, 8);

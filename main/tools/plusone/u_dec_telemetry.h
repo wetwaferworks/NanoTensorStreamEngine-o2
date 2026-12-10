@@ -100,6 +100,71 @@ static inline int ud_quant_row_telemetry(const float *w, int cols, int bits, uin
     return 0;
 }
 
+/* ---- sfmt 2 (binary32 scales) telemetry twin (Crew I, 2026-12-10, directive
+ * section 4) ----
+ * ud_telemetry_row_f32 analyzes a quantization produced by the binary32-scale
+ * quantizers (ud_quant_row_f32) under the same accounting as ud_telemetry_row,
+ * so the section 6.1 distinctions stay meaningful across the format change:
+ *   zero_groups       genuinely zero groups (source max == 0; stored scale 1.0,
+ *                     zero codes), exactly as in sfmt 1
+ *   underflow_groups  groups lost to scale underflow (source max > 0, stored
+ *                     scale 0). Under binary32 storage the cliff sits at the
+ *                     float subnormal floor instead of the binary16 one, some
+ *                     38 orders of magnitude lower; the class is kept distinct
+ *                     from zero_groups so a lost group is never read as a zero
+ *                     group in either format
+ *   subnormal_scales  stored scales that are binary32 subnormals
+ *   saturated_scales  always 0 here: binary32 storage has no saturation ceiling
+ *                     in the representable weight range (an ideal scale past
+ *                     float range would be an input-magnitude problem the
+ *                     checked boundary refuses before quantization)
+ *   clamped_weights   recomputed with the sfmt 2 quantizer's own arithmetic
+ *                     (count against the exact stored scale), as in sfmt 1 */
+static inline int ud_telemetry_row_f32(const float *w, int cols, int bits, const uint8_t *codes, const float *scales, int diagnostic, ud_telemetry *tm) {
+    if (!ud_width_ok(bits)) return -1;
+    int hmax = ud_hmax(bits), step = ud_step(bits), GB = ud_gbytes(bits), NG = (cols + UP_G - 1) / UP_G;
+    for (int gi = 0; gi < NG; gi++) {
+        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
+        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+        float sd = scales[gi];
+        tm->groups++;
+        if (m == 0.f) tm->zero_groups++;
+        else if (sd == 0.f) tm->underflow_groups++;
+        else if (fpclassify(sd) == FP_SUBNORMAL) tm->subnormal_scales++;
+        if (sd > 0.f) {
+            const uint8_t *gp = codes + (size_t)gi * GB;
+            float gm = sd / (float)step;
+            for (int k = 0; k < n; k++) {
+                float q = rintf((s0[k] / sd) * (float)step);
+                if (q > (float)hmax || q < -(float)hmax) tm->clamped_weights++;
+                if (diagnostic) { double e = (double)((int)ud_get(bits, gp, k) - hmax) * gm - s0[k]; if (fabs(e) > tm->max_err) tm->max_err = fabs(e); tm->sse += e * e; }
+            }
+        }
+        tm->weights += (uint64_t)n;
+    }
+    return 0;
+}
+/* Checked quantize + telemetry for the binary32-scale path. strict != 0 refuses
+ * (outputs untouched, -1 with a reason) if any group would be lost to scale
+ * underflow at the binary32 cliff. 0 on success, -1 with a reason otherwise. */
+static inline int ud_quant_row_telemetry_f32(const float *w, int cols, int bits, uint8_t *codes, float *scales, int strict, int diagnostic, ud_telemetry *tm, char *why, size_t wl) {
+    if (!w || !codes || !scales || !tm) { snprintf(why, wl, "null buffer"); return -1; }
+    if (!ud_width_ok(bits)) { snprintf(why, wl, "UDEC bits %d, not 8, 12 or 16", bits); return -1; }
+    if (cols <= 0) { snprintf(why, wl, "cols %d, must be positive", cols); return -1; }
+    for (int k = 0; k < cols; k++) if (!isfinite(w[k])) { snprintf(why, wl, "weight %d is not finite", k); return -1; }
+    if (strict) {
+        float vmax = ud_vmax(bits); int NG = (cols + UP_G - 1) / UP_G;
+        for (int gi = 0; gi < NG; gi++) {
+            const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
+            for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+            if (m > 0.f && !(m / vmax > 0.f)) { snprintf(why, wl, "strict mode: group %d (max %g) would be lost to scale underflow", gi, (double)m); return -1; }
+        }
+    }
+    ud_quant_row_f32(w, cols, bits, codes, scales);
+    ud_telemetry_row_f32(w, cols, bits, codes, scales, diagnostic, tm);
+    return 0;
+}
+
 /* ---- section 6.2 experiment: upward-rounded scale selection ---- */
 /* Smallest binary16 not below s. Precondition: s > 0 and finite (other inputs get up_f2h's
  * answer). Pattern increment is exact for non-negative binary16 patterns, subnormals
