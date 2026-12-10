@@ -30,5 +30,8 @@ int main(int argc, char **argv) {
     printf("rel L2: %s %.5f  %s %.5f ; error on exact zeros: %s %.3e  %s %.3e (share of total %.2f%% / %.2f%%)\n", argv[3], sqrt(ta / nrm), argv[4], sqrt(tb / nrm), argv[3], ez[0], argv[4], ez[1], 100 * ez[0] / ta, 100 * ez[1] / tb);
     printf("|w|/absmax bin   weights      %s err^2     %s err^2   ratio\n", argv[3], argv[4]);
     for (int b = 0; b < NB; b++) printf("  2^-%-2d..2^-%-2d %11ld   %.4e   %.4e   %.3f\n", b + 1, b, cnt[b], e[0][b], e[1][b], e[1][b] > 0 ? e[0][b] / e[1][b] : 0);
+    /* exit-path cleanup (code review 2026-12-10): the loaded weights, the row
+     * buffers and the checkpoint index were never released */
+    free(w); free(cd); free(sc); free(d); nemo_checkpoint_close(&cp);
     return 0;
 }
