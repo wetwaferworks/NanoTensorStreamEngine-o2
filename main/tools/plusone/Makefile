@@ -14,9 +14,10 @@
 #                          canonical and native flags, Crew D's
 #                          nt_container_test and nt_layers_test, Crew I's
 #                          nt_sfmt2_test, Crew K's nt_sfmt2_exec_test
-#                          at canonical and native flags, and Crew L's
+#                          at canonical and native flags, Crew L's
 #                          nt_admission_test, the hostile-input admission
-#                          regression suite)
+#                          regression suite, and Crew O's u_aligned_test
+#                          at canonical and native flags)
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -58,9 +59,9 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/u_dtc_v5_test $(OUT)/u_dtc_r16_pre_test $(OUT)/u_cback_test $(OUT)/u_cback_test_native \
             $(OUT)/nt_exec_test $(OUT)/nt_exec_pre_test $(OUT)/nt_sfmt2_test \
             $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native $(OUT)/nt_admission_test \
+            $(OUT)/u_aligned_test $(OUT)/u_aligned_test_native $(OUT)/u_aligned_bench \
             $(OUT)/nq2_glimmer_infer $(OUT)/nq2_glimmer_live $(OUT)/pk_mixstat \
             $(OUT)/u_wide_test
-
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
 
@@ -233,6 +234,23 @@ $(OUT)/nt_sfmt2_exec_test_native: nt_sfmt2_exec_test.c nt_exec.h nt_layers.h u_c
 $(OUT)/nt_admission_test: nt_admission_test.c u_dec.h u_dec_checked.h u_pack.h pk1.h nt_pack_verify.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ nt_admission_test.c $(LIB) -lm -pthread
 
+# Crew O battery (Release Candidate Directive section 2): the persistent
+# aligned-count representation - conversion exactness against the per-code
+# reference at every width and scale format, GEMV bit-identity against the
+# packed fixed-point lane by memcmp, accounting and digest-seal proofs,
+# structural refusals at use, explicit representation selection, and the
+# pack-level converter's admission cases with hostile twins. Built twice
+# like Crew C's battery (canonical and native flags). u_aligned_bench is
+# the production performance smoke: built here, run manually, not in check.
+$(OUT)/u_aligned_test: u_aligned_test.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_aligned_test.c -lm -pthread
+
+$(OUT)/u_aligned_test_native: u_aligned_test.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) -O3 -march=native -std=gnu11 -ffp-contract=off -o $@ u_aligned_test.c -lm -pthread
+
+$(OUT)/u_aligned_bench: u_aligned_bench.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_aligned_bench.c -lm -pthread
+
 $(OUT)/nq2_glimmer_infer: ../nq2_glimmer_infer.c ../glimmer_tok.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_infer.c -lm -pthread -ldl
 
@@ -270,6 +288,8 @@ check: all
 	$(OUT)/nt_exec_pre_test
 	$(OUT)/nt_sfmt2_exec_test $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
 	$(OUT)/nt_sfmt2_exec_test_native $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
+	$(OUT)/u_aligned_test $(OUT)/check-tmp
+	$(OUT)/u_aligned_test_native $(OUT)/check-tmp
 	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test && ../nt_sfmt2_test . no-weights
 	mkdir -p $(OUT)/check-tmp/adm
 	cd $(OUT)/check-tmp/adm && ../../nt_admission_test . ../..
