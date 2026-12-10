@@ -958,8 +958,8 @@ int main(int argc, char **argv) {
     if (rope_i >= 0) M.rope_interleaved = rope_i;
     if (gate_r >= 0) M.gate_raw = gate_r;
     M.threads = threads; g_threads = threads;
-    if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
-    if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); model_close(&M); return 1; }
+    if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); model_close(&M); return 1; }
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
            pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : (M.have_dpack ? M.dk.bits : 0), M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);

@@ -2153,10 +2153,10 @@ int main(int argc, char **argv) {
     M.threads = threads; g_threads = threads;
     pin_setup();
     g_avx2 = uf_have_avx2();
-    if (g_kv_seal != 0 && g_kv_seal != 4 && g_kv_seal != 8) { fprintf(stderr, "--kv-seal takes 4 or 8\n"); return 2; }
+    if (g_kv_seal != 0 && g_kv_seal != 4 && g_kv_seal != 8) { fprintf(stderr, "--kv-seal takes 4 or 8\n"); model_close(&M); return 2; }
     if (g_spec > SPEC_MAX) g_spec = SPEC_MAX;
     if (g_spec < 0) g_spec = 0;
-    if (g_mirror_share < 0 || g_mirror_share > 8) { fprintf(stderr, "--mirror-share takes 0 to 8\n"); return 2; }
+    if (g_mirror_share < 0 || g_mirror_share > 8) { fprintf(stderr, "--mirror-share takes 0 to 8\n"); model_close(&M); return 2; }
 #ifdef _WIN32
     if (g_fused && g_direct && pack && strcmp(mode, "validate")) {
         g_dio = CreateFileA(pack, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, NULL);
@@ -2179,8 +2179,8 @@ int main(int argc, char **argv) {
     printf("fast path: kernel %s, reads %s\n",
            !g_fused ? "original decode-then-dot" : g_avx2 ? "fused AVX2" : "fused portable C",
            !g_fused ? "original 4 MB pread blocks" : direct_on ? "direct, two in flight per thread" : "pread, one at a time per thread");
-    if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
-    if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    if (wmat_open(&M, &g_embed, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); model_close(&M); return 1; }
+    if (wmat_open(&M, &g_lmhead, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); model_close(&M); return 1; }
     printf("model loaded: pack=%s (bits %d, %d tensors from pack), qk_scale=%.5f, rope=%s, gate=%s, threads=%d\n",
            pack ? pack : "(none, bf16)", M.have_pack ? M.pk.bits : 0, M.n_packed,
            M.qk_scale, M.rope_interleaved ? "interleaved" : "half", M.gate_raw ? "raw" : "normed", threads);
