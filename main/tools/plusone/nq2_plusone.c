@@ -105,5 +105,6 @@ int main(int argc, char **argv) {
         printf("  weight rel L2 (all) %.5f\n  zero-scale groups %llu\n", sqrt(a / d), (unsigned long long)zg[f]);
     }
     printf("total %.0f s\n", now_s() - t0);
+    nemo_checkpoint_close(&cp); /* exit-path cleanup (code review 2026-12-10): the loader index was never released */
     return rc;
 }

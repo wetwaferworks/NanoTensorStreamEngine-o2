@@ -272,6 +272,7 @@ static inline void ntx_plan_fill(ntx_plan *P, const ntx_backend_info *B, const n
  * environment reads - the same inputs select the same backend in every
  * process and at every thread count. */
 static inline int ntx_select(const ntx_workload *W, const ntx_cfg *cfg, ntx_plan *P) {
+    if (!P) return NTX_ERR_ARG; /* the plan is written before any other guard can run */
     memset(P, 0, sizeof *P);
     P->envelope_headroom = -1;
     if (!W || !cfg || W->rows <= 0 || W->cols <= 0 || W->hmax <= 0) {

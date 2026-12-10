@@ -258,6 +258,12 @@ int main(int argc, char **argv) {
     uint64_t hdr = ud_hdr_size((uint32_t)n, UT), body = al(hdr);
     wr W[MAXW]; memset(W, 0, sizeof W);
     FILE *TS = NULL; FILE *spf = NULL; int rc = 0;
+    /* streaming-buffer pointers, declared (zeroed) before the first goto fail
+     * so the exit-path cleanup below can free them unconditionally */
+    uint16_t *raw = NULL; float *bw = NULL;
+    uint8_t *bcd[MAXW] = {0}, *src_cd = NULL; uint8_t *bsc[MAXW] = {0}; uint16_t *src_sc = NULL;
+    double *bsse[MAXW] = {0};
+    int *bbad = NULL;
     double *dn_t = calloc((size_t)n, sizeof(double));         /* per-tensor source norm, shared by all widths */
     double (*l2n)[10] = calloc((size_t)nb, sizeof *l2n);      /* per width, per class squared error */
     double *l2d = calloc((size_t)(ncls > 0 ? ncls : 1), sizeof(double));
@@ -285,10 +291,7 @@ int main(int argc, char **argv) {
 
     /* streaming buffers, sized once for the widest tensor in the list (modes 1 and 3) */
     int maxC = 0, maxNG = 0; for (int i = 0; i < n; i++) { if (T[i].cols > maxC) maxC = T[i].cols; int NG = (T[i].cols + UP_G - 1) / UP_G; if (NG > maxNG) maxNG = NG; }
-    uint16_t *raw = NULL; float *bw = NULL;
-    uint8_t *bcd[MAXW] = {0}, *src_cd = NULL; uint8_t *bsc[MAXW] = {0}; uint16_t *src_sc = NULL;
-    double *bsse[MAXW];
-    int *bbad = malloc((size_t)BROWS * sizeof(int));
+    bbad = malloc((size_t)BROWS * sizeof(int));
     for (int b = 0; b < nb; b++) bsse[b] = malloc((size_t)BROWS * sizeof(double));
     if (!bbad) { fprintf(stderr, "out of memory\n"); goto fail; }
     for (int b = 0; b < nb; b++) if (!bsse[b]) { fprintf(stderr, "out of memory\n"); goto fail; }
@@ -431,12 +434,23 @@ int main(int argc, char **argv) {
         printf("  weight rel L2 (all) %.5f  tensor rel L2 median %.6f  p95 %.6f  max %.6f\n", d > 0 ? sqrt(a / d) : 0.0, med, p95, mx);
     }
     printf("total %.0f s\n", now_s() - t0);
+    /* exit-path cleanup (code review 2026-12-10): release every heap block main
+     * still owns, so a LeakSanitizer build reports nothing on a successful run.
+     * Behavior is unchanged: all output was written and closed above. */
     if (have_cp) nemo_checkpoint_close(&cp);
     if (have_sp) { free(SP.t); }
+    free(T); free(UT); free(dn_t); free(l2n); free(l2d); free(cw);
+    for (int b = 0; b < nb; b++) { free(W[b].cofs); free(W[b].sofs); free(W[b].cby); free(W[b].sby); free(W[b].cfnv); free(W[b].sfnv); free(W[b].rel); free(W[b].sse); free(bsse[b]); free(bcd[b]); free(bsc[b]); }
+    free(bbad); free(raw); free(bw); free(src_cd); free(src_sc);
     return rc;
 fail:
     for (int q = 0; q < nb; q++) if (W[q].f) { fclose(W[q].f); W[q].f = NULL; remove(W[q].tmpp); }
     if (TS) fclose(TS);
     if (spf) fclose(spf);
+    if (have_cp) nemo_checkpoint_close(&cp);
+    if (have_sp) { free(SP.t); }
+    free(T); free(UT); free(dn_t); free(l2n); free(l2d); free(cw);
+    for (int b = 0; b < nb; b++) { free(W[b].cofs); free(W[b].sofs); free(W[b].cby); free(W[b].sby); free(W[b].cfnv); free(W[b].sfnv); free(W[b].rel); free(W[b].sse); free(bsse[b]); free(bcd[b]); free(bsc[b]); }
+    free(bbad); free(raw); free(bw); free(src_cd); free(src_sc);
     return 1;
 }

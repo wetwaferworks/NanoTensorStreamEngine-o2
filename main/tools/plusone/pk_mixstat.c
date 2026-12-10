@@ -101,5 +101,6 @@ int main(int argc, char **argv) {
         free(w); for (int s = 0; s < g_n; s++) { free(J.cd[s]); free(J.sc[s]); }
         done++; } }
     fclose(f); printf("pk_mixstat: %d tensors, %d packs, %.0f s\n", done, g_n, now_s() - t0);
+    nemo_checkpoint_close(&cp); /* exit-path cleanup (code review 2026-12-10): the loader index was never released */
     return 0;
 }
