@@ -128,6 +128,7 @@ static void part3(void) {
         /* checker interplay: neutral codes + zero scale is a well-formed all-zero payload;
          * memset codes + zero scale is refused (padding/zero-scale groups need the zero code) */
         ud_tensor T; memset(&T, 0, sizeof T); snprintf(T.name, sizeof T.name, "t"); T.rows = 1; T.cols = 128; T.ngr = 1;
+        T.cbytes = (uint64_t)GB; T.sbytes = 2;   /* integration fix: describe the one-group payload below in the fields Crew D's ud_check_tensor shape self-check (directive 5.3 F2) now validates; at baseline those fields were ignored by the checker */
         uint8_t one[256]; uint16_t zsc[1] = { 0 }; char why[256];
         ud_codes_fill_neutral(bits, one, 1);
         CHECK(ud_check_tensor(bits, &T, one, zsc, why, sizeof why) == 0, "neutral payload with zero scale refused at %d bits: %s", bits, why);
