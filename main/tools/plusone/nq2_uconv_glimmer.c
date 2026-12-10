@@ -158,6 +158,10 @@ int main(int argc, char **argv) {
     FILE *F[3] = {0}; FILE *TS = NULL; uint64_t gen[3], pos[3];
     uint64_t *cofs[3], *sofs[3], *cby[3], *sby[3], *cfnv[3], *sfnv[3];
     double *tsse[3], *tbytes[3]; uc_stats *tst[3];
+    /* streaming-buffer pointers, declared (zeroed) before the first goto fail
+     * so the exit-path cleanup below can free them unconditionally */
+    uint16_t *raw = NULL; float *bw = NULL;
+    uint8_t *bcd[3] = {0}; uint16_t *bsc[3] = {0}; uc_stats *bst = NULL; int *bbad = NULL;
     for (int b = 0; b < nb; b++) { cofs[b] = malloc((size_t)n * 8); sofs[b] = malloc((size_t)n * 8); cby[b] = malloc((size_t)n * 8); sby[b] = malloc((size_t)n * 8);
         cfnv[b] = malloc((size_t)n * 8); sfnv[b] = malloc((size_t)n * 8); tsse[b] = malloc((size_t)n * sizeof(double)); tbytes[b] = malloc((size_t)n * sizeof(double)); tst[b] = calloc((size_t)n, sizeof(uc_stats));
         if (!cofs[b] || !sofs[b] || !cby[b] || !sby[b] || !cfnv[b] || !sfnv[b] || !tsse[b] || !tbytes[b] || !tst[b]) { fprintf(stderr, "out of memory\n"); return 1; } }
@@ -183,9 +187,9 @@ int main(int argc, char **argv) {
     double t0 = now_s(); static const uint8_t zero[UP_ALIGN];
     /* streaming buffers, sized once for the widest tensor in the list */
     int maxC = 0, maxNG = 0; for (int i = 0; i < n; i++) { if (T[i].cols > maxC) maxC = T[i].cols; int NG = (T[i].cols + 127) / 128; if (NG > maxNG) maxNG = NG; }
-    uint16_t *raw = malloc((size_t)BROWS * (size_t)maxC * 2);
-    float *bw = malloc((size_t)BROWS * (size_t)maxC * 4);
-    uint8_t *bcd[3]; uint16_t *bsc[3]; uc_stats *bst = malloc((size_t)BROWS * sizeof(uc_stats)); int *bbad = malloc((size_t)BROWS * sizeof(int));
+    raw = malloc((size_t)BROWS * (size_t)maxC * 2);
+    bw = malloc((size_t)BROWS * (size_t)maxC * 4);
+    bst = malloc((size_t)BROWS * sizeof(uc_stats)); bbad = malloc((size_t)BROWS * sizeof(int));
     for (int b = 0; b < nb; b++) { bcd[b] = malloc((size_t)BROWS * (size_t)maxNG * (size_t)up_gbytes(B[b])); bsc[b] = malloc((size_t)BROWS * (size_t)maxNG * 2); }
     if (!raw || !bw || !bst || !bbad) { fprintf(stderr, "out of memory\n"); goto fail; }
     for (int b = 0; b < nb; b++) if (!bcd[b] || !bsc[b]) { fprintf(stderr, "out of memory\n"); goto fail; }
@@ -278,9 +282,21 @@ int main(int argc, char **argv) {
             S->sse_base > 0 ? 100.0 * (S->sse / S->sse_base - 1.0) : 0.0, 100.0 * S->changed / (double)(S->groups ? S->groups : 1), 100.0 * S->by_search / (double)(S->groups ? S->groups : 1), 100.0 * S->by_lattice / (double)(S->groups ? S->groups : 1), 100.0 * S->neg_groups / (double)(S->groups ? S->groups : 1), 100.0 * S->exact_groups / (double)(S->groups ? S->groups : 1), 100.0 * S->exact_base / (double)(S->groups ? S->groups : 1)); }
     }
     printf("total %.0f s\n", now_s() - t0);
+    /* exit-path cleanup (code review 2026-12-10): release the checkpoint index
+     * and every heap block main still owns, so a LeakSanitizer build reports
+     * nothing on a successful run. Behavior is unchanged: all output was
+     * written and closed above. */
+    nemo_checkpoint_close(&cp);
+    free(T);
+    for (int b = 0; b < nb; b++) { free(cofs[b]); free(sofs[b]); free(cby[b]); free(sby[b]); free(cfnv[b]); free(sfnv[b]); free(tsse[b]); free(tbytes[b]); free(tst[b]); free(bcd[b]); free(bsc[b]); }
+    free(raw); free(bw); free(bst); free(bbad);
     return rc;
 fail:
     for (int q = 0; q < nb; q++) if (F[q]) { fclose(F[q]); F[q] = NULL; remove(tmpp[q]); }
     if (TS) fclose(TS);
+    nemo_checkpoint_close(&cp);
+    free(T);
+    for (int b = 0; b < nb; b++) { free(cofs[b]); free(sofs[b]); free(cby[b]); free(sby[b]); free(cfnv[b]); free(sfnv[b]); free(tsse[b]); free(tbytes[b]); free(tst[b]); free(bcd[b]); free(bsc[b]); }
+    free(raw); free(bw); free(bst); free(bbad);
     return 1;
 }
