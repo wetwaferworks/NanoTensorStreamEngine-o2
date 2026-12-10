@@ -284,4 +284,160 @@ static inline int cb_fixp_gemv_auto(const uint8_t *codes, const uint16_t *scales
     return cb_fixp_gemv_raw(codes, scales, rows, cols, bits, xq, shift, y);
 }
 
+/* ================= binary32-scale forms (sfmt 2) =================
+ * The _f32 twins of the lanes above (Second Integration Directive section 3,
+ * Crew K): identical arithmetic, identical envelope, identical dispatch; the
+ * group scales arrive as binary32 floats - exactly as ud_read_tensor_f32
+ * produces them - instead of binary16 words. The scale enters each lane in
+ * exactly one place (the dense decode, the fused group multiplier, the
+ * fixed-point per-group fold), and there the float IS the value the binary16
+ * form recovers with up_h2f, so on an sfmt 1 payload read through
+ * ud_read_tensor_f32 (whose widening is exact) every _f32 lane reproduces its
+ * binary16 twin bit for bit, and on an sfmt 2 payload the same lanes execute
+ * with the exact stored scales. Nothing here converts a scale back to
+ * binary16: a binary32 scale outside the binary16 range (the extreme class,
+ * ideal scale ~79887 > 65504) flows through at its true value. The binary16
+ * forms' `rs[g] ? up_h2f(rs[g]) : 0` zero test has no twin here because the
+ * float needs no conversion: a zero scale folds to a zero multiplier in both
+ * forms, value for value. */
+
+/* ================= (a) dense decode-plus-dot, binary32 scales ================= */
+static inline void cb_dense_gemv_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                     const float *x, float *scratch, float *y) {
+    int NG = (cols + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
+    for (int r = 0; r < rows; r++) {
+        ud_decode_row_f32(codes + (size_t)r * NG * GB, scales + (size_t)r * NG, cols, bits, scratch);
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        int k = 0;
+        for (; k + 4 <= cols; k += 4) { s0 += scratch[k] * x[k]; s1 += scratch[k + 1] * x[k + 1]; s2 += scratch[k + 2] * x[k + 2]; s3 += scratch[k + 3] * x[k + 3]; }
+        for (; k < cols; k++) s0 += scratch[k] * x[k];
+        y[r] = (s0 + s2) + (s1 + s3);
+    }
+}
+
+/* ================= (b) fused decode-and-accumulate, binary32 scales ================= */
+static inline void cb_fused_gemv_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                     const float *x, float *y) {
+    int NG = (cols + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
+    int hmax = ud_hmax(bits), step = ud_step(bits);
+    for (int r = 0; r < rows; r++) {
+        const uint8_t *rc = codes + (size_t)r * NG * GB;
+        const float *rs = scales + (size_t)r * NG;
+        float acc = 0;
+        for (int g = 0; g < NG; g++) {
+            float gm = rs[g] / (float)step;
+            const uint8_t *gp = rc + (size_t)g * GB;
+            int n = g * UP_G + UP_G <= cols ? UP_G : cols - g * UP_G;
+            float ga = 0;
+            for (int k = 0; k < n; k++) ga += (float)((int)ud_get(bits, gp, k) - hmax) * x[(size_t)g * UP_G + k];
+            acc += gm * ga;
+        }
+        y[r] = acc;
+    }
+}
+
+/* ================= (c) fixed-point accumulation, binary32 scales, scalar ================= */
+static inline int cb_fixp_gemv_raw_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                       const int32_t *xq, int shift, float *y) {
+    int NG = (cols + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
+    int hmax = ud_hmax(bits), step = ud_step(bits);
+    if (hmax < 0) return CB_ERR_WIDTH;
+    double inv = ldexp(1.0, -shift);
+    typedef void (*cb_x12u_fn)(const uint8_t *, int, int16_t *, int);
+    cb_x12u_fn x12u = x12_unpack;
+#ifdef __AVX512VBMI__
+    if (__builtin_cpu_supports("avx512vbmi")) x12u = x12_unpack_avx512;
+    else
+#endif
+#ifdef __AVX2__
+    if (__builtin_cpu_supports("avx2")) x12u = x12_unpack_avx2;
+#endif
+    (void)x12u;
+    int16_t tile[UP_G];
+    for (int r = 0; r < rows; r++) {
+        const uint8_t *rc = codes + (size_t)r * NG * GB;
+        const float *rs = scales + (size_t)r * NG;
+        double acc = 0;
+        for (int g = 0; g < NG; g++) {
+            const uint8_t *gp = rc + (size_t)g * GB;
+            const int32_t *xg = xq + (size_t)g * UP_G;
+            int n = g * UP_G + UP_G <= cols ? UP_G : cols - g * UP_G;
+            int64_t ia = 0;
+            if (bits == 12) {
+                x12u(gp, n, tile, hmax);
+                ia = x12_dot_tile(tile, xg, n);
+            } else {
+                for (int k = 0; k < n; k++) ia += (int64_t)((int)ud_get(bits, gp, k) - hmax) * (int64_t)xg[k];
+            }
+            double gs = (double)rs[g] / (double)step;
+            acc += (double)ia * gs * inv;
+        }
+        y[r] = (float)acc;
+    }
+    return CB_OK;
+}
+static inline int cb_fixp_gemv_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                   const int32_t *xq, int shift, int64_t xq_absmax, float *y) {
+    int hmax = ud_hmax(bits);
+    if (hmax < 0) return CB_ERR_WIDTH;
+    if (!codes || !scales || !xq || !y || rows <= 0 || cols <= 0) return CB_ERR_ARG;
+    int run = cols < UP_G ? cols : UP_G;
+    if (!cb_fixp_check(hmax, run, xq_absmax)) return CB_ERR_ENVELOPE;
+    return cb_fixp_gemv_raw_f32(codes, scales, rows, cols, bits, xq, shift, y);
+}
+
+/* ================= (d) fixed-point, binary32 scales, AVX-512 integer form ================= */
+#if defined(__AVX512F__) && defined(__AVX512DQ__)
+static inline int cb_fixp_gemv_simd_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                        const int32_t *xq, int shift, float *y) {
+    int NG = (cols + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
+    int hmax = ud_hmax(bits), step = ud_step(bits);
+    if (hmax < 0) return CB_ERR_WIDTH;
+    double inv = ldexp(1.0, -shift);
+    int32_t hv[UP_G];
+    int16_t tile[UP_G];
+    for (int r = 0; r < rows; r++) {
+        const uint8_t *rc = codes + (size_t)r * NG * GB;
+        const float *rs = scales + (size_t)r * NG;
+        double acc = 0;
+        for (int g = 0; g < NG; g++) {
+            const uint8_t *gp = rc + (size_t)g * GB;
+            const int32_t *xg = xq + (size_t)g * UP_G;
+            int n = g * UP_G + UP_G <= cols ? UP_G : cols - g * UP_G;
+            if (bits == 12) {
+                x12_unpack_auto(gp, n, tile, hmax);
+                for (int k = 0; k < n; k++) hv[k] = tile[k];
+            } else if (bits == 8) {
+                for (int k = 0; k < n; k++) hv[k] = (int)gp[k] - hmax;
+            } else {
+                for (int k = 0; k < n; k++) hv[k] = (int)((unsigned)gp[2 * k] | ((unsigned)gp[2 * k + 1] << 8)) - hmax;
+            }
+            int64_t ia = cb_fixp_group_simd(hv, xg, n);
+            double gs = (double)rs[g] / (double)step;
+            acc += (double)ia * gs * inv;
+        }
+        y[r] = (float)acc;
+    }
+    return CB_OK;
+}
+#endif /* AVX512F+DQ */
+
+/* ---- dispatched fixed-point GEMV, binary32 scales: same dispatch contract
+ * as cb_fixp_gemv_auto; scalar and SIMD forms are bit-identical inside the
+ * envelope, so the format-aware path preserves the lane's determinism class
+ * per dispatch exactly as the binary16 path does. ---- */
+static inline int cb_fixp_gemv_auto_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                        const int32_t *xq, int shift, int64_t xq_absmax, float *y) {
+    int hmax = ud_hmax(bits);
+    if (hmax < 0) return CB_ERR_WIDTH;
+    if (!codes || !scales || !xq || !y || rows <= 0 || cols <= 0) return CB_ERR_ARG;
+    int run = cols < UP_G ? cols : UP_G;
+    if (!cb_fixp_check(hmax, run, xq_absmax)) return CB_ERR_ENVELOPE;
+#if defined(__AVX512F__) && defined(__AVX512DQ__)
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq"))
+        return cb_fixp_gemv_simd_f32(codes, scales, rows, cols, bits, xq, shift, y);
+#endif
+    return cb_fixp_gemv_raw_f32(codes, scales, rows, cols, bits, xq, shift, y);
+}
+
 #endif /* U_CBACK_H */

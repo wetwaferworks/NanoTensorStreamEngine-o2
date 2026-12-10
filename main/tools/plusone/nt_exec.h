@@ -470,4 +470,80 @@ static inline int ntx_gemv_udec(const uint8_t *codes, const uint16_t *scales, in
     free(xq);
     return rc == CB_OK ? NTX_OK : rc;
 }
+
+/* ---- execution: the format-aware UDEC path (INLINE bindings) ----
+ * The binary32-scale twin of ntx_gemv_udec (Second Integration Directive
+ * section 3, Crew K): same selection (ntx_select is a pure function of
+ * geometry, hmax and the activation bound - it never sees the scale
+ * storage), same plan semantics, same named refusals, same deterministic
+ * fallback ladder; the conventional lanes run in their _f32 forms
+ * (u_cback.h) over scales exactly as ud_read_tensor_f32 produces them.
+ * Two consequences, both battery-proven (nt_sfmt2_exec_test):
+ *   - on an sfmt 1 pack read through ud_read_tensor_f32, this path's
+ *     outputs are bit-identical to ntx_gemv_udec's on the same pack,
+ *     because the widening is exact and each lane folds the same float;
+ *   - on an sfmt 2 pack, the same plans execute with the exact stored
+ *     scales. No scale is narrowed to binary16 anywhere on this path.
+ * Factored backends and V10 answer NTX_ERR_UNBOUND here exactly as on the
+ * binary16 path; the factored lanes execute through their tool-TU
+ * adapters and tools, which are themselves format-aware (u_dtc_dec reads
+ * through ud_read_tensor_f32). */
+static inline int ntx_gemv_udec_f32(const uint8_t *codes, const float *scales, int rows, int cols, int bits,
+                                    const float *x, const ntx_cfg *cfg, float *y, ntx_plan *plan,
+                                    cb_qstats *qstats_out) {
+    if (!codes || !scales || !x || !y || !cfg || !plan || rows <= 0 || cols <= 0) return NTX_ERR_ARG;
+    int hmax = ud_hmax(bits);
+    if (hmax < 0) return CB_ERR_WIDTH;
+    double mx = 0;
+    for (int k = 0; k < cols; k++) if (isfinite(x[k])) { double a = fabs((double)x[k]); if (a > mx) mx = a; }
+    ntx_workload W = { bits, 32, hmax, rows, cols, mx };
+    int rc = ntx_select(&W, cfg, plan);
+    if (rc != NTX_OK) return rc;
+    const ntx_backend_info *B = ntx_backend_info_by_id(plan->backend_id);
+    if (!B || B->binding != NTX_BIND_INLINE) {
+        char keep[192];
+        snprintf(keep, sizeof keep, "%s", plan->reason);
+        snprintf(plan->reason, sizeof plan->reason,
+                 "backend %s is not bound on the conventional exec path (%s); execute it through its %s. Selection stood: %s",
+                 B ? B->name : "?", B && B->binding == NTX_BIND_NONE ? "no production binding exists" : "binding lives in its tool translation unit",
+                 B && B->binding == NTX_BIND_NONE ? "research harness only - refusing, not substituting" : "tool-TU adapter under this plan", keep);
+        return NTX_ERR_UNBOUND;
+    }
+    if (plan->backend_id == NTX_BE_DENSE) {
+        float *scratch = (float *)malloc((size_t)cols * sizeof(float));
+        if (!scratch) return NTX_ERR_ARG;
+        cb_dense_gemv_f32(codes, scales, rows, cols, bits, x, scratch, y);
+        free(scratch);
+        if (qstats_out) memset(qstats_out, 0, sizeof *qstats_out);
+        return NTX_OK;
+    }
+    /* FIXP at the planned shift (Q24, or the ladder's Q16 rung). */
+    int32_t *xq = (int32_t *)malloc((size_t)cols * sizeof(int32_t));
+    if (!xq) return NTX_ERR_ARG;
+    cb_qstats qs;
+    if (cb_fixp_quantize(x, cols, plan->fixp_shift, xq, &qs) != CB_OK) { free(xq); return NTX_ERR_ARG; }
+    int64_t xq_absmax = 0;
+    for (int k = 0; k < cols; k++) { int64_t v = xq[k] < 0 ? -(int64_t)xq[k] : (int64_t)xq[k]; if (v > xq_absmax) xq_absmax = v; }
+    rc = cb_fixp_gemv_auto_f32(codes, scales, rows, cols, bits, xq, plan->fixp_shift, xq_absmax, y);
+    if (rc == CB_ERR_ENVELOPE) {
+        /* The same defense in depth as the binary16 path: unreachable
+         * while the plan bound and the lane agree; the defined behavior
+         * is the terminal fallback to the dense reference lane, reported. */
+        float *scratch = (float *)malloc((size_t)cols * sizeof(float));
+        if (!scratch) { free(xq); return NTX_ERR_ARG; }
+        cb_dense_gemv_f32(codes, scales, rows, cols, bits, x, scratch, y);
+        free(scratch);
+        char keep[160];
+        snprintf(keep, sizeof keep, "%s", plan->reason);
+        ntx_plan_fill(plan, ntx_backend_info_by_id(NTX_BE_DENSE), cfg);
+        plan->fallback_taken = 1;
+        plan->fallback_from_shift = qs.shift;
+        snprintf(plan->reason, sizeof plan->reason,
+                 "checked fixed-point lane refused at execution (CB_ERR_ENVELOPE) despite the plan bound; terminal fallback to the dense reference lane, reported. Plan was: %s", keep);
+        rc = NTX_OK;
+    }
+    if (qstats_out) *qstats_out = qs;
+    free(xq);
+    return rc == CB_OK ? NTX_OK : rc;
+}
 #endif

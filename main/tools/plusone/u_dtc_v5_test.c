@@ -48,11 +48,13 @@ static void run_case(int bits, int R, int C, int set) {
     int hmax = ud_hmax(bits), step = ud_step(bits), NP = ud_nplaces(bits), NC = 2 * hmax + 1, NG = (C + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
     int places[4] = {0, 0, 0, 0}; for (int pl = 0, pw = 1; pl < NP; pl++) { places[NP - 1 - pl] = pw; pw *= 10; }
     uint8_t *cd = xm((size_t)R * NG * GB); uint16_t *sc = xm((size_t)R * NG * 2);
+    float *fsc = xm((size_t)R * NG * 4);   /* the kernels are format-aware (Crew K): scales carried as binary32, widened exactly below */
     float *w = xm((size_t)C * 4), *x = xm((size_t)C * 4);
     t_lcg = 12345;
     for (int r = 0; r < R; r++) { for (int k = 0; k < C; k++) w[k] = tlrand();
         if (C >= 3) { w[0] = 0.997f; w[1] = -0.997f; w[2] = 0.0f; }   /* force near-extreme and zero counts through the real quantizer */
         ud_quant_row(w, C, bits, cd + (size_t)r * NG * GB, sc + (size_t)r * NG); }
+    for (int g = 0; g < R * NG; g++) fsc[g] = up_h2f(sc[g]);   /* exact widening: the values the binary16 kernels recovered per group */
     /* the edge codes really are in the first group of row 0 */
     if (C >= 3) { unsigned c0 = ud_get(bits, cd, 0), c1 = ud_get(bits, cd, 1), c2 = ud_get(bits, cd, 2);
         expect(c0 > (unsigned)hmax && c1 < (unsigned)hmax && c2 == (unsigned)hmax, "edge codes present (max / min / zero count)", bits, R, C, setname(set), 0); }
@@ -63,7 +65,7 @@ static void run_case(int bits, int R, int C, int set) {
     /* fp64 reference via the production rjob */
     double *y64 = xm((size_t)R * 8); float *yd = xm((size_t)R * 4);
     { const float *X[NV]; double *Y6[NV]; float *YD[NV]; for (int v = 0; v < NV; v++) { X[v] = x; Y6[v] = y64; YD[v] = yd; }
-      rctx RC; memset(&RC, 0, sizeof RC); RC.bits = bits; RC.C = C; RC.NG = NG; RC.cd = cd; RC.sc = sc;
+      rctx RC; memset(&RC, 0, sizeof RC); RC.bits = bits; RC.C = C; RC.NG = NG; RC.cd = cd; RC.sc = fsc;
       for (int v = 0; v < NV; v++) { RC.X[v] = X[v]; RC.Y64[v] = Y6[v]; RC.YD[v] = YD[v]; }
       pk_parallel(1, R, rjob, &RC); expect(!RC.oom, "reference pass allocated", bits, R, C, setname(set), 0); }
     float *TP = xm((size_t)C * (10 * NP) * 4), *TB = xm((size_t)C * NP * 4);
@@ -76,7 +78,7 @@ static void run_case(int bits, int R, int C, int set) {
         for (int ti = 0; ti < 4; ti++) { int nt = nts[ti];
             float *Y = xm((size_t)R * 4);
             actx A; memset(&A, 0, sizeof A); A.bits = bits; A.hmax = hmax; A.step = step; A.NP = NP; A.NC = NC; A.C = C; A.NG = NG; A.lane = lane; A.nb = 1;
-            A.cd = cd; A.sc = sc; A.sg = lsg; A.dg = ldg; A.TP[0] = TP; A.TB[0] = TB; A.Y[0] = Y;
+            A.cd = cd; A.sc = fsc; A.sg = lsg; A.dg = ldg; A.TP[0] = TP; A.TB[0] = TB; A.Y[0] = Y;
             pk_parallel(nt, R, ajob, &A);
             if (lane == 1 && nt == 1) { yref = Y;
                 if (set == 0 || set == 4) { double e = rel64(yref, y64, R); expect(e <= 1e-6, "V0 within 1e-6 of fp64", bits, R, C, setname(set), nt); }
@@ -84,7 +86,7 @@ static void run_case(int bits, int R, int C, int set) {
         }
     }
     free(yref);
-    free(cd); free(sc); free(w); free(x); free(lsg); free(ldg); free(y64); free(yd); free(TP); free(TB);
+    free(cd); free(sc); free(fsc); free(w); free(x); free(lsg); free(ldg); free(y64); free(yd); free(TP); free(TB);
 }
 
 int main(void) {
