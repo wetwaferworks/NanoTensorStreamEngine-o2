@@ -161,6 +161,7 @@ int main(int argc, char **argv) {
     char src_desc[1400];
     uint64_t skip_text_n = 0, skip_vis_n = 0, skip_oth_n = 0, skip_text_p = 0, skip_vis_p = 0, skip_oth_p = 0;
 #define PUSH(nm_, cls_, ti_) do { \
+        if (strlen(nm_) >= sizeof T[n].name) { fprintf(stderr, "%s: tensor name does not fit the container's %d-byte name field; refusing rather than truncating it into a possible collision\n", nm_, (int)sizeof T[n].name); return 1; } \
         if (n == cap) { cap = cap ? cap * 2 : 64; T = realloc(T, (size_t)cap * sizeof *T); if (!T) { fprintf(stderr, "out of memory\n"); return 1; } } \
         snprintf(T[n].name, sizeof T[n].name, "%s", nm_); T[n].cls = cls_; T[n].ti = ti_; n++; } while (0)
     if (mode == 1 || mode == 2) {
@@ -224,6 +225,7 @@ int main(int argc, char **argv) {
     }
 #undef PUSH
     if (n <= 0) { fprintf(stderr, "nothing to convert\n"); return 2; }
+    if (n > 100000) { fprintf(stderr, "too many tensors for the container (the reader's limit is 100000)\n"); return 1; }
 
     /* ---- container geometry, identical for every width except the code byte counts ---- */
     ud_tensor *UT = calloc((size_t)n, sizeof(ud_tensor));

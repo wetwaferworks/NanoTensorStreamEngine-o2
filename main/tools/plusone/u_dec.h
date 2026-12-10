@@ -264,7 +264,9 @@ static inline int ud_open(ud_pack *P, const char *path, char *why, size_t wl) {
         if (T->coff < P->body || T->cbytes > (uint64_t)-1 - T->coff || T->soff < T->coff + T->cbytes || T->sbytes > (uint64_t)-1 - T->soff || T->soff + T->sbytes > P->fsize) { free(gc); UD_BAD("%s: %s data lies outside the body or past the end of the file", path, T->name); }
         if (i > 0 && T->coff < P->t[i - 1].soff + P->t[i - 1].sbytes) { free(gc); UD_BAD("%s: %s overlaps the previous tensor", path, T->name); }
         for (uint32_t k = 0; k < i; k++) if (!strcmp(P->t[k].name, T->name)) { free(gc); UD_BAD("%s: tensor name %s appears twice", path, T->name); }
-        sw += (uint64_t)T->rows * T->cols; sg += gc[i];
+        { uint64_t term = (uint64_t)T->rows * T->cols;
+          if (term > (uint64_t)-1 - sw || gc[i] > (uint64_t)-1 - sg) { free(gc); UD_BAD("%s: header totals overflow 64 bits", path); }
+          sw += term; sg += gc[i]; }
     }
     free(gc);
     if (P->t[n - 1].soff + P->t[n - 1].sbytes != P->fsize) UD_BAD("%s: file size %llu does not end at the last tensor (%llu): truncated or trailing bytes", path, (unsigned long long)P->fsize, (unsigned long long)(P->t[n - 1].soff + P->t[n - 1].sbytes));
@@ -291,6 +293,8 @@ static inline int ud_read_tensor(const ud_pack *P, const ud_tensor *T, uint8_t *
  * [0, 2*hmax]; padding and zero-scale groups all zero code. 0 or -1 with a reason. */
 static inline int ud_check_tensor(int bits, const ud_tensor *T, const uint8_t *codes, const uint16_t *sc, char *why, size_t wl) {
     int hmax = ud_hmax(bits), GB = ud_gbytes(bits);
+    if (hmax < 0 || T->ngr != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)GB || T->sbytes != (uint64_t)T->rows * T->ngr * 2)
+        { snprintf(why, wl, "%s: byte counts do not match its shape", T->name); return -1; }
     for (uint64_t g = 0; g < (uint64_t)T->rows * T->ngr; g++) {
         uint16_t h = sc[g]; int gi = (int)(g % T->ngr); int n = gi * UP_G + UP_G <= (int)T->cols ? UP_G : (int)T->cols - gi * UP_G;
         if ((h & 0x7c00u) == 0x7c00u) { snprintf(why, wl, "%s group %llu: scale is not finite", T->name, (unsigned long long)g); return -1; }
