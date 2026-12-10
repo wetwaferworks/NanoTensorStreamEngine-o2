@@ -47,7 +47,7 @@
  * Rows with NaN or Inf are refused. --max-tensors may be used with pack writing here (unlike nq2_uconv): a
  * subset pack is a complete, self-describing container over its prefix of the tensor list, and says so on
  * stdout; it is a validation artifact, not a model pack.
- * usage: nq2_uconv_glimmer --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12] [--name glimmer30b]
+ * usage: nq2_uconv_glimmer --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12,16] [--name glimmer30b]
  *                          [--recipe R] [--threads T] [--max-tensors N] [--tsv F]
  * Direction by JD. */
 #include <stdio.h>
@@ -99,12 +99,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--recipe") && v) { recipe = v; i++; } else if (!strcmp(a, "--threads") && v) { nt = atoi(v); i++; }
         else if (!strcmp(a, "--max-tensors") && v) { maxt = atoi(v); i++; } else if (!strcmp(a, "--tsv") && v) { tsv = v; i++; }
         else if (!strcmp(a, "--stats-only")) stats = 1;
-        else { fprintf(stderr, "usage: nq2_uconv_glimmer --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12] [--name N] [--recipe R] [--threads T] [--max-tensors N] [--tsv F]\n"); return 2; }
+        else { fprintf(stderr, "usage: nq2_uconv_glimmer --ckpt DIR (--out-dir DIR | --stats-only) [--bits 4,6,8,12,16] [--name N] [--recipe R] [--threads T] [--max-tensors N] [--tsv F]\n"); return 2; }
     }
     if (!ckpt || (!odir && !stats)) { fprintf(stderr, "need --ckpt and --out-dir (or --stats-only)\n"); return 2; }
     int B[3], nb = 0; for (const char *p = bl; *p && nb < 3;) {
         if (*p == ',') { fprintf(stderr, "empty --bits entry\n"); return 2; }
-        int v = atoi(p); if (v != 4 && v != 6 && v != 8 && v != 12) { fprintf(stderr, "bits must be 4, 6, 8 or 12\n"); return 2; }
+        int v = atoi(p); if (v != 4 && v != 6 && v != 8 && v != 12 && v != 16) { fprintf(stderr, "bits must be 4, 6, 8, 12 or 16\n"); return 2; }
         for (int i = 0; i < nb; i++) if (B[i] == v) { fprintf(stderr, "duplicate --bits %d\n", v); return 2; }
         B[nb++] = v; while (*p && *p != ',') p++; if (*p) p++; }
     if (nb == 0) { fprintf(stderr, "need at least one --bits width\n"); return 2; }
