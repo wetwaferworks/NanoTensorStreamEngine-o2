@@ -360,6 +360,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "CUDA lane wall: start to first tensor %.2f s, tensor loop %.2f s, reports %.2f s, lane shutdown %.2f s\n", t0 - tm0, tm_loop - t0, ts0 - tm_loop, now_s() - ts0); }
 #endif
     printf("total %.0f s\n", now_s() - t0);
+    nemo_checkpoint_close(&cp); /* exit-path cleanup (code review 2026-12-10): the loader index was never released */
     return rc;
 #ifdef NQ2_GPU
 fail:
