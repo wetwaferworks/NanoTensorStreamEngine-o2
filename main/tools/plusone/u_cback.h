@@ -246,6 +246,18 @@ static inline int64_t cb_fixp_group_simd(const int32_t *hv, const int32_t *xq, i
     for (; k < n; k++) ia += (int64_t)hv[k] * (int64_t)xq[k];
     return ia;
 }
+/* Staging bound (code review 2026-12-10): in the group loop below, n is
+ * UP_G for every full group and cols - g*UP_G, which lies in [1, UP_G), for
+ * the last group, so n is in [1, UP_G] always. The vector staging stores
+ * cover hv[k..k+15] only while k + 16 <= n, and the scalar tails write
+ * hv[k] only for k < n, so no store ever leaves hv[UP_G] / tile[UP_G].
+ * GCC's -Warray-bounds and -Waggressive-loop-optimizations warnings on
+ * these tails are false positives: GCC cannot propagate the n <= UP_G
+ * invariant through the inlined clone and assumes k may run to 2^31.
+ * Evidence: a Clang ASan+UBSan sweep of cols 1..1024 at 8/12/16 bits
+ * through cb_fixp_gemv_auto (stack redzones on hv/tile) reported nothing
+ * and matched the scalar lane bit for bit, and the native battery passes
+ * clean under the same sanitizers. */
 static inline int cb_fixp_gemv_simd(const uint8_t *codes, const uint16_t *scales, int rows, int cols, int bits,
                                     const int32_t *xq, int shift, float *y) {
     int NG = (cols + UP_G - 1) / UP_G, GB = ud_gbytes(bits);
