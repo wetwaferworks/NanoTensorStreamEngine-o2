@@ -4,7 +4,12 @@
 # Test:    make check      (builds, then runs u_conv_test, the UDEC battery
 #                          (u_dec_test + pk_check + u_dtc_dec on synthetic
 #                          UDEC packs), the U12 battery (u12_test + pk_check
-#                          + u_dtc_r16 on a synthetic U12 pack), and pk_test)
+#                          + u_dtc_r16 on a synthetic U12 pack), pk_test, and
+#                          the hardening-wave batteries: Crew A's
+#                          u_dec_hardening_test, Crew B's u_dtc_v5_test and
+#                          u_dtc_r16_pre_test, Crew C's u_cback_test at
+#                          canonical and native flags, and Crew D's
+#                          nt_container_test and nt_layers_test)
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -42,7 +47,8 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test \
             $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test $(OUT)/u_dtc_r16 $(OUT)/u12_test \
             $(OUT)/u_dec_hardening_test $(OUT)/u_scale_ceil_experiment \
-            $(OUT)/nt_container_test $(OUT)/nt_layers_test $(OUT)/nt_scale_experiment
+            $(OUT)/nt_container_test $(OUT)/nt_layers_test $(OUT)/nt_scale_experiment \
+            $(OUT)/u_dtc_v5_test $(OUT)/u_dtc_r16_pre_test $(OUT)/u_cback_test $(OUT)/u_cback_test_native
 
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
@@ -136,6 +142,24 @@ $(OUT)/nt_layers_test: nt_layers_test.c nt_layers.h nt_policy.h nt_memacct.h u_p
 $(OUT)/nt_scale_experiment: nt_scale_experiment.c u_pack.h
 	$(CC) $(FLAGS) -o $@ nt_scale_experiment.c -lm -pthread
 
+# Crew B batteries (hardening directive section 7/8): the V5 bit-identity
+# battery and the radix-16 PRE battery; each includes its lane source.
+$(OUT)/u_dtc_v5_test: u_dtc_v5_test.c u_dtc_dec.c u_dec.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_dtc_v5_test.c -lm -pthread
+
+$(OUT)/u_dtc_r16_pre_test: u_dtc_r16_pre_test.c u_dtc_r16.c u_dec.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_dtc_r16_pre_test.c -lm -pthread
+
+# Crew C battery (hardening directive sections 10/11): the conventional
+# backends and UDEC12 unpackers. Built twice, as Crew C ran it: canonical
+# FLAGS (211 checks) and native flags (295 checks; the SIMD-only checks
+# compile in only when the target ISA provides them).
+$(OUT)/u_cback_test: u_cback_test.c u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_cback_test.c -lm -pthread
+
+$(OUT)/u_cback_test_native: u_cback_test.c u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) -O3 -march=native -std=gnu11 -o $@ u_cback_test.c -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
@@ -150,6 +174,11 @@ check: all
 	$(OUT)/pk_check $(OUT)/check-tmp/u12-test.u12.nq2
 	$(OUT)/u_dtc_r16 --pack $(OUT)/check-tmp/u12-test.u12.nq2
 	$(OUT)/pk_test $(OUT)/check-tmp
+	$(OUT)/u_dec_hardening_test
+	$(OUT)/u_dtc_v5_test
+	$(OUT)/u_dtc_r16_pre_test
+	$(OUT)/u_cback_test
+	$(OUT)/u_cback_test_native
 	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test
 	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2
 	rmdir $(OUT)/check-tmp
