@@ -63,70 +63,78 @@ all: $(TOOLS)
 $(OBJ):
 	mkdir -p $(OBJ)
 
-$(OBJ)/%.o: $(LN)/%.c | $(OBJ)
+$(OBJ)/%.o: $(LN)/%.c $(wildcard $(LN)/*.h) | $(OBJ)
 	$(CC) $(ENGFLAGS) -c -o $@ $<
 
-$(OBJ)/nn_simd.o: $(LN)/nn_simd.c | $(OBJ)
+$(OBJ)/nn_simd.o: $(LN)/nn_simd.c $(wildcard $(LN)/*.h) | $(OBJ)
 	$(CC) -O2 -std=c99 $(SIMD) -D_POSIX_C_SOURCE=200809L -c -o $@ $<
 
-$(OUT)/nq2_plusone: nq2_plusone.c $(LIB)
+# Header prerequisites (Final Composition, Performance Review Spec section 1):
+# every tool rule names the headers its translation unit includes, directly
+# or transitively, so an incremental make rebuilds exactly what a header
+# change touches. The Second Integration pass traced a phantom sfmt 2
+# refusal to a stale pk_check binary built before a header merge; the
+# original tool rules listed only the .c. The engine objects take the
+# broader $(wildcard $(LN)/*.h): any engine header change rebuilds them.
+# Formal release gates still run from clean builds regardless.
+$(OUT)/nq2_plusone: nq2_plusone.c pk1.h pk_thr.h $(LN)/forward.h $(LN)/pool.h $(LN)/nn_u8.h $(LN)/mamba.h $(LN)/loader.h $(LN)/attn.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_plusone.c $(LIB) -lm -pthread
 
-$(OUT)/pk_diag: pk_diag.c $(LIB)
+$(OUT)/pk_diag: pk_diag.c pk1.h $(LN)/loader.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ pk_diag.c $(LIB) -lm -pthread
 
-$(OUT)/nq2_uconv: nq2_uconv.c $(LIB)
+$(OUT)/nq2_uconv: nq2_uconv.c pk_thr.h u_conv.h u_pack.h $(LN)/forward.h $(LN)/pool.h $(LN)/nn_u8.h $(LN)/mamba.h $(LN)/loader.h $(LN)/attn.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_uconv.c $(LIB) -lm -pthread
 
-$(OUT)/nq2_uconv_glimmer: nq2_uconv_glimmer.c $(LIB)
+$(OUT)/nq2_uconv_glimmer: nq2_uconv_glimmer.c pk_thr.h u_conv.h u_pack.h $(LN)/loader.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_uconv_glimmer.c $(LIB) -lm -pthread
 
-$(OUT)/pk_mconv: o2mid/pk_mconv.c $(LIB)
+$(OUT)/pk_mconv: o2mid/pk_mconv.c pk1.h pk_thr.h $(LN)/forward.h $(LN)/pool.h $(LN)/nn_u8.h $(LN)/mamba.h $(LN)/loader.h $(LN)/attn.h $(LIB)
 	$(CC) $(FLAGS) -I. -I$(LN) -o $@ o2mid/pk_mconv.c $(LIB) -lm -pthread
 
-$(OUT)/pk_dtc: pk_dtc.c
+$(OUT)/pk_dtc: pk_dtc.c pk1.h pk_thr.h
 	$(CC) $(FLAGS) -o $@ pk_dtc.c -lm -pthread
 
-$(OUT)/pk_mk: pk_mk.c
+$(OUT)/pk_mk: pk_mk.c pk1.h
 	$(CC) $(FLAGS) -o $@ pk_mk.c -lm -pthread
 
-$(OUT)/pk_check: pk_check.c
+$(OUT)/pk_check: pk_check.c pk1.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -o $@ pk_check.c -lm -pthread
 
-$(OUT)/u_dtc_sgn: u_dtc_sgn.c
+$(OUT)/u_dtc_sgn: u_dtc_sgn.c u_pack.h pk_thr.h
 	$(CC) $(FLAGS) -o $@ u_dtc_sgn.c -lm -pthread
 
-$(OUT)/mk_u: mk_u.c
+$(OUT)/mk_u: mk_u.c u_pack.h
 	$(CC) $(FLAGS) -o $@ mk_u.c -lm -pthread
 
-$(OUT)/u_conv_test: u_conv_test.c
+$(OUT)/u_conv_test: u_conv_test.c u_conv.h u_crt.h u_pack.h pk_thr.h
 	$(CC) $(FLAGS) -o $@ u_conv_test.c -lm -pthread
 
-$(OUT)/u_io_test: u_io_test.c
+$(OUT)/u_io_test: u_io_test.c u_crt.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_io_test.c -lm -pthread
 
-$(OUT)/u_crt_audit: u_crt_audit.c
+$(OUT)/u_crt_audit: u_crt_audit.c u_crt.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_crt_audit.c -lm -pthread
 
 $(OUT)/u_kmax: u_kmax.c
 	$(CC) $(FLAGS) -o $@ u_kmax.c -lm -pthread
 
-$(OUT)/pk_test: pk_test.c
+$(OUT)/pk_test: pk_test.c pk1.h pk_thr.h u_pack.h
 	$(CC) $(FLAGS) -DPK_WITH_UPACK -o $@ pk_test.c -lm -pthread
 
-$(OUT)/nq2_udec_conv: nq2_udec_conv.c $(LIB)
+$(OUT)/nq2_udec_conv: nq2_udec_conv.c u_dec.h u_pack.h pk_thr.h $(LN)/forward.h $(LN)/pool.h $(LN)/nn_u8.h $(LN)/mamba.h $(LN)/loader.h $(LN)/attn.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ nq2_udec_conv.c $(LIB) -lm -pthread
 
-$(OUT)/u_dtc_dec: u_dtc_dec.c
+$(OUT)/u_dtc_dec: u_dtc_dec.c u_dec.h u_pack.h pk_thr.h
 	$(CC) $(FLAGS) -o $@ u_dtc_dec.c -lm -pthread
 
-$(OUT)/u_dec_test: u_dec_test.c
+$(OUT)/u_dec_test: u_dec_test.c u_dec.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_dec_test.c -lm -pthread
 
-$(OUT)/u_dtc_r16: u_dtc_r16.c
+$(OUT)/u_dtc_r16: u_dtc_r16.c u_pack.h pk_thr.h
 	$(CC) $(FLAGS) -o $@ u_dtc_r16.c -lm -pthread
 
-$(OUT)/u12_test: u12_test.c
+$(OUT)/u12_test: u12_test.c u_dec.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u12_test.c -lm -pthread
 
 $(OUT)/u_dec_hardening_test: u_dec_hardening_test.c u_dec.h u_dec_checked.h u_dec_telemetry.h u_pack.h
@@ -214,10 +222,10 @@ $(OUT)/nt_sfmt2_exec_test_native: nt_sfmt2_exec_test.c nt_exec.h nt_layers.h u_c
 $(OUT)/nt_admission_test: nt_admission_test.c u_dec.h u_dec_checked.h u_pack.h pk1.h nt_pack_verify.h $(LIB)
 	$(CC) $(FLAGS) -I$(LN) -o $@ nt_admission_test.c $(LIB) -lm -pthread
 
-$(OUT)/nq2_glimmer_infer: ../nq2_glimmer_infer.c
+$(OUT)/nq2_glimmer_infer: ../nq2_glimmer_infer.c ../glimmer_tok.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_infer.c -lm -pthread -ldl
 
-$(OUT)/nq2_glimmer_live: ../nq2_glimmer_live.c ../../accel/src/glimmer_resident.c
+$(OUT)/nq2_glimmer_live: ../nq2_glimmer_live.c ../../accel/src/glimmer_resident.c ../../accel/src/glimmer_resident.h ../../accel/src/glimmer_stream.h ../../accel/src/glimmer_stream_vk.h ../glimmer_tok.h ../glimmer_reader.h ../win_pread.h ../ntse_prefix.h ../ntse_speed.h ../u8_direct.h ../u8_dtc.h ../u8_dtc_free.h u_fused.h u_pack.h
 	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_live.c ../../accel/src/glimmer_resident.c -lm -pthread -ldl
 
 # pk_mixstat was built by hand in Crew G's audit (it has no rule above);
