@@ -64,8 +64,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--max-tensors") && i + 1 < argc) maxt = atoi(argv[++i]);
         else if ((!strcmp(argv[i], "--upack") || !strcmp(argv[i], "--ppack")) && i + 1 < argc && g_n < MAXP) {
             src *S = &g_S[g_n]; S->isu = argv[i][2] == 'u'; const char *p = argv[++i];
-            if (S->isu) { if (up_open(&S->U, p, why, sizeof why)) { fprintf(stderr, "--upack: %s\n", why); return 2; } S->bits = S->U.bits; snprintf(S->tag, sizeof S->tag, "U%d", S->bits); }
-            else { if (pk_open(&S->P, p, why, sizeof why)) { fprintf(stderr, "--ppack: %s\n", why); return 2; } S->bits = S->P.F.bits; { char tb[16]; pk_fmt_name(&S->P.F, tb, sizeof tb); memcpy(S->tag, tb, sizeof tb); } }
+            /* Admission (Crew G audit, 2026-12-10): payload admitted (deep check) before any row is decoded. */
+            if (S->isu) { if (up_open(&S->U, p, why, sizeof why)) { fprintf(stderr, "--upack: %s\n", why); return 2; } if (up_deep_check(&S->U, why, sizeof why)) { fprintf(stderr, "--upack: %s\n", why); return 2; } S->bits = S->U.bits; snprintf(S->tag, sizeof S->tag, "U%d", S->bits); }
+            else { if (pk_open(&S->P, p, why, sizeof why)) { fprintf(stderr, "--ppack: %s\n", why); return 2; } if (pk_deep_check(&S->P, why, sizeof why)) { fprintf(stderr, "--ppack: %s\n", why); return 2; } S->bits = S->P.F.bits; { char tb[16]; pk_fmt_name(&S->P.F, tb, sizeof tb); memcpy(S->tag, tb, sizeof tb); } }
             g_n++; }
         else { fprintf(stderr, "usage: pk_mixstat --ckpt DIR --out FILE.tsv [--upack FILE]... [--ppack FILE]... [--threads T] [--max-tensors N]\n"); return 2; } }
     if (!ckpt || !out || g_n == 0) { fprintf(stderr, "need --ckpt, --out and at least one pack\n"); return 2; }

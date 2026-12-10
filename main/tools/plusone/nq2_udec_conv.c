@@ -217,6 +217,9 @@ int main(int argc, char **argv) {
         static const char *fp_cls[1] = {"matrix"};
         cls_name = fp_cls; ncls = 1;
         if (up_open(&SP, frompack, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+        /* Admission (Crew G audit, 2026-12-10): a pack changed after it was written must not be
+         * converted into a fresh trusted pack; admit the payload before decoding any of it. */
+        if (up_deep_check(&SP, why, sizeof why)) { fprintf(stderr, "%s: %s\n", frompack, why); return 1; }
         have_sp = 1;
         snprintf(src_desc, sizeof src_desc, "uniform pack %s (U%d, flags 8)", frompack, SP.bits);
         for (uint32_t i = 0; i < SP.n; i++) { if (SP.t[i].rows > 2147483647u || SP.t[i].cols > 2147483647u) { fprintf(stderr, "%s: shape too large to convert\n", SP.t[i].name); return 1; } PUSH(SP.t[i].name, 0, NULL); T[n - 1].rows = (int)SP.t[i].rows; T[n - 1].cols = (int)SP.t[i].cols; }

@@ -109,6 +109,8 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "usage: u_dtc_r16 --pack FILE.nq2 [--threads T] [--tensor i] [--max-tensors N]\n"); return 2; } }
     if (!pkp) { fprintf(stderr, "need --pack\n"); return 2; }
     up_pack P; char why[512]; if (up_open(&P, pkp, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+    /* Admission (Crew G audit, 2026-12-10): payload admitted (up_deep_check) before any lane reads it. */
+    if (up_deep_check(&P, why, sizeof why)) { fprintf(stderr, "%s: %s\n", pkp, why); free(P.t); return 1; }
     if (P.bits != 12) { fprintf(stderr, "%s: U%d pack; the Radix-16 Split DTC lane runs U12 packs only\n", pkp, P.bits); free(P.t); return 1; }
     FILE *f = fopen(pkp, "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", pkp); free(P.t); return 1; }
     /* per-code nibble table for the split-pre lane: built once per run over all 4096 codes (12 KiB), shared by

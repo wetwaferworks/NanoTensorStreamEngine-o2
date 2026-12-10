@@ -1100,6 +1100,7 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
     if (ckpt_open(&M->ck, ckpt_dir, why, wl)) return -1;
     if (pack_path) {
         if (up_open(&M->pk, pack_path, why, wl)) return -1;
+        if (up_deep_check(&M->pk, why, wl)) return -1; /* admission (Crew G audit, 2026-12-10): payload admitted before the engine reads it */
         M->pkfd = open(pack_path, O_RDONLY);
         if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
         M->have_pack = 1;

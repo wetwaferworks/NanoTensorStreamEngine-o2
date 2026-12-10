@@ -15,6 +15,9 @@ int main(int argc, char **argv) {
     uint8_t *cd = malloc((size_t)NG * 144); uint16_t *sc = malloc(NG * 2); float *d = malloc((size_t)C * 4);
     if (!w || !cd || !sc || !d) { fprintf(stderr, "out of memory\n"); return 1; }
     for (int r = 0; r < R; r++) { const float *wr = w + (size_t)r * C;
+        /* pk_quant_row's contract (pk1.h): the caller refuses non-finite rows. Every sibling writer
+         * gates with pk_row_ok; this diagnostic now does too (Crew G audit, 2026-12-10). */
+        if (!pk_row_ok(wr, C)) { fprintf(stderr, "%s row %d holds a non-finite weight; refusing\n", argv[2], r); return 1; }
         for (int f = 0; f < 2; f++) { pk_quant_row(&F[f], wr, C, cd, sc); pk_decode_row(&F[f], cd, sc, C, d);
             for (int g = 0; g < NG; g++) { float m = 0; int n = g * 128 + 128 <= C ? 128 : C - g * 128; for (int k = 0; k < n; k++) if (fabsf(wr[g * 128 + k]) > m) m = fabsf(wr[g * 128 + k]);
                 if (f == 0 && m == 0) zgroups++;
