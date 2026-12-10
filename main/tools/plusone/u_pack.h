@@ -164,7 +164,9 @@ static inline int up_open(up_pack *P, const char *path, char *why, size_t wl) {
         if (T->coff < P->body || T->cbytes > (uint64_t)-1 - T->coff || T->soff < T->coff + T->cbytes || T->sbytes > (uint64_t)-1 - T->soff || T->soff + T->sbytes > P->fsize) UP_FAIL("%s: %s data lies outside the body or past the end of the file", path, T->name);
         if (i > 0 && T->coff < P->t[i - 1].soff + P->t[i - 1].sbytes) UP_FAIL("%s: %s overlaps the previous tensor", path, T->name);
         for (uint32_t k = 0; k < i; k++) if (!strcmp(P->t[k].name, T->name)) UP_FAIL("%s: tensor name %s appears twice", path, T->name);
-        sw += (uint64_t)T->rows * T->cols; sg += gc[i];
+        { uint64_t term = (uint64_t)T->rows * T->cols;
+          if (term > (uint64_t)-1 - sw || gc[i] > (uint64_t)-1 - sg) UP_FAIL("%s: header totals overflow 64 bits", path);
+          sw += term; sg += gc[i]; }
     }
     free(gc); gc = NULL;
     if (P->t[n - 1].soff + P->t[n - 1].sbytes != P->fsize) UP_FAIL("%s: file size %llu does not end at the last tensor (%llu): truncated or trailing bytes", path, (unsigned long long)P->fsize, (unsigned long long)(P->t[n - 1].soff + P->t[n - 1].sbytes));
@@ -206,6 +208,7 @@ static inline int up_check_tensor(int bits, const up_tensor *T, const uint8_t *c
         if (h & 0x8000u) { snprintf(why, wl, "%s group %llu: negative scale", T->name, (unsigned long long)g); return -1; }
         const uint8_t *gp = codes + g * (uint64_t)GB;
         for (int k = 0; k < UP_G; k++) { unsigned c = up_get(bits, gp, k);
+            if (c == 0) { snprintf(why, wl, "%s group %llu weight %d: code 0, which no uniform writer produces (codes run 1..%d, padding is %d)", T->name, (unsigned long long)g, k, 2 * up_qmax(bits) + 1, off); return -1; }
             if ((k >= n || h == 0) && c != (unsigned)off) { snprintf(why, wl, "%s group %llu weight %d: padding or zero-scale group without the zero code", T->name, (unsigned long long)g, k); return -1; } }
     }
     return 0;

@@ -41,7 +41,8 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/pk_dtc $(OUT)/pk_mk $(OUT)/pk_check $(OUT)/u_dtc_sgn $(OUT)/mk_u \
             $(OUT)/u_conv_test $(OUT)/u_io_test $(OUT)/u_crt_audit $(OUT)/u_kmax $(OUT)/pk_test \
             $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test $(OUT)/u_dtc_r16 $(OUT)/u12_test \
-            $(OUT)/u_dec_hardening_test $(OUT)/u_scale_ceil_experiment
+            $(OUT)/u_dec_hardening_test $(OUT)/u_scale_ceil_experiment \
+            $(OUT)/nt_container_test $(OUT)/nt_layers_test $(OUT)/nt_scale_experiment
 
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
@@ -121,6 +122,20 @@ $(OUT)/u_dec_hardening_test: u_dec_hardening_test.c u_dec.h u_dec_checked.h u_de
 $(OUT)/u_scale_ceil_experiment: u_scale_ceil_experiment.c u_dec.h u_dec_telemetry.h u_dec_checked.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_scale_ceil_experiment.c -lm
 
+# Crew D architecture work (hardening directive sections 5.3, 6.3, 12-14):
+# header-only modules (nt_pack_verify.h, nt_layers.h, nt_policy.h,
+# nt_memacct.h) exercised by two batteries; the scale experiment is an
+# investigation program that reads the fidelity crew's tensor extracts, so
+# it is built here but run manually, not in check.
+$(OUT)/nt_container_test: nt_container_test.c nt_pack_verify.h u_pack.h u_dec.h
+	$(CC) $(FLAGS) -o $@ nt_container_test.c -lm -pthread
+
+$(OUT)/nt_layers_test: nt_layers_test.c nt_layers.h nt_policy.h nt_memacct.h u_pack.h u_dec.h
+	$(CC) $(FLAGS) -o $@ nt_layers_test.c -lm -pthread
+
+$(OUT)/nt_scale_experiment: nt_scale_experiment.c u_pack.h
+	$(CC) $(FLAGS) -o $@ nt_scale_experiment.c -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
@@ -135,6 +150,7 @@ check: all
 	$(OUT)/pk_check $(OUT)/check-tmp/u12-test.u12.nq2
 	$(OUT)/u_dtc_r16 --pack $(OUT)/check-tmp/u12-test.u12.nq2
 	$(OUT)/pk_test $(OUT)/check-tmp
+	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test
 	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2
 	rmdir $(OUT)/check-tmp
 
