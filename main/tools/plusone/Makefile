@@ -48,7 +48,8 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/nq2_udec_conv $(OUT)/u_dtc_dec $(OUT)/u_dec_test $(OUT)/u_dtc_r16 $(OUT)/u12_test \
             $(OUT)/u_dec_hardening_test $(OUT)/u_scale_ceil_experiment \
             $(OUT)/nt_container_test $(OUT)/nt_layers_test $(OUT)/nt_scale_experiment \
-            $(OUT)/u_dtc_v5_test $(OUT)/u_dtc_r16_pre_test $(OUT)/u_cback_test $(OUT)/u_cback_test_native
+            $(OUT)/u_dtc_v5_test $(OUT)/u_dtc_r16_pre_test $(OUT)/u_cback_test $(OUT)/u_cback_test_native \
+            $(OUT)/nt_exec_test $(OUT)/nt_exec_pre_test
 
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
@@ -160,6 +161,20 @@ $(OUT)/u_cback_test: u_cback_test.c u_cback.h u_x12.h u_dec.h u_pack.h
 $(OUT)/u_cback_test_native: u_cback_test.c u_cback.h u_x12.h u_dec.h u_pack.h
 	$(CC) -O3 -march=native -std=gnu11 -o $@ u_cback_test.c -lm -pthread
 
+# Crew H policy battery (Integration and Verification Directive section 3):
+# the production execution policy (nt_exec.h) - selection determinism, the
+# envelope fallback ladder, pinning, strict mode, and the end-to-end smoke.
+# Each battery drives the tool-resident factored lanes through their own
+# translation units (u_dtc_dec.c / u_dtc_r16.c included with main renamed),
+# the route Crew B's batteries established. The pack smoke inside
+# nt_exec_test takes the Qwen3-1.7B UDEC8 pack path as an argument and
+# skips (does not fail) when the pack is absent, as on a clean clone.
+$(OUT)/nt_exec_test: nt_exec_test.c nt_exec.h nt_layers.h u_cback.h u_x12.h u_dtc_dec.c u_dec.h u_pack.h pk_thr.h
+	$(CC) $(FLAGS) -o $@ nt_exec_test.c -lm -pthread
+
+$(OUT)/nt_exec_pre_test: nt_exec_pre_test.c nt_exec.h nt_layers.h u_cback.h u_x12.h u_dtc_r16.c u_dec.h u_pack.h pk_thr.h
+	$(CC) $(FLAGS) -o $@ nt_exec_pre_test.c -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
@@ -179,6 +194,8 @@ check: all
 	$(OUT)/u_dtc_r16_pre_test
 	$(OUT)/u_cback_test
 	$(OUT)/u_cback_test_native
+	$(OUT)/nt_exec_test ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
+	$(OUT)/nt_exec_pre_test
 	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test
 	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2
 	rmdir $(OUT)/check-tmp
