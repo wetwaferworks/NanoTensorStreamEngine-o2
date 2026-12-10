@@ -215,7 +215,19 @@ static inline int cb_fixp_gemv(const uint8_t *codes, const uint16_t *scales, int
  * copy brings the ODD lanes into the even positions for a second mul_epi32. The two
  * product vectors accumulate in int64 lanes; the final horizontal sum is in a fixed
  * order. Integer addition is associative and no partial sum can overflow inside the
- * envelope, so the result is bit-identical to cb_fixp_gemv_raw's per-group sums. */
+ * envelope, so the result is bit-identical to cb_fixp_gemv_raw's per-group sums.
+ *
+ * Staging (Release Candidate Directive section 1, 2026-12-10): group counts are
+ * staged into hv[] with in-vector widening (_mm512_cvtepi16_epi32 at 12 bits,
+ * _mm512_cvtepu8_epi32 / _mm512_cvtepu16_epi32 plus an in-vector hmax subtract at
+ * 8 / 16 bits), 16 counts per instruction, scalar tail below 16. Crew J's form,
+ * integrated after independent reproduction (Performance Review Spec section 2).
+ * Corrected production gains vs the scalar-widening staging it replaces, through
+ * cb_fixp_gemv_auto: approximately 2.7x (UDEC8), 2.0x (UDEC12), 4.0x (UDEC16);
+ * widened absolutes ~0.41 / ~0.66 / ~0.41 cycles per weight. (Crew J's original
+ * 3.03x UDEC8 figure rested on a penalized old-form baseline; the reproduction
+ * crew's corrected ~2.7x is the figure of record.) The sfmt 2 _f32 twin below
+ * keeps scalar staging: the widening was verified on this lane only. */
 #if defined(__AVX512F__) && defined(__AVX512DQ__)
 #include <immintrin.h>
 static inline int64_t cb_fixp_group_simd(const int32_t *hv, const int32_t *xq, int n) {
@@ -252,11 +264,28 @@ static inline int cb_fixp_gemv_simd(const uint8_t *codes, const uint16_t *scales
             int n = g * UP_G + UP_G <= cols ? UP_G : cols - g * UP_G;
             if (bits == 12) {
                 x12_unpack_auto(gp, n, tile, hmax);
-                for (int k = 0; k < n; k++) hv[k] = tile[k];
+                /* In-vector widening (Crew J, integrated per Release Candidate
+                 * Directive section 1): stage 16 counts per instruction;
+                 * scalar tail covers n % 16. Bit-identical to the scalar
+                 * staging it replaces. */
+                int k = 0;
+                for (; k + 16 <= n; k += 16)
+                    _mm512_storeu_si512(hv + k, _mm512_cvtepi16_epi32(_mm256_loadu_si256((const __m256i *)(tile + k))));
+                for (; k < n; k++) hv[k] = tile[k];
             } else if (bits == 8) {
-                for (int k = 0; k < n; k++) hv[k] = (int)gp[k] - hmax;
+                const __m512i hm = _mm512_set1_epi32(hmax);
+                int k = 0;
+                for (; k + 16 <= n; k += 16)
+                    _mm512_storeu_si512(hv + k, _mm512_sub_epi32(
+                        _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *)(gp + k))), hm));
+                for (; k < n; k++) hv[k] = (int)gp[k] - hmax;
             } else {
-                for (int k = 0; k < n; k++) hv[k] = (int)((unsigned)gp[2 * k] | ((unsigned)gp[2 * k + 1] << 8)) - hmax;
+                const __m512i hm = _mm512_set1_epi32(hmax);
+                int k = 0;
+                for (; k + 16 <= n; k += 16)
+                    _mm512_storeu_si512(hv + k, _mm512_sub_epi32(
+                        _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i *)(gp + 2 * (size_t)k))), hm));
+                for (; k < n; k++) hv[k] = (int)((unsigned)gp[2 * k] | ((unsigned)gp[2 * k + 1] << 8)) - hmax;
             }
             int64_t ia = cb_fixp_group_simd(hv, xg, n);
             double gs = rs[g] ? (double)up_h2f(rs[g]) / (double)step : 0.0;
