@@ -1125,6 +1125,16 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
     if (!M->n_final) return -1;
     return 0;
 }
+/* exit-path cleanup (code review 2026-12-10): release a loaded model's heap
+ * state - the checkpoint index and its shard descriptors, the admitted pack
+ * table and its descriptor, and the norm arrays. Called at process exit
+ * paths only; inference behavior is unchanged. */
+static void model_close(model *M) {
+    free(M->ck.t);
+    for (int i = 0; i < M->ck.nfd; i++) close(M->ck.fds[i]);
+    if (M->have_pack) { free(M->pk.t); close(M->pkfd); }
+    free(M->n_in); free(M->n_pa); free(M->n_pf); free(M->n_pff); free(M->n_final);
+}
 
 /* per-layer weight handles, resolved once */
 typedef struct { wmat q, k, v, o, gate, mg, mu, md; } layer_w;
@@ -2268,6 +2278,7 @@ int main(int argc, char **argv) {
         }
         if (forward_pass(&M, ps, 2, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
         printf("debug done (layers run: %d)\n", g_upto);
+        model_close(&M);
         return 0;
     }
 
@@ -2314,6 +2325,7 @@ int main(int argc, char **argv) {
         }
         if (kvpath && kv_save_any(kvpath, &M, &P)) fprintf(stderr, "kv: could not save %s\n", kvpath);
         prompt_free(&P);
+        model_close(&M);
         return 0;
     }
 
@@ -2373,6 +2385,7 @@ int main(int argc, char **argv) {
         }
         if (have) prompt_free(&S);
         gr_close(g_gr);
+        model_close(&M);
         return 0;
     }
 
@@ -2472,7 +2485,9 @@ int main(int argc, char **argv) {
                 prompt_free(&pp[i]);
             }
             printf("== %s first-token agreement: %d/%d ==\n", names[w], agree, NVAL);
+            model_close(&MP);
         }
+        model_close(&M);
         return 0;
     }
 

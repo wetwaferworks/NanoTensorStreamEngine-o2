@@ -479,6 +479,18 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
 }
 
 /* per-layer weight handles, resolved once */
+/* exit-path cleanup (code review 2026-12-10): release a loaded model's heap
+ * state - the checkpoint index and its shard descriptors, the admitted pack
+ * tables (uniform and UDEC) and their descriptors, and the norm arrays.
+ * Called at process exit paths only; inference behavior is unchanged. */
+static void model_close(model *M) {
+    free(M->ck.t);
+    for (int i = 0; i < M->ck.nfd; i++) close(M->ck.fds[i]);
+    if (M->have_pack) { free(M->pk.t); close(M->pkfd); }
+    if (M->have_dpack) { free(M->dk.t); close(M->dkfd); }
+    free(M->n_in); free(M->n_pa); free(M->n_pf); free(M->n_pff); free(M->n_final);
+}
+
 typedef struct { wmat q, k, v, o, gate, mg, mu, md; } layer_w;
 static int layer_open(model *M, int L, layer_w *W, char *why, size_t wl) {
     char nm[160]; const char *pre = "model.language_model.layers.";
@@ -967,6 +979,7 @@ int main(int argc, char **argv) {
         }
         if (forward_pass(&M, ps, 2, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
         printf("debug done (layers run: %d)\n", g_upto);
+        model_close(&M);
         return 0;
     }
 
@@ -999,6 +1012,7 @@ int main(int argc, char **argv) {
         print_top5("next-token", &P, &TK);
         if (g_gen > 0) generate(&M, &P, &TK, why, sizeof why);
         prompt_free(&P);
+        model_close(&M);
         return 0;
     }
 
@@ -1098,7 +1112,9 @@ int main(int argc, char **argv) {
                 prompt_free(&pp[i]);
             }
             printf("== %s first-token agreement: %d/%d ==\n", names[w], agree, NVAL);
+            model_close(&MP);
         }
+        model_close(&M);
         return 0;
     }
 
