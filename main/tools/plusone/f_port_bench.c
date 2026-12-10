@@ -31,7 +31,7 @@ static void loadavg(char *buf, size_t n) {
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
 
 #define ROUNDS 15
-#define MAXLANES 4
+#define MAXLANES 5
 typedef struct { const char *name; double samples[ROUNDS]; double mn, med; } res_t;
 static void summarize(res_t *r) {
     double s[ROUNDS]; memcpy(s, r->samples, sizeof s);
@@ -99,7 +99,7 @@ static void run_gemv_section(void) {
     int64_t xqm = 0; for (int k = 0; k < C; k++) { int64_t a = xq[k] < 0 ? -(int64_t)xq[k] : xq[k]; if (a > xqm) xqm = a; }
     g_lcg = 12345; for (int i = 0; i < RMAX * C; i++) w[i] = wrand();
     const struct { const char *name; f_isa isa; } lanes[MAXLANES] = {
-        {"scalar", F_ISA_SCALAR}, {"avx2", F_ISA_AVX2}, {"avx512", F_ISA_AVX512}, {NULL, F_ISA_SCALAR}
+        {"scalar", F_ISA_SCALAR}, {"avx2", F_ISA_AVX2}, {"avx512", F_ISA_AVX512}, {"avx512w", F_ISA_AVX512W}, {NULL, F_ISA_SCALAR}
     };
     int NL = 0; while (lanes[NL].name) NL++;
     static const int widths[] = {8, 12, 16};
@@ -147,8 +147,8 @@ static void run_gemv_section(void) {
 }
 
 int main(void) {
-    printf("f_port_bench: scalar=%d avx2=%d avx512=%d\n",
-           f_isa_available(F_ISA_SCALAR), f_isa_available(F_ISA_AVX2), f_isa_available(F_ISA_AVX512));
+    printf("f_port_bench: scalar=%d avx2=%d avx512=%d avx512w=%d\n",
+           f_isa_available(F_ISA_SCALAR), f_isa_available(F_ISA_AVX2), f_isa_available(F_ISA_AVX512), f_isa_available(F_ISA_AVX512W));
     run_unpack_section();
     run_gemv_section();
     return 0;

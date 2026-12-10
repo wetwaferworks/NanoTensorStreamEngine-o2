@@ -44,7 +44,7 @@
 #define F_OK CB_OK
 #define F_ERR_ISA (-10)   /* requested form not compiled in or not present on this CPU */
 
-typedef enum { F_ISA_SCALAR = 0, F_ISA_AVX2 = 1, F_ISA_AVX512 = 2 } f_isa;
+typedef enum { F_ISA_SCALAR = 0, F_ISA_AVX2 = 1, F_ISA_AVX512 = 2, F_ISA_AVX512W = 3 } f_isa;
 
 /* 1 if the form is compiled into this binary AND the CPU reports the ISA. */
 int f_isa_available(f_isa isa);
@@ -74,11 +74,17 @@ int f_fixp_gemv_avx2(const uint8_t *codes, const uint16_t *scales, int rows, int
                      const int32_t *xq, int shift, float *y);
 int f_fixp_gemv_avx512(const uint8_t *codes, const uint16_t *scales, int rows, int cols, int bits,
                        const int32_t *xq, int shift, float *y);
+/* Crew J: AVX-512 with in-vector widening (j_widen_avx512.c). Explicit
+ * form only; f_fixp_gemv_auto never substitutes it (research form, not
+ * yet a proven auto candidate). */
+int f_fixp_gemv_avx512w(const uint8_t *codes, const uint16_t *scales, int rows, int cols, int bits,
+                        const int32_t *xq, int shift, float *y);
 void f_x12_unpack_avx2_impl(const uint8_t *gp, int n, int16_t *tile, int hmax);
 void f_x12_unpack_avx512_impl(const uint8_t *gp, int n, int16_t *tile, int hmax);
 /* Link-time facts defined by the ISA TUs (1 = real form compiled in). */
 int f_avx2_compiled(void);
 int f_avx512_compiled(void);
+int f_avx512w_compiled(void);
 int f_vbmi_compiled(void);
 
 #endif /* F_PORT_H */

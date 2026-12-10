@@ -142,8 +142,8 @@ static void test_gemv(void) {
             int rc = f_fixp_gemv_form(F_ISA_SCALAR, cd, sc, rows, cols, bits, xq, 24, xqm, y0);
             snprintf(msg, sizeof msg, "gemv scalar rc, bits=%d geo=%dx%d", bits, rows, cols);
             CHECK(rc == CB_OK, msg);
-            const struct { f_isa isa; const char *name; } forms[] = {{F_ISA_AVX2, "avx2"}, {F_ISA_AVX512, "avx512"}};
-            for (int fi = 0; fi < 2; fi++) {
+            const struct { f_isa isa; const char *name; } forms[] = {{F_ISA_AVX2, "avx2"}, {F_ISA_AVX512, "avx512"}, {F_ISA_AVX512W, "avx512w"}};
+            for (int fi = 0; fi < 3; fi++) {
                 memset(y1, 0xA5, (size_t)rows * 4);
                 rc = f_fixp_gemv_form(forms[fi].isa, cd, sc, rows, cols, bits, xq, 24, xqm, y1);
                 if (rc == F_ERR_ISA) { printf("gemv %-6s: not available, skipped (bits=%d geo=%dx%d)\n", forms[fi].name, bits, rows, cols); continue; }

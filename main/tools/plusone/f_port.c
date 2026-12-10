@@ -16,6 +16,8 @@ int f_isa_available(f_isa isa) {
         return f_avx2_compiled() && __builtin_cpu_supports("avx2") != 0;
     case F_ISA_AVX512:
         return f_avx512_compiled() && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq");
+    case F_ISA_AVX512W:
+        return f_avx512w_compiled() && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq");
     }
     return 0;
 }
@@ -40,6 +42,7 @@ int f_fixp_gemv_form(f_isa isa, const uint8_t *codes, const uint16_t *scales,
     case F_ISA_SCALAR: return f_fixp_gemv_scalar(codes, scales, rows, cols, bits, xq, shift, y);
     case F_ISA_AVX2:   return f_fixp_gemv_avx2(codes, scales, rows, cols, bits, xq, shift, y);
     case F_ISA_AVX512: return f_fixp_gemv_avx512(codes, scales, rows, cols, bits, xq, shift, y);
+    case F_ISA_AVX512W: return f_fixp_gemv_avx512w(codes, scales, rows, cols, bits, xq, shift, y);
     }
     return F_ERR_ISA;
 }
@@ -62,6 +65,8 @@ int f_x12_unpack_form(f_isa isa, const uint8_t *gp, int n, int16_t *tile, int hm
     case F_ISA_AVX512:
         if (!f_vbmi_compiled() || !__builtin_cpu_supports("avx512vbmi")) return F_ERR_ISA;
         f_x12_unpack_avx512_impl(gp, n, tile, hmax); return F_OK;
+    case F_ISA_AVX512W:
+        return F_ERR_ISA; /* Crew J's form changes GEMV staging only; it has no unpacker of its own */
     }
     return F_ERR_ISA;
 }
