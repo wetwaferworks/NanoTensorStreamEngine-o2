@@ -10,8 +10,10 @@
 #                          u_dtc_r16_pre_test, Crew C's u_cback_test at
 #                          canonical and native flags, Crew D's
 #                          nt_container_test and nt_layers_test, Crew I's
-#                          nt_sfmt2_test, and Crew K's nt_sfmt2_exec_test
-#                          at canonical and native flags)
+#                          nt_sfmt2_test, Crew K's nt_sfmt2_exec_test
+#                          at canonical and native flags, and Crew L's
+#                          nt_admission_test, the hostile-input admission
+#                          regression suite)
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -52,7 +54,8 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/nt_container_test $(OUT)/nt_layers_test $(OUT)/nt_scale_experiment \
             $(OUT)/u_dtc_v5_test $(OUT)/u_dtc_r16_pre_test $(OUT)/u_cback_test $(OUT)/u_cback_test_native \
             $(OUT)/nt_exec_test $(OUT)/nt_exec_pre_test $(OUT)/nt_sfmt2_test \
-            $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native
+            $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native $(OUT)/nt_admission_test \
+            $(OUT)/nq2_glimmer_infer $(OUT)/nq2_glimmer_live $(OUT)/pk_mixstat
 
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
@@ -200,6 +203,29 @@ $(OUT)/nt_sfmt2_exec_test: nt_sfmt2_exec_test.c nt_exec.h nt_layers.h u_cback.h 
 $(OUT)/nt_sfmt2_exec_test_native: nt_sfmt2_exec_test.c nt_exec.h nt_layers.h u_cback.h u_x12.h u_dtc_dec.c u_dec.h u_pack.h pk_thr.h nt_pack_verify.h
 	$(CC) -O3 -march=native -std=gnu11 -ffp-contract=off -o $@ nt_sfmt2_exec_test.c -lm -pthread
 
+# Crew L battery (Second Integration Directive section 4): the hostile-input
+# admission regression suite of ADMISSION-AUDIT-2026-12-10.md — Crew G's
+# demonstrations D1-D11 as permanent cases with valid-control twins, the
+# boundary/token proofs in-process (it links the Little Nemo engine objects
+# for the production nn_u8 reader), and the minting-order proofs. It drives
+# the production tools from TOOLSDIR, including the two Glimmer tools below,
+# which this Makefile builds into OUT for the purpose (their own build
+# script, main/tools/build-glimmer-live.sh, remains the release route).
+$(OUT)/nt_admission_test: nt_admission_test.c u_dec.h u_dec_checked.h u_pack.h pk1.h nt_pack_verify.h $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ nt_admission_test.c $(LIB) -lm -pthread
+
+$(OUT)/nq2_glimmer_infer: ../nq2_glimmer_infer.c
+	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_infer.c -lm -pthread -ldl
+
+$(OUT)/nq2_glimmer_live: ../nq2_glimmer_live.c ../../accel/src/glimmer_resident.c
+	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_live.c ../../accel/src/glimmer_resident.c -lm -pthread -ldl
+
+# pk_mixstat was built by hand in Crew G's audit (it has no rule above);
+# the Crew L battery drives it, so it is built here like the other
+# engine-linked tools.
+$(OUT)/pk_mixstat: pk_mixstat.c pk1.h u_pack.h pk_thr.h $(LIB)
+	$(CC) $(FLAGS) -I$(LN) -o $@ pk_mixstat.c $(LIB) -lm -pthread
+
 # The tests are run only here, never as part of the build itself.
 # pk_test writes small synthetic packs into the work dir given to it and
 # removes them itself; the dir is created and removed around it.
@@ -224,6 +250,9 @@ check: all
 	$(OUT)/nt_sfmt2_exec_test $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
 	$(OUT)/nt_sfmt2_exec_test_native $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
 	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test && ../nt_sfmt2_test . no-weights
+	mkdir -p $(OUT)/check-tmp/adm
+	cd $(OUT)/check-tmp/adm && ../../nt_admission_test . ../..
+	rm -rf $(OUT)/check-tmp/adm
 	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2
 	rmdir $(OUT)/check-tmp
 

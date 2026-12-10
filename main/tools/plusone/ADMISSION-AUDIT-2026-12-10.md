@@ -1,4 +1,28 @@
-# Admission boundary audit, standing inventory (Crew G, 2026-12-10)
+# The pack admission contract — standing architectural contract
+
+**Status: STANDING CONTRACT.** This document began as Crew G's
+admission-boundary audit and standing inventory of 2026-12-10 (Part I,
+kept intact and dated below). Crew L (admission boundary permanence)
+promoted it to the maintained architectural contract on 2026-12-10
+under the Second Integration and Release Hardening Directive, section 4
+(Gizmo; authorized in full by JD the same day). Part II, appended after
+the audit record, states the boundary rule normatively, records the
+post-audit sweep and its one new finding, and gives the audit procedure
+every future pack consumer and quantization entry point must pass
+before it ships. When this document and the code disagree, treat the
+code as wrong until proven otherwise: fix the code, or amend this
+contract in the same commit that changes the boundary, with the reason
+recorded.
+
+The permanent regression suite for this contract is
+`nt_admission_test.c` in this directory, wired into `make check` by the
+plusone Makefile (Crew L). It re-runs every hostile demonstration in
+Part I as a named case with a valid-control twin, plus the token,
+ordering, and container-gate proofs of Part II.
+
+---
+
+# Part I — Admission boundary audit, standing inventory (Crew G, 2026-12-10)
 
 Scope: the three .nq2 v3 pack families in this directory (uniform flags 8 in u_pack.h,
 UDEC flags 32 in u_dec.h, plus-one flags 16 in pk1.h) and every production consumer of
@@ -136,3 +160,174 @@ Admission at load is one full payload pass (the deep check). That is the boundar
 documented design (ud_admit_pack is open + deep check). The engine and inference
 loads (nn_u8.c, nq2_glimmer_infer.c, nq2_glimmer_live.c) now pay it once per pack
 open; every other fixed site is a batch tool where the pass is negligible.
+
+---
+
+# Part II — The standing contract (Crew L, 2026-12-10)
+
+## II.1 The rule, normatively
+
+1. **Admission before use.** No production code path may decode,
+   execute, convert, measure, or otherwise consume the payload of a
+   pack file it has not first admitted through the family admission
+   procedure of Part I: the family `*_open` followed by the family
+   deep check, or `ud_admit_pack`, or `nt_pack_admit` where it covers
+   the family. Header parsing alone admits nothing.
+2. **Finite inputs only.** No quantization entry point may accept a
+   non-finite weight. Every row that enters a quantizer from external
+   data passes the family's row gate (`ud_row_ok`, `up_row_ok`,
+   `pk_row_ok`) or the checked interface (`ud_quant_row_checked`,
+   `udec_encode_checked`), and a refusal leaves no partial output
+   behind.
+3. **Validation precedes minting.** No transformation may produce a
+   new trusted pack from input it has not validated: pack-to-pack
+   conversion admits the source pack first; checkpoint-to-pack
+   conversion refuses non-finite checkpoint weights before any output
+   file is written. A refused run leaves no output artifact.
+4. **Admission is point-in-time.** A consumer that holds a pack across
+   any interval in which the file or the payload buffers could change
+   must re-verify before relying on the payload:
+   `ud_admission_intact` for an admitted file, `ud_payload_token_intact`
+   for an in-memory payload. A check performed once does not cover a
+   payload mutated afterwards.
+5. **Every new consumer passes the audit of II.4 before it ships**,
+   and the hostile-input battery gains a case and a valid-control twin
+   for it in the same commit.
+
+## II.2 Inventory deltas since the audit
+
+Part I's inventory stands. The Crew L sweep re-ran its method over the
+composed tree (Crew H's execution policy and Crew I's sfmt 2 format
+code landed after the audit) and records these additions:
+
+* **`nt_exec.h` (Crew H, new): precondition added to Part I's
+  inventory.** The backend-policy layer opens no files and admits
+  nothing itself; its kernels (`ntx_gemv_udec` and family) consume
+  caller-supplied in-memory codes and scales. Precondition: the caller
+  read them from an admitted pack. Its only pack-touching user in
+  this tree is `nt_exec_test`, a battery, which follows the
+  caller-admits pattern (`ud_open` + `ud_read_tensor` on a
+  caller-supplied path, skipped when absent). No production call site
+  yet; when one appears it is audited under II.4 like any other.
+* **`ud_read_tensor_f32` (Crew I):** the sfmt 2 tensor reader carries
+  the same precondition as the other `*_read_tensor` calls (admitted
+  pack, unmutated since). In this tree its only users are the format
+  battery and `u_dec.h` itself; no production lane consumes sfmt 2
+  payloads here yet.
+* **`nq2_uconv.c --verify-against`: INTERNAL-SAFE (newly itemized).**
+  `up_find` plus byte comparison only; payload bytes are compared,
+  never decoded or computed from.
+* **`nq2-merge-refine.c`: out of scope (newly itemized).** It defines
+  its own static reader for the older PQ format family that Part I
+  scoped out, and verifies the base pack's generation digest before
+  publishing. If those formats re-enter production, they enter
+  through II.4 first.
+
+## II.3 The sweep's one new EXPOSED site, fixed
+
+* **`u_crt_audit.c`: EXPOSED (fixed by Crew L).** The audit inventory
+  predates this tool's payload use: it opened its target pack with
+  `up_open` and no deep check. Demonstration (Crew L): the U8 fixture
+  with one payload code byte flipped (file offset 266, XOR 0x01) was
+  refused by `pk_check` ("generation hash mismatch: header
+  4909c4fbf173fe32, content 7fc95fb74f33e90b") while the pre-fix tool
+  reported `AUDIT: PASS`, exit 0 — an audit tool certifying a mutated
+  pack. Its per-row representability gate did refuse non-finite
+  scales, so the unguarded class was provenance, not values. Fixed
+  with the Part I pattern (a load-time deep-check addition, inside
+  this directive's remit): `up_deep_check` after `up_open`, with the
+  tensor table freed on the refusal path and at normal exit. The
+  battery's L1 cases pin all three behaviours (mutated pack refused
+  by hash, NaN-scale pack refused at load, valid pack
+  `AUDIT: PASS`), and the fixed tool is ASan+UBSan clean on valid
+  and hostile runs.
+
+Everything else the sweep reached was already classified in Part I or
+itemized in II.2; no other EXPOSED site was found. Crew K's sfmt 2
+lane wiring was not present in this tree at sweep time; when it lands
+it is a new consumer under II.4 like any other.
+
+## II.4 The audit procedure for a future consumer or entry point
+
+A crew adding or changing any production consumer of pack payloads, or
+any quantization entry point, executes this checklist mechanically and
+records the result in the commit message:
+
+1. **Find the opens.** Grep the tree for `ud_open`, `up_open`,
+   `pk_open`, `nemo_u8pack_open`, `nemo_glim4pack_open`, and every
+   `*_read_tensor` / `ud_read_tensor_f32` call. Every hit is in scope,
+   including ones that "only" read geometry.
+2. **Name the admission.** For each hit, name the admission call that
+   precedes the first payload use on every path, including error
+   paths. If none exists, the site is EXPOSED; fix it (the Part I
+   pattern) or escalate before anything else ships.
+3. **Name the finite check.** For each quantization entry point (every
+   caller of a `*_quant_row*` or `*_encode*` function), name the row
+   gate or checked wrapper that guards its external inputs.
+4. **Name the ordering.** For each site that writes a pack or a
+   manifest, name the validation that completes before the first
+   output write, and confirm a refused run leaves no artifact.
+5. **Probe it.** Build the tool; run it against (a) a pack with an
+   out-of-range code for its family and width, (b) a pack with a NaN
+   scale, (c) a pack with one payload byte flipped inside the legal
+   range (only the generation hash can catch it), and (d) for a
+   quantization entry point, a checkpoint with a NaN weight. Refusal
+   with a named reason, before any output, is required in every case;
+   run the valid control and confirm unchanged acceptance.
+6. **Pin it in the battery.** Add the hostile cases and their
+   valid-control twins to `nt_admission_test.c`, confirm `make check`
+   is green from a clean build (this Makefile's rules do not depend on
+   headers; incremental builds are not evidence), and confirm the
+   generation hashes are unchanged.
+7. **Record it.** Add the site to this contract (Part I's inventory
+   form, or a dated delta in Part II) in the same commit.
+
+## II.5 Seams (documented, not redesigned)
+
+* **sfmt 2 in-memory payloads.** `ud_validate_payload` is
+  binary16-typed (Crew I's documented seam): handed an sfmt 2 payload
+  it refuses on byte counts — the safe direction, but a refusal, not
+  a validation. The contract's rule: in-memory sfmt 2 payloads are
+  validated with `ud_check_tensor_sfmt`, never with
+  `ud_validate_payload`. The file-facing boundary covers sfmt 2
+  fully: `ud_admit_pack` / `ud_deep_check` validate binary32 scales
+  with the same legality rules (finite, non-negative including the
+  negative-zero rule, code range, padding and zero-scale rules), and
+  the battery pins sfmt 2 admission, mutation invalidation, and
+  minting order alongside sfmt 1.
+* **Container gate coverage** (restated from Part I): `nt_pack_admit`
+  covers families 8 and 32; the plus-one family's admission is the
+  composition `pk_open` + `pk_deep_check`, as `pk_check` performs it.
+  The battery pins that composition at `pk_check`.
+* **Header padding.** The generation hash covers header fields and
+  payload, not the zero padding between them, by design (writers zero
+  it; readers ignore it). `nt_pack_verify_strict` is the audit-grade
+  tripwire for a nonzero padding byte; it is not the admission gate,
+  and a padding mutation must not change admission. The battery pins
+  both directions.
+* **Crew E's contract suites** still report 16 by-design failures at
+  the unchecked layer (carried from the second integration): the
+  contracts live in the checked layer, where the battery's probes
+  verify them. The suites are evidence about the layer boundary, not
+  about the boundary's strength.
+
+## II.6 Permanence evidence (Crew L, 2026-12-10)
+
+* `nt_admission_test`: 77 checks, 0 failures — run standalone, inside
+  `make check` from a clean build, and under ASan+UBSan. It covers
+  D1–D6 and D8–D11 as consumer cases with valid controls and D7 as
+  the from-pack ordering proofs, the sfmt 2 variants (mutated payload,
+  non-finite binary32 scale, invalid shape at open), the admission
+  and token invalidation proofs (file and in-memory; code and scale
+  mutations; sfmt 1 and sfmt 2), the checked-quantization refusals
+  (NaN and Inf refused by name, no partial output, checked output
+  byte-identical to the fast path on valid input), the container gate
+  and strict padding tripwire, and eight minting-order proofs (seven
+  minting paths, the from-pack path in both scale formats), each
+  asserting no output artifact survives a refused run.
+* Full `make check` from a clean build on the Crew L branch: exit 0,
+  every battery green, generation hashes unchanged (UDEC12
+  `30f45b3c45807509`, UDEC16 `5bdff4f9d8653be0`, U12
+  `0490f8e5e2729955`).
+* The fixed `u_crt_audit` is ASan+UBSan clean on valid and hostile
+  inputs.
