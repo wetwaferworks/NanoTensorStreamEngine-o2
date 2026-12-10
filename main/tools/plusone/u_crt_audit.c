@@ -103,8 +103,14 @@ int main(int argc, char **argv) {
             char nm[64]; snprintf(nm, sizeof nm, "synthetic K = %d", C); report(nm, bits, &A); add(&T, &A); free(w); free(x); free(cd); free(sc); }
     } else {
         if (!pack) { fprintf(stderr, "need --pack or --synthetic\n"); return 2; }
-        up_pack P; char why[512]; if (up_open(&P, pack, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; } bits = P.bits;
-        FILE *f = fopen(pack, "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", pack); return 1; }
+        up_pack P; char why[512]; if (up_open(&P, pack, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+        /* Admission (Crew L permanence audit, 2026-12-10): payload admitted (deep check)
+         * before any row is decoded, as at every other production consumer. This tool's
+         * own per-row representability refusal below remains as a second gate; it does
+         * not verify provenance, and a payload-flipped pack (finite, in range, wrong
+         * generation hash) previously audited to PASS. */
+        if (up_deep_check(&P, why, sizeof why)) { fprintf(stderr, "%s\n", why); free(P.t); return 1; } bits = P.bits;
+        FILE *f = fopen(pack, "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", pack); free(P.t); return 1; }
         int nt = (int)P.n < maxt ? (int)P.n : maxt;
         for (int i = 0; i < nt; i++) {
             const up_tensor *t = &P.t[i]; int C = (int)t->cols, NG = (int)t->ngr, GB = up_gbytes(bits), R = (int)t->rows < rows ? (int)t->rows : rows; aud A; memset(&A, 0, sizeof A);
@@ -117,7 +123,7 @@ int main(int argc, char **argv) {
             }
             report(t->name, bits, &A); add(&T, &A); free(cd); free(sc); free(x);
         }
-        fclose(f);
+        fclose(f); free(P.t);
     }
     report("ALL", bits, &T);
     int bad = T.refused || T.bound_viol_full || T.bound_viol_sgn || T.int_order_ne || T.int32_over;
