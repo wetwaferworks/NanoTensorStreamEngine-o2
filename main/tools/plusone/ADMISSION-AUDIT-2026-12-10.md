@@ -331,3 +331,50 @@ records the result in the commit message:
   `0490f8e5e2729955`).
 * The fixed `u_crt_audit` is ASan+UBSan clean on valid and hostile
   inputs.
+
+## II.7 Crew O delta (2026-12-10): the aligned representation
+
+Under the Release Candidate Directive section 2, `u_aligned.h` adds a
+new representation of UDEC payloads (the lossless aligned-count
+widening) and three new consumers, classified under II.4 in the same
+commit that ships them:
+
+* **`ua_convert_pack` (u_aligned.h): ADMITTED.** A pack consumer: it
+  performs the family admission (`ud_open` + `ud_deep_check`, the
+  Part I pattern) before reading any payload, and converts only the
+  admitted tensor. A refused pack converts nothing; the output object
+  is left zeroed, so no partial aligned artifact exists (II.1.1,
+  II.1.3's ordering in in-memory form).
+* **`ua_convert` (u_aligned.h): INTERNAL-SAFE.** The in-memory
+  converter the pack form is built on; its establishing precondition
+  is the caller-admits pattern of `nt_exec.h` (II.2): the payload
+  comes from an admitted pack or a trusted in-process writer. It
+  validates geometry, width, and scale format before touching the
+  payload and refuses an unsupported width or scale format by name.
+* **`ua_gemv`, `ua_gemv_repr`, and the `ua_fixp_gemv_*` lanes
+  (u_aligned.h): INTERNAL-SAFE.** They open no files and consume only
+  the converted representation produced by the admitted converter.
+  Every execution validates the object's structure (magic, declared
+  buffer lengths against the geometry, width and sfmt tags) and
+  refuses a truncated or inconsistent descriptor by name, writing
+  nothing. The representation's lifetime rule is II.1.4 applied to a
+  derived object: the converter seals the object with an FNV-1a
+  digest at conversion, the buffers are immutable thereafter, and a
+  holder re-verifies with `ua_intact()` after any interval in which
+  they could have changed.
+
+The hostile cases and their valid-control twins for these consumers
+are pinned in `u_aligned_test.c`, wired into `make check` in the same
+commit: a payload byte flip (refused at admission on the generation
+hash), a NaN binary32 scale, an out-of-range code with the generation
+recomputed, an unsupported sfmt field (each with the output object
+verified zeroed), a truncated aligned descriptor refused at use with
+the output sentinel untouched, digest-seal mutation detection on both
+buffers, and representation-selection refusals (a nonexistent
+representation; an aligned object presented against a different
+tensor's width, format, or geometry). The cases live in the
+representation's own battery rather than `nt_admission_test.c`
+because they exercise the converted object's descriptor and seal,
+which the pack-level suite has no fixture for; the pack-level
+refusals duplicate this contract's hostile classes against the new
+consumer, per II.4 step 5.
