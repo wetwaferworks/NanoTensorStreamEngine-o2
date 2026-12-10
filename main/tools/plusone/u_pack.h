@@ -4,6 +4,19 @@
  * explicit aligned path and up_open's width set grew; before that, width 16 fell through to the 6-bit
  * stream in up_put / up_get and would have silently mis-packed (up_open's width set was the only guard).
  *
+ * RESEARCH VARIANT (Crew P, 2026-12-10, branch research-p-uscale; NOT a production format): the uniform
+ * family's scale-format slot now also admits sfmt 2 = binary32 group scales, mirroring the UDEC family's
+ * sfmt discipline (u_dec.h) exactly: sfmt 1 (binary16, 2 bytes/group) is unchanged in every byte and
+ * behavior; sfmt 2 stores the ideal scale s = m / qmax exactly (an fp32 value in an fp32 slot, so the
+ * stored scale carries no storage rounding), at 4 bytes/group (+0.25 bpw). up_open dispatches on the
+ * slot, refuses any other value by name, and requires each tensor's scale byte count to match the
+ * declared format, so a header/payload format mismatch is refused on byte counts, never reinterpreted.
+ * The binary16 reader (up_read_tensor) refuses sfmt 2 packs rather than reinterpret their payload;
+ * up_read_tensor_f32 serves either format (sfmt 1 scales widened exactly through up_h2f). This variant
+ * exists to measure whether binary32 scales remove the U16 fidelity deficit Crew M recorded; it was
+ * implemented under Gizmo's Release Candidate Directive section 4 and is promoted by nobody: the
+ * measurement decides, and JD rules.
+ *
  * Numeric recipe = ln_retain's q<b>g128h (the retention emulation, littlenemo/tests/retention/ln_retain.c), bit for bit:
  *   qmax  = 2^(b-1) - 1            (7, 31, 127, 2047, 32767: symmetric levels -qmax..+qmax, so 15 / 63 / 255 / 4095 / 65535 levels; -2^(b-1) is never produced)
  *   per group of 128 consecutive weights along a row (the input dimension), starting at column 0; the last group of a row
@@ -37,6 +50,13 @@
 #define UP_G 128
 #define UP_FLAG_UNIFORM 8u
 #define UP_ALIGN 256
+/* Scale formats (the container's sfmt slot, uniform family): 1 = binary16 scales (the production
+ * format), 2 = binary32 scales (RESEARCH VARIANT, Crew P 2026-12-10; see the header comment).
+ * Mirrors u_dec.h's UD_SFMT_F16 / UD_SFMT_F32 discipline. */
+#define UP_SFMT_F16 1
+#define UP_SFMT_F32 2
+static inline int up_sfmt_ok(int sfmt) { return sfmt == UP_SFMT_F16 || sfmt == UP_SFMT_F32; }
+static inline int up_sbytes_pg(int sfmt) { return sfmt == UP_SFMT_F16 ? 2 : sfmt == UP_SFMT_F32 ? 4 : -1; }
 static inline int up_qmax(int b) { return (1 << (b - 1)) - 1; }
 static inline int up_off(int b) { return 1 << (b - 1); }
 static inline int up_gbytes(int b) { return 16 * b; }
@@ -118,10 +138,39 @@ static inline void up_decode_row(const uint8_t *codes, const uint16_t *scales, i
         for (int k = 0; k < n; k++) w[(size_t)gi * UP_G + k] = (float)((int)up_get(b, gp, k) - off) * sd;
     }
 }
+/* Binary32-scale row quantizer (RESEARCH VARIANT, sfmt 2): the same recipe as up_quant_row, but the
+ * ideal scale s = m / qmax is itself an fp32 value and is stored exactly, so codes are computed
+ * against s with no storage rounding (sd == s by construction). The zero-group rule is unchanged
+ * (m == 0 stores scale 1.0 and zero codes). The one loss path left is the fp32 cliff itself: m > 0
+ * with s underflowing to 0 stores scale 0 and zero codes, and is never divided by. */
+static inline void up_quant_row_f32(const float *w, int cols, int b, uint8_t *codes, float *scales) {
+    int NG = (cols + UP_G - 1) / UP_G, qmax = up_qmax(b), off = up_off(b), GB = up_gbytes(b);
+    memset(codes, 0, (size_t)NG * GB);
+    for (int gi = 0; gi < NG; gi++) {
+        const float *s0 = w + (size_t)gi * UP_G; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G; float m = 0.f;
+        for (int k = 0; k < n; k++) { float a = fabsf(s0[k]); if (a > m) m = a; }
+        float s = m > 0.f ? m / (float)qmax : 1.f;
+        int zs = !(s > 0.f);
+        scales[gi] = zs ? 0.f : s; uint8_t *gp = codes + (size_t)gi * GB;
+        for (int k = 0; k < UP_G; k++) {
+            int qi = 0;
+            if (k < n && !zs) { float q = rintf(s0[k] / s); if (q > qmax) q = (float)qmax; if (q < -qmax) q = (float)-qmax; qi = (int)q; }
+            up_put(b, gp, k, (unsigned)(qi + off));
+        }
+    }
+}
+/* Decode one row written by up_quant_row_f32: w'_k = (code - 2^(b-1)) * scale. */
+static inline void up_decode_row_f32(const uint8_t *codes, const float *scales, int cols, int b, float *w) {
+    int NG = (cols + UP_G - 1) / UP_G, off = up_off(b), GB = up_gbytes(b);
+    for (int gi = 0; gi < NG; gi++) {
+        float sd = scales[gi]; const uint8_t *gp = codes + (size_t)gi * GB; int n = gi * UP_G + UP_G <= cols ? UP_G : cols - gi * UP_G;
+        for (int k = 0; k < n; k++) w[(size_t)gi * UP_G + k] = (float)((int)up_get(b, gp, k) - off) * sd;
+    }
+}
 
 /* ---- container reader ---- */
 typedef struct { char name[160]; uint32_t rows, cols, ngr; uint64_t coff, cbytes, soff, sbytes; } up_tensor;
-typedef struct { int bits, qmax, off; uint32_t n; uint64_t gen, total_w, total_g, body, fsize; up_tensor *t; char path[1024]; } up_pack;
+typedef struct { int bits, qmax, off, sfmt; uint32_t n; uint64_t gen, total_w, total_g, body, fsize; up_tensor *t; char path[1024]; } up_pack;
 static inline uint64_t up_fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } return h; }
 #define UP_FNV0 1469598103934665603ull
 static inline uint64_t up_body_al(uint64_t x) { return (x + UP_ALIGN - 1) / UP_ALIGN * UP_ALIGN; }
@@ -159,8 +208,9 @@ static inline int up_open(up_pack *P, const char *path, char *why, size_t wl) {
     RD(&P->gen, 8); RD(&flags, 4);
     if (flags != UP_FLAG_UNIFORM) UP_FAIL("%s: flags %u, not a uniform (flag 8) pack", path, flags);
     uint32_t bits, qmax, off, sfmt, al, rsv; RD(&bits, 4); RD(&qmax, 4); RD(&off, 4); RD(&sfmt, 4); RD(&al, 4); RD(&rsv, 4); RD(&P->body, 8);
-    if (!(bits == 4 || bits == 6 || bits == 8 || bits == 12 || bits == 16) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || sfmt != 1 || al != UP_ALIGN || rsv != 0 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
-    P->bits = (int)bits; P->qmax = (int)qmax; P->off = (int)off;
+    if (!(bits == 4 || bits == 6 || bits == 8 || bits == 12 || bits == 16) || (int)qmax != up_qmax((int)bits) || (int)off != up_off((int)bits) || al != UP_ALIGN || rsv != 0 || ent != (1u << bits)) UP_FAIL("%s: inconsistent uniform header", path);
+    if (!up_sfmt_ok((int)sfmt)) UP_FAIL("%s: scale format %u unsupported (this reader accepts 1 = binary16 scales and 2 = binary32 scales; the scale payload is never reinterpreted under another format)", path, sfmt);
+    P->bits = (int)bits; P->qmax = (int)qmax; P->off = (int)off; P->sfmt = (int)sfmt;
     uint64_t sw = 0, sg = 0;
     for (uint32_t i = 0; i < n; i++) {
         up_tensor *T = &P->t[i];
@@ -171,7 +221,7 @@ static inline int up_open(up_pack *P, const char *path, char *why, size_t wl) {
         RD(&T->rows, 4); RD(&T->cols, 4); RD(&T->ngr, 4); RD(&T->coff, 8); RD(&T->cbytes, 8); RD(&T->soff, 8); RD(&T->sbytes, 8);
         if (T->rows == 0 || T->cols == 0 || T->ngr != (T->cols + UP_G - 1) / UP_G) UP_FAIL("%s: %s has a bad shape or group count", path, T->name);
         if ((uint64_t)T->rows * T->ngr != gc[i]) UP_FAIL("%s: %s group count disagrees with the group table", path, T->name);
-        if (T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)up_gbytes((int)bits) || T->sbytes != (uint64_t)T->rows * T->ngr * 2) UP_FAIL("%s: %s byte counts do not match its shape", path, T->name);
+        if (T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)up_gbytes((int)bits) || T->sbytes != (uint64_t)T->rows * T->ngr * (uint64_t)up_sbytes_pg((int)sfmt)) UP_FAIL("%s: %s byte counts do not match its shape", path, T->name);
         if (T->coff % UP_ALIGN || T->soff % UP_ALIGN) UP_FAIL("%s: %s offset not 256-byte aligned", path, T->name);
         if (T->coff < P->body || T->cbytes > (uint64_t)-1 - T->coff || T->soff < T->coff + T->cbytes || T->sbytes > (uint64_t)-1 - T->soff || T->soff + T->sbytes > P->fsize) UP_FAIL("%s: %s data lies outside the body or past the end of the file", path, T->name);
         if (i > 0 && T->coff < P->t[i - 1].soff + P->t[i - 1].sbytes) UP_FAIL("%s: %s overlaps the previous tensor", path, T->name);
@@ -196,11 +246,12 @@ static inline const up_tensor *up_find(const up_pack *P, const char *name) { for
 #else
 #define up_seek fseeko
 #endif
-/* read one tensor's codes and scales (caller frees) */
-static inline int up_read_tensor(const up_pack *P, const up_tensor *T, uint8_t **codes, uint16_t **scales) {
+/* read one tensor's codes and raw scale bytes, in whichever scale format the pack declares
+ * (caller frees). The raw form is what the deep check hashes and validates. */
+static inline int up_read_tensor_raw(const up_pack *P, const up_tensor *T, uint8_t **codes, uint8_t **scales) {
     *codes = NULL; *scales = NULL;
     if ((uint64_t)(size_t)T->cbytes != T->cbytes || (uint64_t)(size_t)T->sbytes != T->sbytes) return -1;   /* 32-bit size_t guard */
-    uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint16_t *sc = (uint16_t *)malloc((size_t)T->sbytes);
+    uint8_t *cd = (uint8_t *)malloc((size_t)T->cbytes); uint8_t *sc = (uint8_t *)malloc((size_t)T->sbytes);
     if (!cd || !sc) { free(cd); free(sc); return -1; }
     FILE *f = fopen(P->path, "rb"); if (!f) { free(cd); free(sc); return -1; }
     int bad = up_seek(f, (long long)T->coff, SEEK_SET) || fread(cd, 1, (size_t)T->cbytes, f) != (size_t)T->cbytes || up_seek(f, (long long)T->soff, SEEK_SET) || fread(sc, 1, (size_t)T->sbytes, f) != (size_t)T->sbytes;
@@ -208,22 +259,54 @@ static inline int up_read_tensor(const up_pack *P, const up_tensor *T, uint8_t *
     if (bad) { free(cd); free(sc); return -1; }
     *codes = cd; *scales = sc; return 0;
 }
-/* Deep check of one tensor's payload: byte counts match the shape; scales finite and
- * non-negative; padding and zero-scale groups all carry the zero code (off). 0 or -1 with a reason. */
-static inline int up_check_tensor(int bits, const up_tensor *T, const uint8_t *codes, const uint16_t *sc, char *why, size_t wl) {
-    int GB = up_gbytes(bits), off = up_off(bits);
-    if (T->ngr != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)GB || T->sbytes != (uint64_t)T->rows * T->ngr * 2)
+/* read one tensor's codes and binary16 scales (caller frees). This is the sfmt 1 typed read: it
+ * REFUSES an sfmt 2 pack (-1) rather than hand back binary32 bytes typed as binary16. */
+static inline int up_read_tensor(const up_pack *P, const up_tensor *T, uint8_t **codes, uint16_t **scales) {
+    *codes = NULL; *scales = NULL;
+    if (P->sfmt != UP_SFMT_F16) return -1;
+    uint8_t *raw = NULL;
+    if (up_read_tensor_raw(P, T, codes, &raw)) return -1;
+    *scales = (uint16_t *)raw; return 0;
+}
+/* read one tensor's codes and binary32 scales (caller frees), for either scale format: an sfmt 2
+ * payload is returned as stored; an sfmt 1 payload is widened through up_h2f, which is exact. */
+static inline int up_read_tensor_f32(const up_pack *P, const up_tensor *T, uint8_t **codes, float **scales) {
+    *codes = NULL; *scales = NULL;
+    uint8_t *raw = NULL;
+    if (up_read_tensor_raw(P, T, codes, &raw)) return -1;
+    if (P->sfmt == UP_SFMT_F32) { *scales = (float *)raw; return 0; }
+    uint64_t ng = (uint64_t)T->rows * T->ngr;
+    float *sf = (float *)malloc((size_t)ng * 4);
+    if (!sf) { free(*codes); *codes = NULL; free(raw); return -1; }
+    for (uint64_t g = 0; g < ng; g++) sf[g] = up_h2f(((const uint16_t *)raw)[g]);
+    free(raw); *scales = sf; return 0;
+}
+/* Deep check of one tensor's payload under a declared scale format: byte counts match the shape
+ * and the format; scales finite and non-negative (the sign bit decides, so a negative zero counts
+ * as negative, as in the binary16 bit rule); padding and zero-scale groups all carry the zero code
+ * (off). sc points at the raw scale payload (2 or 4 bytes per group per the format).
+ * 0 or -1 with a reason. */
+static inline int up_check_tensor_sfmt(int bits, int sfmt, const up_tensor *T, const uint8_t *codes, const void *sc, char *why, size_t wl) {
+    int GB = up_gbytes(bits), off = up_off(bits), SPG = up_sbytes_pg(sfmt);
+    if (SPG < 0 || T->ngr != (T->cols + UP_G - 1) / UP_G || T->cbytes != (uint64_t)T->rows * T->ngr * (uint64_t)GB || T->sbytes != (uint64_t)T->rows * T->ngr * (uint64_t)SPG)
         { snprintf(why, wl, "%s: byte counts do not match its shape", T->name); return -1; }
     for (uint64_t g = 0; g < (uint64_t)T->rows * T->ngr; g++) {
-        uint16_t h = sc[g]; int gi = (int)(g % T->ngr); int n = gi * UP_G + UP_G <= (int)T->cols ? UP_G : (int)T->cols - gi * UP_G;
-        if ((h & 0x7c00u) == 0x7c00u) { snprintf(why, wl, "%s group %llu: scale is not finite", T->name, (unsigned long long)g); return -1; }
-        if (h & 0x8000u) { snprintf(why, wl, "%s group %llu: negative scale", T->name, (unsigned long long)g); return -1; }
+        int notfinite, negative, iszero;
+        if (sfmt == UP_SFMT_F16) { uint16_t h = ((const uint16_t *)sc)[g]; notfinite = (h & 0x7c00u) == 0x7c00u; negative = (h & 0x8000u) != 0; iszero = h == 0; }
+        else { uint32_t u; memcpy(&u, (const uint8_t *)sc + g * 4, 4); notfinite = (u & 0x7f800000u) == 0x7f800000u; negative = (u & 0x80000000u) != 0; iszero = (u & 0x7fffffffu) == 0; }
+        int gi = (int)(g % T->ngr); int n = gi * UP_G + UP_G <= (int)T->cols ? UP_G : (int)T->cols - gi * UP_G;
+        if (notfinite) { snprintf(why, wl, "%s group %llu: scale is not finite", T->name, (unsigned long long)g); return -1; }
+        if (negative) { snprintf(why, wl, "%s group %llu: negative scale", T->name, (unsigned long long)g); return -1; }
         const uint8_t *gp = codes + g * (uint64_t)GB;
         for (int k = 0; k < UP_G; k++) { unsigned c = up_get(bits, gp, k);
             if (c == 0) { snprintf(why, wl, "%s group %llu weight %d: code 0, which no uniform writer produces (codes run 1..%d, padding is %d)", T->name, (unsigned long long)g, k, 2 * up_qmax(bits) + 1, off); return -1; }
-            if ((k >= n || h == 0) && c != (unsigned)off) { snprintf(why, wl, "%s group %llu weight %d: padding or zero-scale group without the zero code", T->name, (unsigned long long)g, k); return -1; } }
+            if ((k >= n || iszero) && c != (unsigned)off) { snprintf(why, wl, "%s group %llu weight %d: padding or zero-scale group without the zero code", T->name, (unsigned long long)g, k); return -1; } }
     }
     return 0;
+}
+/* The sfmt 1 (binary16) form of the payload check, as before. */
+static inline int up_check_tensor(int bits, const up_tensor *T, const uint8_t *codes, const uint16_t *sc, char *why, size_t wl) {
+    return up_check_tensor_sfmt(bits, UP_SFMT_F16, T, codes, sc, why, wl);
 }
 /* Deep check of the whole pack: every payload as above, and the generation hash recomputed over
  * the header parameters, tensor table, codes and scales (the writers' recipe: FNV from UP_FNV0
@@ -233,8 +316,8 @@ static inline int up_deep_check(const up_pack *P, char *why, size_t wl) {
     g = up_fnv(g, &bb, 4); g = up_fnv(g, &nn, 4);
     for (uint32_t i = 0; i < P->n; i++) { g = up_fnv(g, P->t[i].name, strlen(P->t[i].name)); g = up_fnv(g, &P->t[i].rows, 4); g = up_fnv(g, &P->t[i].cols, 4); }
     for (uint32_t i = 0; i < P->n; i++) {
-        uint8_t *cd; uint16_t *sc; if (up_read_tensor(P, &P->t[i], &cd, &sc)) { snprintf(why, wl, "%s: read failed", P->t[i].name); return -1; }
-        if (up_check_tensor(P->bits, &P->t[i], cd, sc, why, wl)) { free(cd); free(sc); return -1; }
+        uint8_t *cd; uint8_t *sc; if (up_read_tensor_raw(P, &P->t[i], &cd, &sc)) { snprintf(why, wl, "%s: read failed", P->t[i].name); return -1; }
+        if (up_check_tensor_sfmt(P->bits, P->sfmt, &P->t[i], cd, sc, why, wl)) { free(cd); free(sc); return -1; }
         g = up_fnv(g, cd, (size_t)P->t[i].cbytes); g = up_fnv(g, sc, (size_t)P->t[i].sbytes); free(cd); free(sc);
     }
     if (g != P->gen) { snprintf(why, wl, "generation hash mismatch: header %016llx, content %016llx (the pack was changed after it was written)", (unsigned long long)P->gen, (unsigned long long)g); return -1; }
