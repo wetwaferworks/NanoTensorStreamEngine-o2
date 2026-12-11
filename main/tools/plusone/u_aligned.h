@@ -81,10 +81,23 @@
  * are the same operations on the same values.
  *
  * ---- Admission (contract classifications; ADMISSION-AUDIT II.4) ----
- * ua_convert_pack is a pack consumer: ADMITTED. It performs the family's
- * admission at load (ud_open + ud_deep_check, the Part I pattern) before
- * reading any payload; a refused pack converts nothing and the output
- * object is left zeroed - no partial aligned artifact exists.
+ * ua_vp_admit is the admission itself: ADMITTED. It performs the family's
+ * admission exactly once (ud_open + ud_deep_check, the Part I pattern)
+ * and issues an immutable verified-pack handle (ua_vpack) carrying the
+ * admission's provenance; see the handle section below for its lifetime,
+ * immutability and modification-after-verification rules (Morning
+ * Technical Disposition A3, 2026-12-11).
+ * ua_vp_convert and ua_convert_batch are INTERNAL-SAFE under the handle
+ * precondition, the same class as ua_convert's caller-admits rule, with
+ * the handle as the admission evidence: they validate the handle's seal
+ * and the file's freshness on every call and never re-run admission.
+ * ua_convert_pack is a pack consumer: ADMITTED. It is the compatibility
+ * wrapper over the handle (admit, convert one tensor, close), so it
+ * performs the family's admission before reading any payload, once per
+ * call as it always has; a refused pack converts nothing and the output
+ * object is left zeroed - no partial aligned artifact exists. Callers
+ * converting more than one tensor from a pack hold a handle instead and
+ * pay the admission once (Disposition A4).
  * ua_convert (the in-memory converter the pack form is built on) is
  * INTERNAL-SAFE under the caller-admits precondition, the same class as
  * nt_exec's kernels: the caller supplies a payload read from an admitted
@@ -108,6 +121,7 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <sys/stat.h>
 #include "u_dec.h"
 #include "u_cback.h"   /* cb_fixp_check, cb_fixp_quantize, cb_qstats, CB_* lane codes */
 
@@ -120,7 +134,8 @@ enum { UA_OK = 0,
        UA_ERR_ADMIT = -4,     /* source pack refused at admission; reason carried */
        UA_ERR_STRUCT = -5,    /* aligned descriptor inconsistent (truncated / corrupt) */
        UA_ERR_NOMEM = -6,
-       UA_ERR_ENVELOPE = -7 };/* fixed-point safety envelope (cb_fixp_check's predicate) */
+       UA_ERR_ENVELOPE = -7,  /* fixed-point safety envelope (cb_fixp_check's predicate) */
+       UA_ERR_CHANGED = -8 };/* the admitted pack file changed on disk after admission */
 
 /* Representation selection for ua_gemv_repr. PACKED is the production
  * packed lane, unchanged; ALIGNED is this module's lane. No third value
@@ -325,45 +340,338 @@ static inline int ua_convert(const uint8_t *codes, const void *scales, int bits,
     return UA_OK;
 }
 
+/* ================= the admit-once verified-pack handle (A3) =================
+ * Morning Technical Disposition item 3 (2026-12-11): "Retain strict
+ * admission verification as the default. Investigate an admit-once
+ * immutable verified-pack handle with explicit protection against
+ * modification after verification." Crew V's conviction is the cost
+ * this removes: the load pass IS the admission deep check, and the
+ * per-tensor pack converter re-paid it on every call (a full-pack
+ * admission per tensor, ~197 admissions for one 197-tensor pack). The
+ * handle admits ONCE and every later consumer works from the handle.
+ *
+ * Lifetime: ua_vp_admit issues the handle; ua_vp_close releases it (the
+ * embedded ud_pack's table) and zeroes the struct. A handle is a
+ * single-owner object with the ud_pack discipline: do not copy a live
+ * handle and close both copies (the copy shares the table pointer, as
+ * a copied ud_pack does). Copying a handle to TAMPER with the copy is
+ * detected, below; copying one to use it is a lifetime error, not a
+ * security boundary.
+ *
+ * Immutability and forge-resistance, within the process: the only
+ * construction path is ua_vp_admit, which runs the full admission
+ * (ud_open + ud_deep_check, unchanged, exactly once) before the handle
+ * exists. The handle's provenance fields (generation hash, file size,
+ * mtime, issue serial, path) are sealed at issue with an FNV-1a digest
+ * (a fingerprint, not an authentication mechanism - the family's
+ * evidentiary class). Every consumer re-validates the seal and
+ * cross-checks the embedded descriptor against it on every call, so a
+ * hand-assembled handle, a zeroed or closed handle, and a handle whose
+ * fields were edited after issue are all refused by name. The API hands
+ * the admitted descriptor out only as const (ua_vp_pack); no entry
+ * point mutates a live handle.
+ *
+ * Protection against modification after verification (the contract's
+ * point-in-time rule, ADMISSION-AUDIT II.1.4, made mechanical): the
+ * admission records the file's size and mtime (nanoseconds where the
+ * platform reports them) TWICE - before the open and after the deep
+ * check - and refuses if the file moved during its own admission.
+ * Every conversion through the handle re-stats the file and refuses
+ * (UA_ERR_CHANGED) if size or mtime no longer matches the admission
+ * record: the bytes a consumer widens are the bytes the deep check
+ * verified, or the conversion does not happen. A rewrite preserving
+ * both size and mtime to the nanosecond is the residual hole, the
+ * same evidentiary limit as the generation hash itself.
+ *
+ * Accounting: ua_admission_count() counts the admissions performed
+ * through this module in this translation unit (the handle's admit and
+ * the ua_convert_pack wrapper's per-call admit). The admit-once
+ * property is proven against it in u_admit_test.c by call counting,
+ * not by wall-clock. */
+
+#define UA_VP_MAGIC 0x56503141u   /* "VP1A": a live verified-pack handle */
+
+typedef struct {
+    uint32_t magic;         /* UA_VP_MAGIC while the handle is live */
+    ud_pack P;              /* the admitted descriptor (owns P.t); const access only */
+    uint64_t gen;           /* provenance: the generation hash the deep check verified */
+    uint64_t fsize;         /* provenance: file size at admission (== P.fsize) */
+    int64_t mtime_sec;      /* provenance: file mtime at admission, seconds */
+    int64_t mtime_nsec;     /* provenance: file mtime nanoseconds (0 where unreported) */
+    uint64_t serial;        /* provenance: issue serial, process-unique, from 1 */
+    double admit_seconds;   /* accounting: the one admission's open + deep-check time */
+    uint64_t seal;          /* FNV-1a over the provenance fields, computed at issue */
+    char path[1024];        /* provenance: the admitted path (== P.path) */
+} ua_vpack;
+
+static uint64_t ua_vp_admissions_made;   /* admissions performed, this TU */
+static uint64_t ua_vp_serial_next;       /* last issue serial handed out, this TU */
+
+/* The count of admissions (ud_open + ud_deep_check pairs) performed
+ * through this module in this translation unit. The structural proof
+ * instrument for the admit-once property. */
+static inline uint64_t ua_admission_count(void) { return ua_vp_admissions_made; }
+
+/* The handle seal: FNV-1a over the provenance fields and the admitted
+ * descriptor's identity fields (bits, sfmt, tensor count, gen, fsize).
+ * Recomputed at every use; any post-issue edit to a covered field, in
+ * the handle or in the embedded descriptor, breaks it. */
+static inline uint64_t ua_vp_seal_compute(const ua_vpack *H) {
+    uint64_t g = up_fnv(UP_FNV0, "NQVP", 4);
+    uint32_t u32; uint64_t u64; int64_t i64;
+    u32 = H->magic; g = up_fnv(g, &u32, 4);
+    u64 = H->gen; g = up_fnv(g, &u64, 8);
+    u64 = H->fsize; g = up_fnv(g, &u64, 8);
+    i64 = H->mtime_sec; g = up_fnv(g, &i64, 8);
+    i64 = H->mtime_nsec; g = up_fnv(g, &i64, 8);
+    u64 = H->serial; g = up_fnv(g, &u64, 8);
+    u32 = (uint32_t)H->P.bits; g = up_fnv(g, &u32, 4);
+    u32 = (uint32_t)H->P.sfmt; g = up_fnv(g, &u32, 4);
+    u32 = H->P.n; g = up_fnv(g, &u32, 4);
+    u64 = H->P.gen; g = up_fnv(g, &u64, 8);
+    u64 = H->P.fsize; g = up_fnv(g, &u64, 8);
+    g = up_fnv(g, H->path, strlen(H->path));
+    return g;
+}
+
+static inline int ua_vp_stat(const char *path, uint64_t *fsize, int64_t *mt_s, int64_t *mt_ns) {
+    struct stat st;
+    if (stat(path, &st)) return -1;
+    *fsize = (uint64_t)st.st_size;
+    *mt_s = (int64_t)st.st_mtime;
+#ifdef _WIN32
+    *mt_ns = 0;
+#else
+    *mt_ns = (int64_t)st.st_mtim.tv_nsec;
+#endif
+    return 0;
+}
+
+/* Handle validation at use: live magic, seal intact, and the embedded
+ * descriptor in exact agreement with the sealed provenance. */
+static inline int ua_vp_ok(const ua_vpack *H, char *why, size_t wl) {
+    if (!H) { if (why) snprintf(why, wl, "verified-pack handle is null"); return UA_ERR_ARG; }
+    if (H->magic != UA_VP_MAGIC) { if (why) snprintf(why, wl, "verified-pack handle is not live (magic missing: never admitted, or already closed)"); return UA_ERR_STRUCT; }
+    if (H->gen != H->P.gen || H->fsize != H->P.fsize || strcmp(H->path, H->P.path) != 0 ||
+        ua_vp_seal_compute(H) != H->seal) {
+        if (why) snprintf(why, wl, "verified-pack handle does not match its admission seal (a field was edited after issue, or the handle was assembled by hand)"); return UA_ERR_STRUCT;
+    }
+    return UA_OK;
+}
+
+/* Freshness at use: the file on disk is still the file that was
+ * admitted (size and mtime unchanged since the admission record). */
+static inline int ua_vp_fresh(const ua_vpack *H, char *why, size_t wl) {
+    uint64_t fs; int64_t ms, mn;
+    if (ua_vp_stat(H->path, &fs, &ms, &mn)) {
+        if (why) snprintf(why, wl, "%s: admitted pack can no longer be stat'ed", H->path);
+        return UA_ERR_CHANGED;
+    }
+    if (fs != H->fsize || ms != H->mtime_sec || mn != H->mtime_nsec) {
+        if (why) snprintf(why, wl, "%s: pack file changed after admission (size or mtime differs from the admission record); re-admit to convert its new bytes", H->path);
+        return UA_ERR_CHANGED;
+    }
+    return UA_OK;
+}
+
+/* Admit a pack once and issue its verified handle. The admission is
+ * the family's own, unweakened: ud_open validates the header and
+ * tensor table, ud_deep_check validates every payload and recomputes
+ * the generation hash, and both complete before the handle exists.
+ * The file's identity is recorded before and after the check and must
+ * be the same at both reads. On any refusal *H is left zeroed: no
+ * handle exists for an unadmitted pack. */
+static inline int ua_vp_admit(const char *path, ua_vpack *H, char *why, size_t wl) {
+    if (H) memset(H, 0, sizeof *H);
+    if (!path || !H) { if (why) snprintf(why, wl, "verified-pack admission: null input"); return UA_ERR_ARG; }
+    uint64_t fs0, fs1; int64_t ms0, ms1, mn0, mn1;
+    if (ua_vp_stat(path, &fs0, &ms0, &mn0)) {
+        if (why) snprintf(why, wl, "cannot open %s", path);
+        return UA_ERR_ADMIT;
+    }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (ud_open(&H->P, path, why, wl)) { memset(H, 0, sizeof *H); return UA_ERR_ADMIT; }
+    if (ud_deep_check(&H->P, why, wl)) { ud_close(&H->P); memset(H, 0, sizeof *H); return UA_ERR_ADMIT; }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (ua_vp_stat(path, &fs1, &ms1, &mn1) || fs1 != fs0 || ms1 != ms0 || mn1 != mn0) {
+        ud_close(&H->P); memset(H, 0, sizeof *H);
+        if (why) snprintf(why, wl, "%s: pack file changed while it was being admitted; no handle issued", path);
+        return UA_ERR_ADMIT;
+    }
+    H->gen = H->P.gen;
+    H->fsize = fs1; H->mtime_sec = ms1; H->mtime_nsec = mn1;
+    snprintf(H->path, sizeof H->path, "%s", path);
+    H->serial = ++ua_vp_serial_next;
+    H->admit_seconds = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    H->magic = UA_VP_MAGIC;   /* live last: a live magic means admission completed */
+    H->seal = ua_vp_seal_compute(H);
+    ua_vp_admissions_made++;
+    return UA_OK;
+}
+
+/* Release a handle: frees the admitted descriptor's table and zeroes
+ * the struct, so a closed handle fails validation by name. */
+static inline void ua_vp_close(ua_vpack *H) {
+    if (!H) return;
+    ud_close(&H->P);
+    memset(H, 0, sizeof *H);
+}
+
+/* The admitted descriptor, const: header fields and the tensor table
+ * of the pack the handle was issued for. NULL for a non-live handle. */
+static inline const ud_pack *ua_vp_pack(const ua_vpack *H) {
+    return (H && H->magic == UA_VP_MAGIC) ? &H->P : NULL;
+}
+
+/* Tensor count of the admitted pack (0 for a non-live handle). */
+static inline uint32_t ua_vp_count(const ua_vpack *H) {
+    return (H && H->magic == UA_VP_MAGIC) ? H->P.n : 0;
+}
+
+/* Convert one tensor of an admitted pack through its handle: the
+ * admit-once / widen-in-memory split (Crew V). The payload is read
+ * from the admitted descriptor and widened by ua_convert; no
+ * admission runs. The handle's seal and the file's freshness are
+ * validated first, on every call. read_seconds_out (nullable) receives
+ * the payload read's measured time. Provenance on the sealed object:
+ * the handle's verified generation hash and the admitted path. */
+static inline int ua_vp_convert(const ua_vpack *H, const char *tensor_name,
+                                ua_tensor *out, double *read_seconds_out,
+                                char *why, size_t wl) {
+    if (out) memset(out, 0, sizeof *out);
+    if (read_seconds_out) *read_seconds_out = 0.0;
+    if (!tensor_name || !out) { if (why) snprintf(why, wl, "handle conversion: null input"); return UA_ERR_ARG; }
+    int vrc = ua_vp_ok(H, why, wl);
+    if (vrc) return vrc;
+    int frc = ua_vp_fresh(H, why, wl);
+    if (frc) return frc;
+    const ud_tensor *T = ud_find(&H->P, tensor_name);
+    if (!T) {
+        if (why) snprintf(why, wl, "%s: no tensor named %s", H->path, tensor_name);
+        return UA_ERR_ARG;
+    }
+    uint8_t *codes = NULL, *scales = NULL;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int rrc = ud_read_tensor_raw(&H->P, T, &codes, &scales);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (read_seconds_out) *read_seconds_out = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    if (rrc) {
+        if (why) snprintf(why, wl, "%s: %s: read failed after admission", H->path, tensor_name);
+        return UA_ERR_ADMIT;
+    }
+    int rc = ua_convert(codes, scales, H->P.bits, H->P.sfmt, T, out, why, wl);
+    free(codes); free(scales);
+    if (rc == UA_OK) {
+        out->src_gen = H->gen;
+        snprintf(out->src_path, sizeof out->src_path, "%s", H->path);
+    }
+    return rc;
+}
+
+/* ================= batch conversion (A4) =================
+ * Convert every tensor of an admitted pack through its handle, in
+ * tensor-table order: one admission (already paid, at ua_vp_admit),
+ * then per tensor a read and an in-memory widening. out must have
+ * room for ua_vp_count(H) ua_tensors; every slot is written - a
+ * converted tensor is a sealed ua_tensor, a refused tensor's slot is
+ * left zeroed - and the caller ua_free()s the converted ones. The
+ * return is UA_OK when every tensor converted, else the first
+ * refusal's code, with why naming the tensor; the report carries the
+ * full accounting either way.
+ *
+ * Cost accounting: admit_seconds is the handle's one admission;
+ * read_seconds sums the payload reads; widen_seconds sums the
+ * per-tensor conv_seconds (the widen-scope figure: widen + scales
+ * copy, as ua_convert defines it); total_seconds is the batch's wall
+ * time. When Crew A1's ua_conv_timing lands on main, each converted
+ * tensor additionally carries its own phase breakdown (its admission
+ * field reads 0 there - the admission lives here, in the handle -
+ * and its total covers allocation, widening, scales copy, digest
+ * seal and residual for that tensor). */
+typedef struct {
+    uint32_t ntensors;       /* tensors in the admitted pack */
+    uint32_t converted;      /* tensors converted */
+    uint32_t refused;        /* tensors refused (slots left zeroed) */
+    double admit_seconds;    /* the ONE admission, from the handle */
+    double read_seconds;     /* payload reads, summed */
+    double widen_seconds;    /* widen + scales copy, summed (conv_seconds scope) */
+    double total_seconds;    /* the batch's wall time, admission excluded */
+    uint64_t counts_bytes;   /* converted totals, as the ua_tensors record them */
+    uint64_t scales_bytes;
+    uint64_t packed_bytes;
+} ua_batch_report;
+
+static inline int ua_convert_batch(const ua_vpack *H, ua_tensor *out,
+                                   ua_batch_report *rep, char *why, size_t wl) {
+    if (rep) memset(rep, 0, sizeof *rep);
+    if (!out || !rep) { if (why) snprintf(why, wl, "batch conversion: null input"); return UA_ERR_ARG; }
+    int vrc = ua_vp_ok(H, why, wl);
+    if (vrc) return vrc;
+    memset(out, 0, sizeof(ua_tensor) * H->P.n);
+    rep->ntensors = H->P.n;
+    rep->admit_seconds = H->admit_seconds;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int first_rc = UA_OK;
+    for (uint32_t i = 0; i < H->P.n; i++) {
+        double rd = 0.0;
+        char twhy[512];
+        int rc = ua_vp_convert(H, H->P.t[i].name, &out[i], &rd, twhy, sizeof twhy);
+        rep->read_seconds += rd;
+        if (rc == UA_OK) {
+            rep->converted++;
+            rep->widen_seconds += out[i].conv_seconds;
+            rep->counts_bytes += out[i].counts_bytes;
+            rep->scales_bytes += out[i].scales_bytes;
+            rep->packed_bytes += out[i].packed_bytes;
+        } else {
+            rep->refused++;
+            if (first_rc == UA_OK) {
+                first_rc = rc;
+                if (why) snprintf(why, wl, "%s", twhy);
+            }
+        }
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    rep->total_seconds = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    return first_rc;
+}
+
 /* ================= the converter (pack form) =================
- * The production entry point: admit the pack, then widen one tensor.
- * Admission is the family's own (ud_open + ud_deep_check, the contract's
- * Part I pattern) and completes before any payload byte is read for
- * conversion; a refused pack converts nothing, *out is left zeroed, and
- * the return is UA_ERR_ADMIT with the admission reason carried in why.
- * Provenance: the sealed object records the pack's generation hash (the
- * deep check has just verified the content against it), the tensor name,
- * and the pack path. */
+ * The production entry point, unchanged in behavior: admit the pack,
+ * then widen one tensor. It is now the compatibility wrapper over the
+ * handle above (admit, convert, close), so the admission is the
+ * handle's - the family's own (ud_open + ud_deep_check, the contract's
+ * Part I pattern), completed before any payload byte is read for
+ * conversion, once per call as this entry point has always paid it.
+ * A refused pack converts nothing, *out is left zeroed, and the return
+ * is UA_ERR_ADMIT with the admission reason carried in why.
+ * Provenance: the sealed object records the pack's generation hash
+ * (the deep check has just verified the content against it), the
+ * tensor name, and the pack path. Callers converting more than one
+ * tensor from a pack use ua_vp_admit + ua_vp_convert (or
+ * ua_convert_batch) and pay the admission once. */
 static inline int ua_convert_pack(const char *path, const char *tensor_name,
                                   ua_tensor *out, char *why, size_t wl) {
     const double t_entry = ua_clk_seconds();
     if (out) memset(out, 0, sizeof *out);
     if (!path || !tensor_name || !out) { if (why) snprintf(why, wl, "aligned pack conversion: null input"); return UA_ERR_ARG; }
-    ud_pack P;
-    const double t_ad0 = ua_clk_seconds();
-    if (ud_open(&P, path, why, wl)) return UA_ERR_ADMIT;
-    if (ud_deep_check(&P, why, wl)) { ud_close(&P); return UA_ERR_ADMIT; }
-    const double t_ad1 = ua_clk_seconds();
-    const ud_tensor *T = ud_find(&P, tensor_name);
-    if (!T) {
-        if (why) snprintf(why, wl, "%s: no tensor named %s", path, tensor_name);
-        ud_close(&P); return UA_ERR_ARG;
-    }
-    uint8_t *codes = NULL, *scales = NULL;
-    if (ud_read_tensor_raw(&P, T, &codes, &scales)) {
-        if (why) snprintf(why, wl, "%s: %s: read failed after admission", path, tensor_name);
-        ud_close(&P); return UA_ERR_ADMIT;
-    }
-    int rc = ua_convert(codes, scales, P.bits, P.sfmt, T, out, why, wl);
-    free(codes); free(scales);
+    ua_vpack H;
+    int rc = ua_vp_admit(path, &H, why, wl);
+    if (rc) return rc;
+    const double admit_seconds = H.admit_seconds;
+    rc = ua_vp_convert(&H, tensor_name, out, NULL, why, wl);
+    ua_vp_close(&H);
     if (rc == UA_OK) {
-        out->src_gen = P.gen;
-        snprintf(out->src_path, sizeof out->src_path, "%s", path);
-        /* Promote the in-memory breakdown to the pack-level call: the
-         * admission phase measured above replaces the inner form's 0,
-         * the total becomes the pack-form call up to the sealed object,
-         * and the payload read / find land in the named residual. */
-        out->timing.admission_seconds = t_ad1 - t_ad0;
+        /* Promote the in-memory breakdown to the pack-level call, as the
+         * timed form did: the admission phase is the handle's own
+         * measured open + deep-check span (H.admit_seconds, captured
+         * before the close above), the total becomes this wrapper call
+         * up to the sealed object, and the payload read / find land in
+         * the named residual. */
+        out->timing.admission_seconds = admit_seconds;
         out->timing.total_seconds = ua_clk_seconds() - t_entry;
         out->timing.residual_seconds = out->timing.total_seconds -
             (out->timing.admission_seconds + out->timing.alloc_seconds +
@@ -371,7 +679,6 @@ static inline int ua_convert_pack(const char *path, const char *tensor_name,
              out->timing.digest_seconds);
         if (out->timing.residual_seconds < 0) out->timing.residual_seconds = 0;
     }
-    ud_close(&P);
     return rc;
 }
 
