@@ -27,6 +27,13 @@
  *      out-of-range code, unsupported sfmt field - each refused at
  *      admission with the output object left zeroed; a missing tensor
  *      refused by name.
+ *   F. Conversion timing attribution (Disposition A5, 2026-12-11):
+ *      the ua_conv_timing phase breakdown - every phase present, the
+ *      phases plus the named residual summing to the full-call total,
+ *      conv_seconds proven equal to its widen-scope definition (widen
+ *      + scales copy) and strictly contained in the total, admission
+ *      zero in-memory and accounted in the pack form, and the report
+ *      lines naming both scopes.
  *
  * Usage: u_aligned_test [tmpdir]   (default ".")
  * Prints a check count and fails loudly on the first class of error. */
@@ -383,6 +390,58 @@ static void case_pack_hostile(const char *dir) {
     remove(path);
 }
 
+/* ---- section F: conversion timing attribution (Disposition A5) ---- */
+static void check_timing(const ua_tensor *A, int pack_form, const char *tag) {
+    const ua_conv_timing *T = &A->timing;
+    double named = T->admission_seconds + T->alloc_seconds + T->widen_seconds +
+                   T->scales_copy_seconds + T->digest_seconds;
+    expect(T->total_seconds > 0, tag);
+    expect(T->widen_seconds > 0 && T->digest_seconds > 0, tag);
+    expect(T->alloc_seconds >= 0 && T->scales_copy_seconds >= 0 && T->residual_seconds >= 0, tag);
+    if (pack_form) expect(T->admission_seconds >= 0, tag);
+    else expect(T->admission_seconds == 0, tag);
+    /* the phases plus the named residual ARE the total */
+    expect(fabs(named + T->residual_seconds - T->total_seconds) <= 1e-9 * (T->total_seconds + 1), tag);
+    /* conv_seconds is exactly its widen-scope definition */
+    expect(fabs(A->conv_seconds - (T->widen_seconds + T->scales_copy_seconds)) <=
+           1e-12 * (A->conv_seconds + 1), tag);
+    /* and the widen scope is strictly contained in the full call */
+    expect(T->total_seconds >= A->conv_seconds && T->digest_seconds > 0, tag);
+    char buf[2048];
+    expect(ua_timing_report(A, buf, sizeof buf) > 0 &&
+           strstr(buf, "TOTAL (full call)") != NULL &&
+           strstr(buf, "widen-scope subtotal") != NULL &&
+           strstr(buf, "NOT the full conversion price") != NULL, tag);
+}
+static void section_f(const char *dir) {
+    /* in-memory form */
+    const int rows = 64, cols = 4096, bits = 12, sfmt = UD_SFMT_F16;
+    int NG = (cols + UP_G - 1) / UP_G, GB = ud_gbytes(bits), spg = ud_sbytes_pg(sfmt);
+    float *w = (float *)malloc((size_t)rows * cols * 4);
+    uint8_t *codes = (uint8_t *)malloc((size_t)rows * NG * GB);
+    uint16_t *scales = (uint16_t *)malloc((size_t)rows * NG * 2);
+    fill_weights(w, rows, cols, CLS_NORMAL, 0x71E5ull);
+    for (int r = 0; r < rows; r++)
+        ud_quant_row(w + (size_t)r * cols, cols, bits, codes + (size_t)r * NG * GB, scales + (size_t)r * NG);
+    ud_tensor T; memset(&T, 0, sizeof T);
+    snprintf(T.name, sizeof T.name, "timing.tensor");
+    T.rows = (uint32_t)rows; T.cols = (uint32_t)cols; T.ngr = (uint32_t)NG;
+    T.cbytes = (uint64_t)rows * NG * GB; T.sbytes = (uint64_t)rows * NG * spg;
+    ua_tensor A; char why[512];
+    expect(ua_convert(codes, scales, bits, sfmt, &T, &A, why, sizeof why) == UA_OK, "F in-memory convert");
+    check_timing(&A, 0, "F in-memory timing attribution");
+    ua_free(&A);
+    free(w); free(codes); free(scales);
+    /* pack form */
+    char path[1024];
+    snprintf(path, sizeof path, "%s/ua-pack-timing.nq2", dir);
+    expect(write_pack(path, 12, UD_SFMT_F16, 0) == 0, "F pack: write fixture");
+    expect(ua_convert_pack(path, "test.beta", &A, why, sizeof why) == UA_OK, "F pack convert");
+    check_timing(&A, 1, "F pack timing attribution");
+    ua_free(&A);
+    remove(path);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : ".";
     static const int geoms[][2] = { { 3, 4096 }, { 2, 1000 }, { 1, 128 }, { 4, 37 }, { 5, 6656 } };
@@ -399,6 +458,7 @@ int main(int argc, char **argv) {
     case_pack(dir, 16, UD_SFMT_F32);
     case_pack(dir, 8, UD_SFMT_F16);
     case_pack_hostile(dir);
+    section_f(dir);
     printf("u_aligned_test: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

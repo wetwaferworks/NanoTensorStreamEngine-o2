@@ -2,6 +2,14 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-11: representation-policy recalibration and conversion phase timers (branch `disp-a1-policy-timers-2026-12-11`, unreleased, not merged)
+
+Per Gizmo's Morning Technical Disposition items A1 and A5 (authorized in full by JD, 2026-12-11); Crew A1. Not merged to main; the release identity in [VERSION.txt](VERSION.txt) is unchanged and no writer or execution default changes.
+
+**Conversion preset recalibrated to full-call scope (A1).** Crew R's representation policy files (`nt_repr_policy.h`, `nt_repr_policy_test.c`, `nt_repr_eval.c`, `REPR-POLICY-2026-12-10.md`) are composed onto this branch from `research-r-repr-policy` (c1919fb), where they lived as accepted research; they do not exist on main. On top of the verbatim composition, the policy preset's conversion constant now prices the complete `ua_convert` call - allocation, widening, scales copy, and the FNV digest seal - from Crew V's overnight medians (XS 6.93, S 6.89, L 8.28 cycles per weight at 1.498 GHz), replacing the widen-scope-only 2.32. The historical widen-scope figure is preserved under the differentiated name `RP_CONV_WIDEN_SCOPE_NSPW` / `RP_CONV_WIDEN_SCOPE_CYCW`. The preset's predicted L-geometry break-even moves from 5.87 (a widen-scope lower bound) to 20.96 tokens, beside Crew V's measured session crossing of about 23.7. Selection remains recommend-only; no automatic selection was added, and the policy's pins and named refusals are unchanged.
+
+**Conversion phase timers (A5).** `ua_convert` and `ua_convert_pack` now record a `ua_conv_timing` breakdown on every conversion: admission, allocation, widening, scales copy, digest seal, a named residual, and the full-call total, summing to the total by construction. `conv_seconds` keeps its historical widen-scope meaning (widen plus scales copy) and is documented as such; `ua_timing_report` prints both scopes side by side. The `u_aligned_test` battery gains a timing-attribution section, and `nt_repr_eval`'s conversion calibration now reads the full-call total.
+
 ## 2026-12-10: release candidate composition on the integration branch (unreleased)
 
 On `nanotensor-validation-integration`, per Gizmo's Grand Report 2 Ruling and Release Candidate Directive section 1. Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged, and writer defaults are unchanged (sfmt 1 remains the default scale format).
