@@ -173,12 +173,18 @@ int main(int argc, char **argv) {
     nemo_checkpoint cp; int have_cp = 0;
     up_pack SP; int have_sp = 0; char why[512];
     tdesc *T = NULL; int n = 0, cap = 0, nfull = 0, nlayers = 0;
+    /* Error-path cleanup (Crew S verification, 2026-12-10): the enumeration
+     * and geometry exits below run before the fail label's scope exists (its
+     * cleanup reads buffers declared further down), so they release the
+     * checkpoint index, the source pack table and the tensor list through
+     * this macro instead of returning past them. */
+#define EARLY_EXIT(code) do { if (have_cp) nemo_checkpoint_close(&cp); if (have_sp) free(SP.t); free(T); return (code); } while (0)
     const char **cls_name = NULL; int ncls = 0;
     char src_desc[1400];
     uint64_t skip_text_n = 0, skip_vis_n = 0, skip_oth_n = 0, skip_text_p = 0, skip_vis_p = 0, skip_oth_p = 0;
 #define PUSH(nm_, cls_, ti_) do { \
-        if (strlen(nm_) >= sizeof T[n].name) { fprintf(stderr, "%s: tensor name does not fit the container's %d-byte name field; refusing rather than truncating it into a possible collision\n", nm_, (int)sizeof T[n].name); return 1; } \
-        if (n == cap) { cap = cap ? cap * 2 : 64; T = realloc(T, (size_t)cap * sizeof *T); if (!T) { fprintf(stderr, "out of memory\n"); return 1; } } \
+        if (strlen(nm_) >= sizeof T[n].name) { fprintf(stderr, "%s: tensor name does not fit the container's %d-byte name field; refusing rather than truncating it into a possible collision\n", nm_, (int)sizeof T[n].name); EARLY_EXIT(1); } \
+        if (n == cap) { cap = cap ? cap * 2 : 64; tdesc *nT = realloc(T, (size_t)cap * sizeof *T); if (!nT) { fprintf(stderr, "out of memory\n"); EARLY_EXIT(1); } T = nT; } \
         snprintf(T[n].name, sizeof T[n].name, "%s", nm_); T[n].cls = cls_; T[n].ti = ti_; n++; } while (0)
     if (mode == 1 || mode == 2) {
         if (nemo_checkpoint_open(&cp, ckpt)) { fprintf(stderr, "cannot open checkpoint %s\n", ckpt); return 1; }
@@ -189,9 +195,9 @@ int main(int argc, char **argv) {
         snprintf(src_desc, sizeof src_desc, "bf16 checkpoint %s (model glimmer)", ckpt);
 #define GPUSH(nm_, cls_) do { \
             const nemo_tensor_info *ti = nemo_find(&cp, nm_); \
-            if (!ti || !ti->is_bf16 || ti->ndim != 2) { fprintf(stderr, "%s missing, not bf16, or not a matrix\n", nm_); return 1; } \
+            if (!ti || !ti->is_bf16 || ti->ndim != 2) { fprintf(stderr, "%s missing, not bf16, or not a matrix\n", nm_); EARLY_EXIT(1); } \
             PUSH(nm_, cls_, ti); T[n - 1].rows = (int)ti->shape[0]; T[n - 1].cols = (int)ti->shape[1]; \
-            if ((uint64_t)T[n - 1].rows * (uint64_t)T[n - 1].cols != ti->count) { fprintf(stderr, "%s shape does not match its element count\n", nm_); return 1; } } while (0)
+            if ((uint64_t)T[n - 1].rows * (uint64_t)T[n - 1].cols != ti->count) { fprintf(stderr, "%s shape does not match its element count\n", nm_); EARLY_EXIT(1); } } while (0)
         GPUSH("model.language_model.embed_tokens.weight", 0);
         for (int l = 0;; l++) {
             char probe[160]; snprintf(probe, sizeof probe, "model.language_model.layers.%d.self_attn.q_proj.weight", l);
@@ -221,34 +227,34 @@ int main(int argc, char **argv) {
         snprintf(src_desc, sizeof src_desc, "bf16 checkpoint %s (model nemo)", ckpt);
 #define NPUSH(nm_, cls_) do { \
             const nemo_tensor_info *ti = nemo_find(&cp, nm_); \
-            if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", nm_); return 1; } \
-            if (ti->ndim < 1 || ti->shape[ti->ndim - 1] < 1 || ti->shape[ti->ndim - 1] > 2147483647ull || ti->count % ti->shape[ti->ndim - 1] || ti->count / ti->shape[ti->ndim - 1] > 2147483647ull) { fprintf(stderr, "%s has an unusable shape\n", nm_); return 1; } \
+            if (!ti || !ti->is_bf16) { fprintf(stderr, "%s missing or not bf16\n", nm_); EARLY_EXIT(1); } \
+            if (ti->ndim < 1 || ti->shape[ti->ndim - 1] < 1 || ti->shape[ti->ndim - 1] > 2147483647ull || ti->count % ti->shape[ti->ndim - 1] || ti->count / ti->shape[ti->ndim - 1] > 2147483647ull) { fprintf(stderr, "%s has an unusable shape\n", nm_); EARLY_EXIT(1); } \
             PUSH(nm_, cls_, ti); T[n - 1].cols = (int)ti->shape[ti->ndim - 1]; T[n - 1].rows = (int)(ti->count / (uint64_t)T[n - 1].cols); } while (0)
         for (int l = 0; l < NEMO_LAYERS; l++) { char t = nemo_layer_type(l); for (int j = 0; j < nslots(t); j++) {
             char tn[160]; snprintf(tn, sizeof tn, "backbone.layers.%d.mixer.%s.weight", l, leaf_of(t, j)); NPUSH(tn, cls_of(leaf_of(t, j))); } }
 #undef NPUSH
         nfull = n;
-        if (n > maxt) { if (!stats) { fprintf(stderr, "--max-tensors needs --stats-only (a pack must hold every tensor)\n"); return 2; } n = maxt; }
+        if (n > maxt) { if (!stats) { fprintf(stderr, "--max-tensors needs --stats-only (a pack must hold every tensor)\n"); EARLY_EXIT(2); } n = maxt; }
     } else {
         static const char *fp_cls[1] = {"matrix"};
         cls_name = fp_cls; ncls = 1;
         if (up_open(&SP, frompack, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+        have_sp = 1;   /* the pack table is ours from here on, admission included */
         /* Admission (Crew G audit, 2026-12-10): a pack changed after it was written must not be
          * converted into a fresh trusted pack; admit the payload before decoding any of it. */
-        if (up_deep_check(&SP, why, sizeof why)) { fprintf(stderr, "%s: %s\n", frompack, why); return 1; }
-        have_sp = 1;
+        if (up_deep_check(&SP, why, sizeof why)) { fprintf(stderr, "%s: %s\n", frompack, why); EARLY_EXIT(1); }
         snprintf(src_desc, sizeof src_desc, "uniform pack %s (U%d, flags 8)", frompack, SP.bits);
-        for (uint32_t i = 0; i < SP.n; i++) { if (SP.t[i].rows > 2147483647u || SP.t[i].cols > 2147483647u) { fprintf(stderr, "%s: shape too large to convert\n", SP.t[i].name); return 1; } PUSH(SP.t[i].name, 0, NULL); T[n - 1].rows = (int)SP.t[i].rows; T[n - 1].cols = (int)SP.t[i].cols; }
+        for (uint32_t i = 0; i < SP.n; i++) { if (SP.t[i].rows > 2147483647u || SP.t[i].cols > 2147483647u) { fprintf(stderr, "%s: shape too large to convert\n", SP.t[i].name); EARLY_EXIT(1); } PUSH(SP.t[i].name, 0, NULL); T[n - 1].rows = (int)SP.t[i].rows; T[n - 1].cols = (int)SP.t[i].cols; }
         nfull = n;
         if (n > maxt) { n = maxt; printf("subset: converting the first %d of %d tensors (--max-tensors)\n", n, nfull); }
     }
 #undef PUSH
-    if (n <= 0) { fprintf(stderr, "nothing to convert\n"); return 2; }
-    if (n > 100000) { fprintf(stderr, "too many tensors for the container (the reader's limit is 100000)\n"); return 1; }
+    if (n <= 0) { fprintf(stderr, "nothing to convert\n"); EARLY_EXIT(2); }
+    if (n > 100000) { fprintf(stderr, "too many tensors for the container (the reader's limit is 100000)\n"); EARLY_EXIT(1); }
 
     /* ---- container geometry, identical for every width except the code byte counts ---- */
     ud_tensor *UT = calloc((size_t)n, sizeof(ud_tensor));
-    if (!UT) { fprintf(stderr, "out of memory\n"); return 1; }
+    if (!UT) { fprintf(stderr, "out of memory\n"); EARLY_EXIT(1); }
     uint64_t tw = 0, tg = 0;
     for (int i = 0; i < n; i++) {
         snprintf(UT[i].name, sizeof UT[i].name, "%s", T[i].name);
@@ -268,12 +274,12 @@ int main(int argc, char **argv) {
     double (*l2n)[10] = calloc((size_t)nb, sizeof *l2n);      /* per width, per class squared error */
     double *l2d = calloc((size_t)(ncls > 0 ? ncls : 1), sizeof(double));
     uint64_t *cw = calloc((size_t)(ncls > 0 ? ncls : 1), sizeof(uint64_t));
-    if (!dn_t || !l2n || !l2d || !cw) { fprintf(stderr, "out of memory\n"); return 1; }
+    if (!dn_t || !l2n || !l2d || !cw) { fprintf(stderr, "out of memory\n"); free(UT); free(dn_t); free(l2n); free(l2d); free(cw); EARLY_EXIT(1); }
     for (int b = 0; b < nb; b++) {
         W[b].bits = B[b];
         W[b].cofs = malloc((size_t)n * 8); W[b].sofs = malloc((size_t)n * 8); W[b].cby = malloc((size_t)n * 8); W[b].sby = malloc((size_t)n * 8);
         W[b].cfnv = malloc((size_t)n * 8); W[b].sfnv = malloc((size_t)n * 8); W[b].rel = calloc((size_t)n, sizeof(double)); W[b].sse = calloc((size_t)n, sizeof(double));
-        if (!W[b].cofs || !W[b].sofs || !W[b].cby || !W[b].sby || !W[b].cfnv || !W[b].sfnv || !W[b].rel || !W[b].sse) { fprintf(stderr, "out of memory\n"); return 1; }
+        if (!W[b].cofs || !W[b].sofs || !W[b].cby || !W[b].sby || !W[b].cfnv || !W[b].sfnv || !W[b].rel || !W[b].sse) { fprintf(stderr, "out of memory\n"); for (int q = 0; q < nb; q++) { free(W[q].cofs); free(W[q].sofs); free(W[q].cby); free(W[q].sby); free(W[q].cfnv); free(W[q].sfnv); free(W[q].rel); free(W[q].sse); } free(UT); free(dn_t); free(l2n); free(l2d); free(cw); EARLY_EXIT(1); }
         W[b].gen = ud_gen_prefix(B[b], (uint32_t)n, UT);
         uint64_t pos = body;
         for (int i = 0; i < n; i++) { uint64_t cb = (uint64_t)T[i].rows * UT[i].ngr * (uint64_t)ud_gbytes(B[b]), sb = (uint64_t)T[i].rows * UT[i].ngr * (uint64_t)SPG;
