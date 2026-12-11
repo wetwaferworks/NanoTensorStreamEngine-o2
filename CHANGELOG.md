@@ -2,6 +2,12 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-11: production sfmt 2 writer path and Tier 1 generation instrument (Crew A3, Disposition A6; unreleased, on branch disp-a3-sfmt2-writer-2026-12-11)
+
+**Production pack writer (`u_write.h`, CLI `nq2_pack_write`).** Full-model container-v3 packs for the uniform and UDEC families at sfmt 1 or sfmt 2, from a safetensors manifest, quantized only by the production row quantizers. This replaces the role Crew U's research writer (workspace-only) played when it closed F-8 at pack level: against Crew U's manifests the production writer's output is byte-identical to the research writer's packs (all three campaign packs: U8 sfmt 1, U8 sfmt 2, UDEC12 sfmt 2, generation hashes 5c025f2ba11de6ec / 2e5b6a0f6cc3cc45 / d1c806de24e2f23b). Production raises over the research instrument: strict manifest parsing (no silently skipped lines), no fixed tensor/row ceilings, manifest byte-count and source-length validation, overflow-checked layout using the readers' own size functions, checked writes with atomic publication (temporary file + rename), and an admission self-check — the finished pack is reopened through the production reader and deep check, and deleted if refused. The `u_write_test` battery (61 checks) runs inside `make check`.
+
+**Bounded Tier 1 generation instrument (`nt_tier1_gen`).** Greedy generation from full Qwen2.5-1.5B Tier 1 packs (norms and biases packed as rows=1) through the production readers and the `nt_layers.h` dense reference backend; closes F-7 at instrument level. It is an instrument, not an engine: no tokenizer (prompt = token ids), greedy only, prompt ≤ 512 tokens, ≤ 64 generated, peak memory roughly the pack size; its header states the limits. First generation-level sfmt comparison (Qwen2.5-1.5B, 3 prompts × 16 tokens): recorded in the crew report in the campaign record.
+
 ## 2026-12-10: release candidate composition on the integration branch (unreleased)
 
 On `nanotensor-validation-integration`, per Gizmo's Grand Report 2 Ruling and Release Candidate Directive section 1. Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged, and writer defaults are unchanged (sfmt 1 remains the default scale format).
