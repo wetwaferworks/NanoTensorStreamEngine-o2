@@ -63,7 +63,8 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native $(OUT)/nt_admission_test \
             $(OUT)/u_aligned_test $(OUT)/u_aligned_test_native $(OUT)/u_aligned_bench \
             $(OUT)/nq2_glimmer_infer $(OUT)/nq2_glimmer_live $(OUT)/pk_mixstat \
-            $(OUT)/u_wide_test $(OUT)/u_uscale_test
+            $(OUT)/u_wide_test $(OUT)/u_uscale_test \
+            $(OUT)/nq2_pack_write $(OUT)/u_write_test $(OUT)/nt_tier1_gen
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
 
@@ -263,6 +264,17 @@ $(OUT)/u_aligned_test_native: u_aligned_test.c u_aligned.h u_cback.h u_x12.h u_d
 $(OUT)/u_aligned_bench: u_aligned_bench.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_aligned_bench.c -lm -pthread
 
+# Crew A3 (Disposition A6, 2026-12-11): the production pack writer and the
+# bounded Tier 1 generation instrument.
+$(OUT)/nq2_pack_write: nq2_pack_write.c u_write.h u_pack.h u_dec.h
+	$(CC) $(FLAGS) -o $@ nq2_pack_write.c -lm -pthread
+
+$(OUT)/u_write_test: u_write_test.c u_write.h u_pack.h u_dec.h
+	$(CC) $(FLAGS) -o $@ u_write_test.c -lm -pthread
+
+$(OUT)/nt_tier1_gen: nt_tier1_gen.c u_pack.h u_dec.h nt_layers.h
+	$(CC) $(FLAGS) -o $@ nt_tier1_gen.c -lm -pthread
+
 $(OUT)/nq2_glimmer_infer: ../nq2_glimmer_infer.c ../glimmer_tok.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_infer.c -lm -pthread -ldl
 
@@ -291,6 +303,9 @@ check: all
 	$(OUT)/u_wide_test $(OUT)/check-tmp/uwide-test ../../../../../udec-validation-2026-12-10/fidelity/data
 	$(OUT)/pk_check $(OUT)/check-tmp/uwide-test.u12.nq2 $(OUT)/check-tmp/uwide-test.u16.nq2
 	$(OUT)/u_uscale_test $(OUT)/check-tmp/uscale-test ../../../../../udec-validation-2026-12-10/fidelity/data
+	mkdir -p $(OUT)/check-tmp/uwrite
+	$(OUT)/u_write_test $(OUT)/check-tmp/uwrite
+	rm -rf $(OUT)/check-tmp/uwrite
 	$(OUT)/pk_test $(OUT)/check-tmp
 	$(OUT)/u_dec_hardening_test
 	$(OUT)/u_dtc_v5_test
