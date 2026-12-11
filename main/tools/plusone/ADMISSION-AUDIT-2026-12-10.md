@@ -417,3 +417,71 @@ because they exercise the converted object's descriptor and seal,
 which the pack-level suite has no fixture for; the pack-level
 refusals duplicate this contract's hostile classes against the new
 consumer, per II.4 step 5.
+
+## II.8 Crew Q delta (2026-12-10): uniform binary32 scales (sfmt 2)
+
+Under Gizmo's Post-Integration Performance and Platform Expansion
+Directive section 1, the uniform family gains a second scale format,
+sfmt 2 (binary32 group scales, `u_pack.h`), specified and implemented
+from Crew P's research variant (branch research-p-uscale). The new
+entry points are classified under II.4 in the same commit that ships
+them:
+
+* **Admission: no gate change.** `nt_pack_admit` /
+  `nt_pack_verify_strict` (family 8) cover sfmt 2 through the existing
+  pair `up_open` + `up_deep_check`: `up_open` dispatches on the sfmt
+  slot (1 and 2 accepted, any other value refused by name) and
+  requires each tensor's scale byte count to match the declared
+  format, so a header/payload format mismatch is refused on byte
+  counts, never reinterpreted; `up_deep_check` validates the payload
+  through `up_check_tensor_sfmt`, which carries the sfmt 1 legality
+  rules across formats (finite; non-negative by the sign bit, so
+  negative zero counts as negative; zero-scale groups all zero code;
+  padding zero code; code 0 refused), and hashes the raw scale
+  payload, so a flipped scale byte fails on the generation hash.
+  sfmt 2 packs are therefore admitted at sfmt 1 rigor with no change
+  to either gate.
+* **`up_quant_row_f32` (u_pack.h): unchecked interface, the family's
+  documented precondition.** Caller refuses non-finite rows first
+  (`up_row_ok`), exactly as `up_quant_row`. Relying call sites:
+  `mk_u.c` (synthetic finite data it generates itself) and the
+  battery. The recipe converters (`nq2_uconv.c`,
+  `nq2_uconv_glimmer.c`) do NOT gain an sfmt option in this pass:
+  their scale search (u_conv.h) is defined over the binary16 lattice
+  (only scales binary16 holds exactly are candidates), so a storage
+  flag there would change quantization semantics, not storage; the
+  plain-recipe row quantizer is the sfmt 2 minting route.
+* **`up_decode_row_f32` (u_pack.h): unchecked interface.**
+  Precondition as the family's decode rows: codes and scales come
+  from an admitted payload or a trusted writer in the same process;
+  scales finite.
+* **`up_read_tensor_raw` / `up_read_tensor_f32` (u_pack.h):
+  readers over an `up_open`-validated pack handle**, the same
+  standing as `up_read_tensor` (payload legality is the deep check's,
+  enforced by the gates above). The binary16 typed read
+  `up_read_tensor` now refuses an sfmt 2 pack (-1) rather than
+  reinterpret its payload; `up_read_tensor_f32` serves either format,
+  widening sfmt 1 scales exactly through `up_h2f`.
+* **`uf_fixp_gemv`, `uf_fixp_gemv_f32` and their raw forms
+  (u_ufixp.h): INTERNAL-SAFE.** The uniform fixed-point lane (Crew
+  N's design, production form here): it opens no files and consumes
+  only payloads its caller admitted, under the decode rows'
+  precondition. The checked entries enforce the lane's own safety
+  envelope themselves (exact `__int128` predicate; refusal writes
+  nothing), and the scale enters only at the per-group fold, so the
+  binary32 entry fed an sfmt 1 pack's widened scales is bit-identical
+  to the binary16 entry on the same codes (battery-pinned).
+* **`mk_u.c`: writer, opt-in.** Gains an optional SFMT argument
+  (default 1; the default output is byte-identical to before). With
+  SFMT 2 it mints through `up_quant_row_f32`.
+
+Battery cases in the same commit, per clause 5: `u_uscale_test.c`,
+wired into `make check` (container discipline at both widths:
+admission + strict on sfmt 2 packs, round-trip memcmp, binary16-
+reader refusal, header/payload mismatch and sfmt 3 refusals by name,
+flipped scale byte on the generation hash, the writers' non-finite
+gate, measured storage; matched fidelity against Crew P's published
+figures; requantization convergence; the scale classes; fixed-point
+compatibility at both widths and formats). The sfmt 1 generations in
+that battery are Crew M's recorded values, pinning that the
+production format did not move.
