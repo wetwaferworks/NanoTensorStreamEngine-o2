@@ -1093,17 +1093,23 @@ static float *load_norm(model *M, const char *name, char *why, size_t wl) {
     free(raw);
     return g;
 }
+static void model_close(model *M);
 static int model_load(model *M, const char *ckpt_dir, const char *pack_path, char *why, size_t wl) {
     memset(M, 0, sizeof *M);
     M->qk_scale = (float)(QK_FACTOR / sqrt((double)HDIM));
     M->threads = 4;
-    if (ckpt_open(&M->ck, ckpt_dir, why, wl)) return -1;
+    /* Error-path cleanup (Crew S verification, 2026-12-10): every failure
+     * after the checkpoint index is open releases the partial model through
+     * model_close, which is written to be safe on a zeroed, partly loaded
+     * model. have_pack is set as soon as the pack table exists so the
+     * deep-check and descriptor failures are covered too. */
+    if (ckpt_open(&M->ck, ckpt_dir, why, wl)) { model_close(M); return -1; }
     if (pack_path) {
-        if (up_open(&M->pk, pack_path, why, wl)) return -1;
-        if (up_deep_check(&M->pk, why, wl)) return -1; /* admission (Crew G audit, 2026-12-10): payload admitted before the engine reads it */
-        M->pkfd = open(pack_path, O_RDONLY);
-        if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); return -1; }
+        if (up_open(&M->pk, pack_path, why, wl)) { model_close(M); return -1; }
         M->have_pack = 1;
+        if (up_deep_check(&M->pk, why, wl)) { model_close(M); return -1; } /* admission (Crew G audit, 2026-12-10): payload admitted before the engine reads it */
+        M->pkfd = open(pack_path, O_RDONLY);
+        if (M->pkfd < 0) { snprintf(why, wl, "cannot open pack %s", pack_path); model_close(M); return -1; }
     }
     char nm[160];
     M->n_in = (float *)malloc((size_t)LAYERS * HID * sizeof(float));
@@ -1113,16 +1119,16 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
     float *tmp;
     for (int L = 0; L < LAYERS; L++) {
         snprintf(nm, sizeof nm, "model.language_model.layers.%d.input_layernorm.weight", L);
-        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_in + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        if (!(tmp = load_norm(M, nm, why, wl))) { model_close(M); return -1; } memcpy(M->n_in + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
         snprintf(nm, sizeof nm, "model.language_model.layers.%d.post_attention_layernorm.weight", L);
-        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_pa + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        if (!(tmp = load_norm(M, nm, why, wl))) { model_close(M); return -1; } memcpy(M->n_pa + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
         snprintf(nm, sizeof nm, "model.language_model.layers.%d.pre_feedforward_layernorm.weight", L);
-        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_pf + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        if (!(tmp = load_norm(M, nm, why, wl))) { model_close(M); return -1; } memcpy(M->n_pf + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
         snprintf(nm, sizeof nm, "model.language_model.layers.%d.post_feedforward_layernorm.weight", L);
-        if (!(tmp = load_norm(M, nm, why, wl))) return -1; memcpy(M->n_pff + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
+        if (!(tmp = load_norm(M, nm, why, wl))) { model_close(M); return -1; } memcpy(M->n_pff + (size_t)L * HID, tmp, HID * sizeof(float)); free(tmp);
     }
     M->n_final = load_norm(M, "model.language_model.norm.weight", why, wl);
-    if (!M->n_final) return -1;
+    if (!M->n_final) { model_close(M); return -1; }
     return 0;
 }
 /* exit-path cleanup (code review 2026-12-10): release a loaded model's heap
@@ -1132,7 +1138,7 @@ static int model_load(model *M, const char *ckpt_dir, const char *pack_path, cha
 static void model_close(model *M) {
     free(M->ck.t);
     for (int i = 0; i < M->ck.nfd; i++) close(M->ck.fds[i]);
-    if (M->have_pack) { free(M->pk.t); close(M->pkfd); }
+    if (M->have_pack) { free(M->pk.t); if (M->pkfd > 0) close(M->pkfd); }
     free(M->n_in); free(M->n_pa); free(M->n_pf); free(M->n_pff); free(M->n_final);
 }
 
@@ -2276,31 +2282,32 @@ int main(int argc, char **argv) {
             printf("debug prompt %d (%d tokens): \"%s\"; last-pos embed RMS %.4f\n",
                    i, ps[i].n, i ? PB : PA, vec_rms(ps[i].x + (size_t)(ps[i].n - 1) * HID, HID));
         }
-        if (forward_pass(&M, ps, 2, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
+        if (forward_pass(&M, ps, 2, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); prompt_free(&ps[0]); prompt_free(&ps[1]); model_close(&M); return 1; }
         printf("debug done (layers run: %d)\n", g_upto);
+        prompt_free(&ps[0]); prompt_free(&ps[1]);
         model_close(&M);
         return 0;
     }
 
     if (!strcmp(mode, "run") || !strcmp(mode, "runids")) {
-        if (!arg) { fprintf(stderr, "%s needs an argument\n", mode); return 2; }
+        if (!arg) { fprintf(stderr, "%s needs an argument\n", mode); model_close(&M); return 2; }
         /* Read the prompt first, then size the sequence from it: room for the
          * whole prompt plus the reply (it used to be a fixed 80 positions). */
         static int pids[MAXPOS]; int pn = 0;
         if (!strcmp(mode, "run")) {
             pn = gtok_encode(&TK, arg, pids, MAXPOS);
-            if (pn < 0) { fprintf(stderr, "encode failed\n"); return 1; }
+            if (pn < 0) { fprintf(stderr, "encode failed\n"); model_close(&M); return 1; }
         } else {
             char *s = (char *)arg, *e;
             while (*s) {
                 long v = strtol(s, &e, 10); if (e == s) break;
-                if (pn >= MAXPOS) { fprintf(stderr, "prompt longer than %d tokens\n", MAXPOS); return 2; }
-                if (v < 0 || v >= VOCAB) { fprintf(stderr, "token id %ld out of range [0, %d)\n", v, VOCAB); return 2; }
+                if (pn >= MAXPOS) { fprintf(stderr, "prompt longer than %d tokens\n", MAXPOS); model_close(&M); return 2; }
+                if (v < 0 || v >= VOCAB) { fprintf(stderr, "token id %ld out of range [0, %d)\n", v, VOCAB); model_close(&M); return 2; }
                 pids[pn++] = (int)v; s = (*e == ',') ? e + 1 : e;
             }
         }
-        if (pn < 1) { fprintf(stderr, "empty prompt\n"); return 2; }
-        if (pn + g_gen > MAXPOS) { fprintf(stderr, "prompt (%d) plus reply (%d) is longer than %d positions\n", pn, g_gen, MAXPOS); return 2; }
+        if (pn < 1) { fprintf(stderr, "empty prompt\n"); model_close(&M); return 2; }
+        if (pn + g_gen > MAXPOS) { fprintf(stderr, "prompt (%d) plus reply (%d) is longer than %d positions\n", pn, g_gen, MAXPOS); model_close(&M); return 2; }
         prompt_t P;
         int cap = pn + g_gen + 1;
         prompt_alloc(&P, cap);
@@ -2313,10 +2320,10 @@ int main(int argc, char **argv) {
         P.t0 = reuse; P.t1 = P.n;
         double ts = now_s();
         embed_positions(&P, reuse, P.n);
-        if (forward_pass(&M, &P, 1, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); return 1; }
+        if (forward_pass(&M, &P, 1, why, sizeof why)) { fprintf(stderr, "forward: %s\n", why); prompt_free(&P); model_close(&M); return 1; }
         printf("prefill: %.1f s for %d positions\n", now_s() - ts, P.n - reuse);
         print_top5("next-token", &P, &TK);
-        if (dumplogits) { FILE *f = fopen(dumplogits, "wb"); if (!f || fwrite(P.logits, sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "cannot write %s\n", dumplogits); return 1; } fclose(f); }
+        if (dumplogits) { FILE *f = fopen(dumplogits, "wb"); if (!f || fwrite(P.logits, sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "cannot write %s\n", dumplogits); if (f) fclose(f); prompt_free(&P); model_close(&M); return 1; } fclose(f); }
         if (g_gen > 0) {
             int n0 = P.n; prof_reset(); double tg = now_s();
             generate(&M, &P, &TK, why, sizeof why);
@@ -2396,7 +2403,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < NVAL; i++) {
             prompt_alloc(&base[i], cap);
             base[i].n = gtok_encode(&TK, VAL_PROMPTS[i], base[i].ids, MAXPOS);
-            if (base[i].n < 0) { fprintf(stderr, "encode failed for prompt %d\n", i); return 1; }
+            if (base[i].n < 0) { fprintf(stderr, "encode failed for prompt %d\n", i); for (int j = 0; j <= i; j++) prompt_free(&base[j]); model_close(&M); return 1; }
             base[i].t0 = 0; base[i].t1 = base[i].n;
             printf("prompt %d (%d tokens): \"%s\"\n", i, base[i].n, VAL_PROMPTS[i]);
         }
@@ -2405,9 +2412,9 @@ int main(int argc, char **argv) {
         for (int i = 0; i < NVAL; i++) ref[i] = (float *)malloc(VOCAB * sizeof(float));
         if (reffile) {
             FILE *f = fopen(reffile, "rb");
-            if (!f) { fprintf(stderr, "cannot open ref %s\n", reffile); return 1; }
+            if (!f) { fprintf(stderr, "cannot open ref %s\n", reffile); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
             for (int i = 0; i < NVAL; i++)
-                if (fread(ref[i], sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "ref file short\n"); return 1; }
+                if (fread(ref[i], sizeof(float), VOCAB, f) != VOCAB) { fprintf(stderr, "ref file short\n"); fclose(f); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
             fclose(f);
             printf("reference logits loaded from %s (bf16 pass skipped)\n", reffile);
             for (int i = 0; i < NVAL; i++) {
@@ -2418,7 +2425,7 @@ int main(int argc, char **argv) {
         } else {
             double ts = now_s();
             for (int i = 0; i < NVAL; i++) embed_positions(&base[i], 0, base[i].n);
-            if (forward_pass(&M, base, NVAL, why, sizeof why)) { fprintf(stderr, "forward bf16: %s\n", why); return 1; }
+            if (forward_pass(&M, base, NVAL, why, sizeof why)) { fprintf(stderr, "forward bf16: %s\n", why); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
             printf("bf16 pass: %.1f s (tensors from pack: %d)\n", now_s() - ts, M.n_packed);
             for (int i = 0; i < NVAL; i++) {
                 memcpy(ref[i], base[i].logits, VOCAB * sizeof(float));
@@ -2427,7 +2434,7 @@ int main(int argc, char **argv) {
             }
             if (dumpref) {
                 FILE *f = fopen(dumpref, "wb");
-                if (!f) { fprintf(stderr, "cannot write ref %s\n", dumpref); return 1; }
+                if (!f) { fprintf(stderr, "cannot write ref %s\n", dumpref); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
                 for (int i = 0; i < NVAL; i++) fwrite(ref[i], sizeof(float), VOCAB, f);
                 fclose(f);
                 printf("reference logits dumped to %s\n", dumpref);
@@ -2439,11 +2446,11 @@ int main(int argc, char **argv) {
         for (int w = 0; w < 3; w++) {
             if (!paths[w]) { printf("%s: no pack given, skipped\n", names[w]); continue; }
             model MP;
-            if (model_load(&MP, ckpt_dir, paths[w], why, sizeof why)) { fprintf(stderr, "%s model: %s\n", names[w], why); return 1; }
+            if (model_load(&MP, ckpt_dir, paths[w], why, sizeof why)) { fprintf(stderr, "%s model: %s\n", names[w], why); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
             MP.qk_scale = M.qk_scale; MP.rope_interleaved = M.rope_interleaved; MP.gate_raw = M.gate_raw; MP.threads = threads;
             wmat em, lh;
-            if (wmat_open(&MP, &em, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
-            if (wmat_open(&MP, &lh, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); return 1; }
+            if (wmat_open(&MP, &em, "model.language_model.embed_tokens.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); model_close(&MP); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
+            if (wmat_open(&MP, &lh, "lm_head.weight", VOCAB, HID, why, sizeof why)) { fprintf(stderr, "%s\n", why); model_close(&MP); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
             /* swap the globals to this model's handles for the pass */
             wmat save_e = g_embed, save_l = g_lmhead;
             g_embed = em; g_lmhead = lh;
@@ -2458,7 +2465,7 @@ int main(int argc, char **argv) {
             int rc = forward_pass(&MP, pp, NVAL, why, sizeof why);
             double dt = now_s() - ts;
             g_embed = save_e; g_lmhead = save_l;
-            if (rc) { fprintf(stderr, "%s forward: %s\n", names[w], why); return 1; }
+            if (rc) { fprintf(stderr, "%s forward: %s\n", names[w], why); for (int j = 0; j < NVAL; j++) prompt_free(&pp[j]); model_close(&MP); for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); } model_close(&M); return 1; }
             printf("== %s pass: %.1f s, tensors from pack: %d / %d ==\n", names[w], dt, MP.n_packed, 418);
             int agree = 0;
             for (int i = 0; i < NVAL; i++) {
@@ -2487,10 +2494,12 @@ int main(int argc, char **argv) {
             printf("== %s first-token agreement: %d/%d ==\n", names[w], agree, NVAL);
             model_close(&MP);
         }
+        for (int j = 0; j < NVAL; j++) { prompt_free(&base[j]); free(ref[j]); }
         model_close(&M);
         return 0;
     }
 
     fprintf(stderr, "unknown mode %s\n", mode);
+    model_close(&M);
     return 2;
 }
