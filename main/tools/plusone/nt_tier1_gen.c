@@ -19,9 +19,10 @@
  * tokenizer (the prompt is supplied as token ids; detokenization is the
  * caller's business), no sampling (greedy argmax only, lowest index wins a
  * tie), no batching, no beam search, no GPU, no speed claims -- it is
- * single-threaded scalar code and slow by design. Bounds: prompt at most 512
- * tokens, at most 64 generated tokens, context (prompt + generated) at most
- * 576 positions. It exists to answer one kind of question honestly: given this
+ * single-threaded scalar code and slow by design. Tensor payloads are loaded
+ * once and held, so peak memory is roughly the pack size. Bounds: prompt at
+ * most 512 tokens, at most 64 generated tokens, context (prompt + generated)
+ * at most 576 positions. It exists to answer one kind of question honestly: given this
  * pack, what tokens does greedy decoding produce, at full per-step resolution
  * (every generated token id and its winning logit is printed).
  *
@@ -58,9 +59,27 @@ static int gfind(const model_t *M, const char *name, gtensor *out) {
     if (M->family) { const ud_tensor *t = ud_find(&M->UD, name); if (!t) return -1; memcpy(out, t, sizeof *out); return 0; }
     const up_tensor *t = up_find(&M->UP, name); if (!t) return -1; memcpy(out, t, sizeof *out); return 0;
 }
+/* Tensor payloads are loaded once and held for the whole run (the bench's
+ * storage is slow; re-reading a tensor per token would dominate everything).
+ * Peak instrument memory is therefore roughly the pack size -- one more reason
+ * this instrument is bounded to Tier 1 models. The cache borrows the buffers;
+ * callers never free them. */
+typedef struct { char name[160]; uint8_t *codes; float *scales; } cache_ent;
+static cache_ent g_cache[1024];
+static int g_ncache = 0;
 static int gread(const model_t *M, const gtensor *T, uint8_t **codes, float **scales) {
-    if (M->family) { ud_tensor t; memcpy(&t, T, sizeof t); return ud_read_tensor_f32(&M->UD, &t, codes, scales); }
-    up_tensor t; memcpy(&t, T, sizeof t); return up_read_tensor_f32(&M->UP, &t, codes, scales);
+    for (int i = 0; i < g_ncache; i++)
+        if (!strcmp(g_cache[i].name, T->name)) { *codes = g_cache[i].codes; *scales = g_cache[i].scales; return 0; }
+    uint8_t *cd = NULL; float *sc = NULL;
+    int rc;
+    if (M->family) { ud_tensor t; memcpy(&t, T, sizeof t); rc = ud_read_tensor_f32(&M->UD, &t, &cd, &sc); }
+    else { up_tensor t; memcpy(&t, T, sizeof t); rc = up_read_tensor_f32(&M->UP, &t, &cd, &sc); }
+    if (rc) return rc;
+    if (g_ncache >= (int)(sizeof g_cache / sizeof g_cache[0])) { free(cd); free(sc); return -1; }
+    snprintf(g_cache[g_ncache].name, sizeof g_cache[0].name, "%s", T->name);
+    g_cache[g_ncache].codes = cd; g_cache[g_ncache].scales = sc; g_ncache++;
+    *codes = cd; *scales = sc;
+    return 0;
 }
 /* decode one row of a tensor to fp32 (embeddings, norms, biases) */
 static int grow_decode(const model_t *M, const gtensor *T, uint32_t row, float *out) {
@@ -70,8 +89,7 @@ static int grow_decode(const model_t *M, const gtensor *T, uint32_t row, float *
     size_t stride = (size_t)T->ngr * (size_t)GB;
     if (M->family) ud_decode_row_f32(codes + row * stride, scales + (size_t)row * T->ngr, (int)T->cols, M->bits, out);
     else up_decode_row_f32(codes + row * stride, scales + (size_t)row * T->ngr, (int)T->cols, M->bits, out);
-    free(codes); free(scales);
-    return 0;
+    return 0;   /* codes/scales are cache-owned */
 }
 /* y = W x for a packed matrix tensor, through the production dense backend */
 static int ggemv(const model_t *M, const gtensor *T, const float *x, float *y) {
@@ -80,8 +98,7 @@ static int ggemv(const model_t *M, const gtensor *T, const float *x, float *y) {
     nt_tensor nt; nt.rep = M->rep; nt.enc = &M->enc; nt.codes = codes; nt.scales = scales;
     nt.rows = (int)T->rows; nt.cols = (int)T->cols;
     nt_gemv_dense(&nt, x, NULL, y);
-    free(codes); free(scales);
-    return 0;
+    return 0;   /* codes/scales are cache-owned */
 }
 static void rmsnorm(const float *x, const float *w, int n, float *out) {
     double ss = 0; for (int i = 0; i < n; i++) ss += (double)x[i] * x[i];
