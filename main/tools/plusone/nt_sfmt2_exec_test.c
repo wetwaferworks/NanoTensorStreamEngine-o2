@@ -40,11 +40,17 @@
  *      narrowing path would give. The scale delivered by the format-aware
  *      read of a written pack must be the exact ideal float.
  *   4. Named refusals: an sfmt 3 pack is refused by ud_open by name; the
- *      uniform reader refuses the sfmt 2 UDEC pack (and its own header
- *      check admits no scale format but 1, so the U12 family - and with it
- *      the radix-16 PRE lane - has no sfmt 2 combination to execute); the
- *      policy's PRE pin on a UDEC workload is refused as a family mismatch;
- *      V10 is refused as unbound. Nothing is silently substituted.
+ *      uniform reader refuses the sfmt 2 UDEC pack. A truncated uniform
+ *      header claiming sfmt 2 was refused here at the sfmt field until
+ *      Crew Q (Post-Integration Directive section 1) made uniform sfmt 2 a
+ *      real format: the case is converted, not deleted - the header is no
+ *      longer refused for its sfmt value, and the file is refused at the
+ *      tensor table instead (u_uscale_test.c pins the sfmt 2 discipline).
+ *      The radix-16 PRE lane still has no sfmt 2 combination: u_dtc_r16.c
+ *      pins each tensor's scale byte count to the binary16 count and
+ *      refuses an sfmt 2 pack on shape. The policy's PRE pin on a UDEC
+ *      workload is refused as a family mismatch; V10 is refused as
+ *      unbound. Nothing is silently substituted.
  *   5. Hostile regressions (Crew G's admission boundary, on this branch):
  *      a flipped scale byte, a corrupted code, and a generation-consistent
  *      NaN scale are each refused by the deep check, and the lane tool
@@ -524,16 +530,18 @@ static void refusal_cases(const char *wd) {
       expect(ud_open(&P, path3, why, sizeof why) != 0 && strstr(why, "scale format 3 unsupported"),
              "refusal: ud_open refuses an sfmt 3 pack by name");
       if (ud_open(&P, path3, why, sizeof why) == 0) ud_close(&P); }
-    /* the uniform family has no sfmt 2 combination: its reader refuses the
-     * UDEC pack outright, and its own header check admits no scale format
-     * but 1 - so the radix-16 PRE lane (U12 uniform family only) can never
-     * be handed a binary32 scale through a pack. */
+    /* the uniform reader refuses the UDEC pack outright (family first).
+     * The truncated-header case below was, until Crew Q, the "uniform
+     * family has no sfmt 2" case: up_open refused the sfmt field itself.
+     * Crew Q made uniform sfmt 2 a real format, so the sfmt value is no
+     * longer the refusal; the file is still refused, at the tensor table,
+     * because it ends there. The PRE lane's exclusion stands on its own
+     * shape check (see the header note). */
     { char path[1024]; path_in(path, sizeof path, wd, "sfxexec.udec8.sfmt2.nq2");
       up_pack U; char why[512];
       expect(up_open(&U, path, why, sizeof why) != 0 && strstr(why, "not a uniform"),
              "refusal: the uniform reader refuses the sfmt 2 UDEC pack (family first)");
-      /* a uniform header claiming sfmt 2: up_open's own header discipline
-       * admits no scale format but 1 and refuses before the tensor table */
+      /* a uniform header claiming sfmt 2, with no tensor table behind it */
       char upath[1024]; path_in(upath, sizeof upath, wd, "sfxexec.uniform-sfmt2.nq2"); track(upath);
       FILE *f = fopen(upath, "wb");
       if (f) {
@@ -551,9 +559,9 @@ static void refusal_cases(const char *wd) {
           fclose(f);
       }
       expect(f != NULL, "refusal: uniform sfmt 2 header file written");
-      expect(up_open(&U, upath, why, sizeof why) != 0 && strstr(why, "inconsistent uniform header"),
-             "refusal: a uniform header claiming sfmt 2 is refused by up_open's header check"); }
-    printf("  refusals: sfmt 3 named at open; uniform family admits no sfmt 2 (PRE has no sfmt 2 combination)\n");
+      expect(up_open(&U, upath, why, sizeof why) != 0 && strstr(why, "truncated"),
+             "refusal: the truncated uniform sfmt 2 header is refused at the tensor table (Crew Q: the sfmt value itself is now a real format)"); }
+    printf("  refusals: sfmt 3 named at open; uniform sfmt 2 is a real format (Crew Q), the truncated header is refused at the tensor table, and PRE still admits no sfmt 2 pack\n");
 }
 
 /* ================= section 5: hostile regressions ================= */
