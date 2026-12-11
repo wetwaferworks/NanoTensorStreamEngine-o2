@@ -16,8 +16,10 @@
 #                          nt_sfmt2_test, Crew K's nt_sfmt2_exec_test
 #                          at canonical and native flags, Crew L's
 #                          nt_admission_test, the hostile-input admission
-#                          regression suite, and Crew O's u_aligned_test
-#                          at canonical and native flags)
+#                          regression suite, Crew O's u_aligned_test
+#                          at canonical and native flags, and Crew Q's
+#                          u_uscale_test (the uniform binary32 scale
+#                          format, sfmt 2))
 # Clean:   make clean      (removes ../../../build/plusone/)
 # Preview: make -n         (prints every command without running any)
 #
@@ -61,7 +63,7 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native $(OUT)/nt_admission_test \
             $(OUT)/u_aligned_test $(OUT)/u_aligned_test_native $(OUT)/u_aligned_bench \
             $(OUT)/nq2_glimmer_infer $(OUT)/nq2_glimmer_live $(OUT)/pk_mixstat \
-            $(OUT)/u_wide_test
+            $(OUT)/u_wide_test $(OUT)/u_uscale_test
 all: $(TOOLS)
 	@echo "built the plus-one tools, u_dtc_sgn, mk_u, pk_test, pk_mconv, the Ozaki II conversion tools (nq2_uconv, nq2_uconv_glimmer), the UDEC tools (nq2_udec_conv, u_dtc_dec, u_dec_test) and the U12 tools (u_dtc_r16, u12_test) in $(OUT)"
 
@@ -148,6 +150,16 @@ $(OUT)/u12_test: u12_test.c u_dec.h u_pack.h
 # skips when the extracts are absent, as on a clean clone.
 $(OUT)/u_wide_test: u_wide_test.c nt_pack_verify.h u_pack.h u_dec.h
 	$(CC) $(FLAGS) -o $@ u_wide_test.c -lm -pthread
+
+# Crew Q battery (Post-Integration Directive section 1): the uniform
+# binary32 scale format (sfmt 2) - container discipline and admission at
+# both widths, the matched-fidelity reproduction of Crew P's published
+# figures through the production implementation, requantization
+# convergence, the scale classes, and fixed-point execution
+# compatibility (u_ufixp.h). The second argument is the fidelity crew's
+# data dir, as for u_wide_test; the Qwen3 section skips when absent.
+$(OUT)/u_uscale_test: u_uscale_test.c nt_pack_verify.h u_pack.h u_dec.h u_ufixp.h u_cback.h u_x12.h
+	$(CC) $(FLAGS) -o $@ u_uscale_test.c -lm -pthread
 
 $(OUT)/u_dec_hardening_test: u_dec_hardening_test.c u_dec.h u_dec_checked.h u_dec_telemetry.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_dec_hardening_test.c -lm
@@ -278,6 +290,7 @@ check: all
 	$(OUT)/u_dtc_r16 --pack $(OUT)/check-tmp/u12-test.u12.nq2
 	$(OUT)/u_wide_test $(OUT)/check-tmp/uwide-test ../../../../../udec-validation-2026-12-10/fidelity/data
 	$(OUT)/pk_check $(OUT)/check-tmp/uwide-test.u12.nq2 $(OUT)/check-tmp/uwide-test.u16.nq2
+	$(OUT)/u_uscale_test $(OUT)/check-tmp/uscale-test ../../../../../udec-validation-2026-12-10/fidelity/data
 	$(OUT)/pk_test $(OUT)/check-tmp
 	$(OUT)/u_dec_hardening_test
 	$(OUT)/u_dtc_v5_test
@@ -294,7 +307,7 @@ check: all
 	mkdir -p $(OUT)/check-tmp/adm
 	cd $(OUT)/check-tmp/adm && ../../nt_admission_test . ../..
 	rm -rf $(OUT)/check-tmp/adm
-	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2 $(OUT)/check-tmp/uwide-test.u12.nq2 $(OUT)/check-tmp/uwide-test.u12-corrupt.nq2 $(OUT)/check-tmp/uwide-test.u16.nq2 $(OUT)/check-tmp/uwide-test.u16-corrupt.nq2
+	rm -f $(OUT)/check-tmp/udec-test.udec12.nq2 $(OUT)/check-tmp/udec-test.udec16.nq2 $(OUT)/check-tmp/u12-test.u12.nq2 $(OUT)/check-tmp/u12-test.u12-corrupt.nq2 $(OUT)/check-tmp/uwide-test.u12.nq2 $(OUT)/check-tmp/uwide-test.u12-corrupt.nq2 $(OUT)/check-tmp/uwide-test.u16.nq2 $(OUT)/check-tmp/uwide-test.u16-corrupt.nq2 $(OUT)/check-tmp/uscale-test.u12-sfmt1.nq2 $(OUT)/check-tmp/uscale-test.u12-sfmt2.nq2 $(OUT)/check-tmp/uscale-test.u16-sfmt1.nq2 $(OUT)/check-tmp/uscale-test.u16-sfmt2.nq2
 	rmdir $(OUT)/check-tmp
 
 clean:
