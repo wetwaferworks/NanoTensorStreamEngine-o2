@@ -67,6 +67,18 @@ static int gfind(const model_t *M, const char *name, gtensor *out) {
 typedef struct { char name[160]; uint8_t *codes; float *scales; } cache_ent;
 static cache_ent g_cache[1024];
 static int g_ncache = 0;
+/* Exit cleanup: the readers own the tensor table until up_close/ud_close, and
+ * the cache owns its buffers; register once the pack is open so every exit
+ * path (including refusals) releases both. Registered by main. */
+static model_t g_close_copy;
+static int g_close_armed = 0;
+static void cleanup_at_exit(void) {
+    for (int i = 0; i < g_ncache; i++) { free(g_cache[i].codes); free(g_cache[i].scales); }
+    if (g_close_armed) {
+        if (g_close_copy.family) ud_close(&g_close_copy.UD);
+        else { free(g_close_copy.UP.t); g_close_copy.UP.t = NULL; }   /* u_pack.h has no up_close; the table is the reader's only heap state */
+    }
+}
 static int gread(const model_t *M, const gtensor *T, uint8_t **codes, float **scales) {
     for (int i = 0; i < g_ncache; i++)
         if (!strcmp(g_cache[i].name, T->name)) { *codes = g_cache[i].codes; *scales = g_cache[i].scales; return 0; }
@@ -149,10 +161,12 @@ int main(int argc, char **argv) {
             fprintf(stderr, "nt_tier1_gen: pack refused: uniform: %s; UDEC: %s\n", why_u, why);
             return 1;
         }
+        g_close_copy = M; g_close_armed = 1; atexit(cleanup_at_exit);
         if (ud_deep_check(&M.UD, why, sizeof why)) { fprintf(stderr, "nt_tier1_gen: deep check refused: %s\n", why); return 1; }
         M.bits = M.UD.bits; M.sfmt = M.UD.sfmt;
         M.rep = M.bits == 8 ? &NT_REP_UDEC8 : M.bits == 12 ? &NT_REP_UDEC12 : &NT_REP_UDEC16;
     } else {
+        g_close_copy = M; g_close_armed = 1; atexit(cleanup_at_exit);
         if (up_deep_check(&M.UP, why, sizeof why)) { fprintf(stderr, "nt_tier1_gen: deep check refused: %s\n", why); return 1; }
         M.bits = M.UP.bits; M.sfmt = M.UP.sfmt;
         /* nt_layers.h carries no U16 representation constant; the value is
@@ -268,5 +282,9 @@ int main(int argc, char **argv) {
         cur = best;
     }
     printf("TOKENS"); for (int i = 0; i < nout; i++) printf(" %d", out[i]); printf("\n");
-    return 0;
+    free(x); free(h); free(q); free(kk); free(vv); free(att); free(gate); free(up);
+    free(logits); free(nw); free(bias);
+    for (int l = 0; l < layers; l++) { free(KC[l]); free(VC[l]); }
+    free(KC); free(VC);
+    return 0;   /* cache buffers and the pack handle are released by cleanup_at_exit */
 }
