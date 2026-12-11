@@ -114,13 +114,18 @@ int main(int argc, char **argv) {
     nemo_checkpoint cp; if (nemo_checkpoint_open(&cp, ckpt)) { fprintf(stderr, "cannot open checkpoint %s\n", ckpt); return 1; }
 
     /* ---- enumerate the text stack: embed, layers ascending, lm_head ---- */
-    int cap = 64, n = 0; tdesc *T = malloc((size_t)cap * sizeof *T); if (!T) { fprintf(stderr, "out of memory\n"); return 1; }
+    /* Error-path cleanup (Crew S verification, 2026-12-10): the enumeration
+     * exits run before the fail label's scope exists, so they release the
+     * checkpoint index and the tensor list explicitly instead of returning
+     * past them. */
+#define ENUM_FAIL(code) do { nemo_checkpoint_close(&cp); free(T); return (code); } while (0)
+    int cap = 64, n = 0; tdesc *T = malloc((size_t)cap * sizeof *T); if (!T) { fprintf(stderr, "out of memory\n"); ENUM_FAIL(1); }
 #define PUSH(nm_, cls_) do { \
         const nemo_tensor_info *ti = nemo_find(&cp, nm_); \
-        if (!ti || !ti->is_bf16 || ti->ndim != 2) { fprintf(stderr, "%s missing, not bf16, or not a matrix\n", nm_); return 1; } \
-        if (n == cap) { cap *= 2; T = realloc(T, (size_t)cap * sizeof *T); if (!T) { fprintf(stderr, "out of memory\n"); return 1; } } \
+        if (!ti || !ti->is_bf16 || ti->ndim != 2) { fprintf(stderr, "%s missing, not bf16, or not a matrix\n", nm_); ENUM_FAIL(1); } \
+        if (n == cap) { cap *= 2; tdesc *nT = realloc(T, (size_t)cap * sizeof *T); if (!nT) { fprintf(stderr, "out of memory\n"); ENUM_FAIL(1); } T = nT; } \
         snprintf(T[n].name, sizeof T[n].name, "%s", nm_); T[n].rows = (int)ti->shape[0]; T[n].cols = (int)ti->shape[1]; \
-        if ((uint64_t)T[n].rows * (uint64_t)T[n].cols != ti->count) { fprintf(stderr, "%s shape does not match its element count\n", nm_); return 1; } \
+        if ((uint64_t)T[n].rows * (uint64_t)T[n].cols != ti->count) { fprintf(stderr, "%s shape does not match its element count\n", nm_); ENUM_FAIL(1); } \
         T[n].cls = cls_; T[n].ti = ti; n++; } while (0)
     PUSH("model.language_model.embed_tokens.weight", 0);
     int nlayers = 0;
@@ -149,7 +154,7 @@ int main(int argc, char **argv) {
            (unsigned long long)skip_text_n, (unsigned long long)skip_text_p, (unsigned long long)skip_vis_n, (unsigned long long)skip_vis_p,
            (unsigned long long)skip_oth_n, (unsigned long long)skip_oth_p);
     if (n > maxt) { n = maxt; printf("subset: converting the first %d of %d tensors (--max-tensors)\n", n, nfull); }
-    if (n <= 0) { fprintf(stderr, "nothing to convert\n"); return 2; }
+    if (n <= 0) { fprintf(stderr, "nothing to convert\n"); ENUM_FAIL(2); }
 
     /* container header (same layout and size formula as nq2_uconv) */
     uint64_t hdr = 4 + 4 * 3 + 8 * 2 + 4 + 8ull * (uint64_t)n + 8 + 4 + 4 * 6 + 8; for (int i = 0; i < n; i++) hdr += 2 + strlen(T[i].name) + 4 * 3 + 8 * 4;
@@ -164,7 +169,7 @@ int main(int argc, char **argv) {
     uint8_t *bcd[3] = {0}; uint16_t *bsc[3] = {0}; uc_stats *bst = NULL; int *bbad = NULL;
     for (int b = 0; b < nb; b++) { cofs[b] = malloc((size_t)n * 8); sofs[b] = malloc((size_t)n * 8); cby[b] = malloc((size_t)n * 8); sby[b] = malloc((size_t)n * 8);
         cfnv[b] = malloc((size_t)n * 8); sfnv[b] = malloc((size_t)n * 8); tsse[b] = malloc((size_t)n * sizeof(double)); tbytes[b] = malloc((size_t)n * sizeof(double)); tst[b] = calloc((size_t)n, sizeof(uc_stats));
-        if (!cofs[b] || !sofs[b] || !cby[b] || !sby[b] || !cfnv[b] || !sfnv[b] || !tsse[b] || !tbytes[b] || !tst[b]) { fprintf(stderr, "out of memory\n"); return 1; } }
+        if (!cofs[b] || !sofs[b] || !cby[b] || !sby[b] || !cfnv[b] || !sfnv[b] || !tsse[b] || !tbytes[b] || !tst[b]) { fprintf(stderr, "out of memory\n"); for (int q = 0; q <= b; q++) { free(cofs[q]); free(sofs[q]); free(cby[q]); free(sby[q]); free(cfnv[q]); free(sfnv[q]); free(tsse[q]); free(tbytes[q]); free(tst[q]); } ENUM_FAIL(1); } }
     char path[3][1300], tmpp[3][1310], tag[3][80];
     for (int b = 0; b < nb; b++) {
         if (!uc_any(&E[b])) tag[b][0] = 0; else { char r[64]; uc_name(&E[b], r, sizeof r); for (char *c = r; *c; c++) if (*c == '+') *c = '-'; snprintf(tag[b], sizeof tag[b], "-%s", r); }
