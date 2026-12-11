@@ -485,3 +485,42 @@ figures; requantization convergence; the scale classes; fixed-point
 compatibility at both widths and formats). The sfmt 1 generations in
 that battery are Crew M's recorded values, pinning that the
 production format did not move.
+
+## II.9 Crew A2 delta (2026-12-11): the admit-once verified-pack handle
+
+Under Gizmo's Morning Technical Disposition items A3 and A4,
+`u_aligned.h` gains the admit-once verified-pack handle (`ua_vpack`)
+and batch conversion. The new entry points are classified under II.4
+in the same commit that ships them:
+
+* **`ua_vp_admit` (u_aligned.h): ADMITTED - it is the admission.**
+  It runs the family's gate unchanged (`ud_open` + `ud_deep_check`,
+  the Part I pattern), exactly once, and issues the handle only after
+  both succeed; the file's size and mtime are recorded before the
+  open and after the deep check and must agree at both reads. A
+  refused pack yields no handle (the output struct is left zeroed).
+  No admission check is weakened: the deep check still runs, once.
+* **`ua_vp_convert` / `ua_convert_batch` (u_aligned.h):
+  INTERNAL-SAFE under the handle precondition.** The handle is the
+  admission evidence: its provenance (generation hash, file size,
+  mtime, issue serial, path) is sealed at issue, and every call
+  re-validates the seal, cross-checks the embedded descriptor
+  against it, and re-stats the file - a pack file changed after
+  admission is refused (UA_ERR_CHANGED) rather than converted from
+  unverified bytes (II.1.4's point-in-time rule, made mechanical).
+  Payloads are read through the admitted descriptor
+  (`ud_read_tensor_raw`) and widened in memory (`ua_convert`): the
+  admit-once / widen-in-memory split. No call re-runs admission;
+  `ua_admission_count()` counts this module's admissions so the
+  property is provable by call counting.
+* **`ua_convert_pack` (u_aligned.h): ADMITTED, unchanged in
+  behavior.** It is now the compatibility wrapper over the handle
+  (admit, convert one tensor, close) and pays one admission per
+  call, as it always has; multi-tensor callers hold a handle.
+
+Battery cases in the same commit, per clause 5: `u_admit_test.c`,
+wired into `make check` (admit-once by call counting; batch output
+byte-identical to the handle, legacy and in-memory paths at sfmt 1
+and sfmt 2; seal, forgery and freshness refusals with valid-control
+twins; modification after verification refused UA_ERR_CHANGED;
+batch accounting reconciled).

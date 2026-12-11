@@ -62,6 +62,7 @@ TOOLS    := $(OUT)/nq2_plusone $(OUT)/pk_diag $(OUT)/nq2_uconv $(OUT)/nq2_uconv_
             $(OUT)/nt_exec_test $(OUT)/nt_exec_pre_test $(OUT)/nt_sfmt2_test \
             $(OUT)/nt_sfmt2_exec_test $(OUT)/nt_sfmt2_exec_test_native $(OUT)/nt_admission_test \
             $(OUT)/u_aligned_test $(OUT)/u_aligned_test_native $(OUT)/u_aligned_bench \
+            $(OUT)/u_admit_test $(OUT)/u_admit_test_native \
             $(OUT)/nq2_glimmer_infer $(OUT)/nq2_glimmer_live $(OUT)/pk_mixstat \
             $(OUT)/u_wide_test $(OUT)/u_uscale_test
 all: $(TOOLS)
@@ -263,6 +264,18 @@ $(OUT)/u_aligned_test_native: u_aligned_test.c u_aligned.h u_cback.h u_x12.h u_d
 $(OUT)/u_aligned_bench: u_aligned_bench.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -o $@ u_aligned_bench.c -lm -pthread
 
+# Crew A2 battery (Morning Technical Disposition items A3/A4): the
+# admit-once verified-pack handle and batch conversion - admit-once
+# proven by admission call counting, batch output byte-identical to
+# the per-tensor paths, handle seal / forgery / freshness refusals,
+# modification-after-verification refused by name. Built twice like
+# Crew O's battery (canonical and native flags).
+$(OUT)/u_admit_test: u_admit_test.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) $(FLAGS) -o $@ u_admit_test.c -lm -pthread
+
+$(OUT)/u_admit_test_native: u_admit_test.c u_aligned.h u_cback.h u_x12.h u_dec.h u_pack.h
+	$(CC) -O3 -march=native -std=gnu11 -ffp-contract=off -o $@ u_admit_test.c -lm -pthread
+
 $(OUT)/nq2_glimmer_infer: ../nq2_glimmer_infer.c ../glimmer_tok.h u_dec.h u_pack.h
 	$(CC) $(FLAGS) -I.. -I../../accel/src -o $@ ../nq2_glimmer_infer.c -lm -pthread -ldl
 
@@ -303,6 +316,8 @@ check: all
 	$(OUT)/nt_sfmt2_exec_test_native $(OUT)/check-tmp ../../../../../qwen3-web/qwen3-1.7b-udec8.nq2
 	$(OUT)/u_aligned_test $(OUT)/check-tmp
 	$(OUT)/u_aligned_test_native $(OUT)/check-tmp
+	$(OUT)/u_admit_test $(OUT)/check-tmp
+	$(OUT)/u_admit_test_native $(OUT)/check-tmp
 	cd $(OUT)/check-tmp && ../nt_container_test && ../nt_layers_test && ../nt_sfmt2_test . no-weights
 	mkdir -p $(OUT)/check-tmp/adm
 	cd $(OUT)/check-tmp/adm && ../../nt_admission_test . ../..

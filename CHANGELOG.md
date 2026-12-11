@@ -2,6 +2,14 @@
 
 What changed, by date, newest first. The release identity is in [VERSION.txt](VERSION.txt): release version, build counter and tag are three different numbers, each stated labeled. Earlier history is in the git log and in [UPDATE-NOTES-2026-11-24.md](research/UPDATE-NOTES-2026-11-24.md).
 
+## 2026-12-11: admit-once verified-pack handle and batch conversion (unreleased)
+
+On `disp-a2-admit-once-2026-12-11`, per Gizmo's Morning Technical Disposition items A3 and A4 (authorized in full by JD). Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged, and writer defaults are unchanged.
+
+**The admit-once handle (`ua_vpack`, `u_aligned.h`).** Crew V convicted the pack load pass as the admission deep check, re-paid by `ua_convert_pack` on every tensor (a full-pack admission per tensor, ~197 for one 197-tensor pack). `ua_vp_admit` now runs the family's admission (`ud_open` + `ud_deep_check`, unchanged) exactly once and issues an immutable verified-pack handle carrying the admission's provenance: the verified generation hash, the file's size and mtime, an issue serial, and the path, all sealed at issue. Every conversion through the handle re-validates the seal and re-stats the file; a pack changed after admission is refused (`UA_ERR_CHANGED`) instead of converted from unverified bytes. `ua_convert_pack` keeps its exact behavior as the compatibility wrapper (one admission per call); `ua_admission_count()` counts this module's admissions so the admit-once property is proven by call counting in the new `u_admit_test` battery, not by wall-clock.
+
+**Batch conversion (`ua_convert_batch`).** Every tensor of an admitted pack converts through its handle (admit once, read and widen in memory per tensor), with a report reconciling counts, byte totals and phase times (the handle's one admission; summed reads; summed widen-scope times). Batch output is byte-identical to the existing per-tensor path, battery-pinned at sfmt 1 and sfmt 2. When Crew A1's `ua_conv_timing` lands on main, each converted tensor additionally carries its own phase breakdown; nothing here depends on it.
+
 ## 2026-12-10: release candidate composition on the integration branch (unreleased)
 
 On `nanotensor-validation-integration`, per Gizmo's Grand Report 2 Ruling and Release Candidate Directive section 1. Not yet released; the release identity in [VERSION.txt](VERSION.txt) is unchanged, and writer defaults are unchanged (sfmt 1 remains the default scale format).
