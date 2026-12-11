@@ -42,7 +42,12 @@
  * experiment is the UDEC12 case. The scales copy adds exactly the source's
  * scale bytes (2 or 4 B per group). ua_tensor records all three figures
  * (counts_bytes, scales_bytes, packed_bytes = the source tensor's codes +
- * scales bytes) for every conversion.
+ * scales bytes) for every conversion. Every conversion also records a
+ * phase timing breakdown (ua_conv_timing): admission, allocation,
+ * widening, scales copy, digest seal, residual, and the full-call
+ * total - so the widen-scope figure (conv_seconds) can never again be
+ * quoted as the full conversion price (Crew V's scope finding;
+ * Morning Technical Disposition A1/A5, 2026-12-11).
  *
  * ---- Lifetime and immutability ----
  * A ua_tensor OWNS its counts and scales buffers: the converter allocates
@@ -123,6 +128,52 @@ enum { UA_OK = 0,
  * an argument, every call. */
 enum { UA_REPR_PACKED = 0, UA_REPR_ALIGNED = 1 };
 
+/* Conversion phase timing (Morning Technical Disposition A5, 2026-12-11;
+ * Crew A1). Every conversion records where its wall time went, phase by
+ * phase, on the module's existing clock discipline (CLOCK_MONOTONIC):
+ *
+ *   admission_seconds   pack form only: ud_open + ud_deep_check, the
+ *                       family's full admission, completed before any
+ *                       payload byte is read for conversion. Always 0
+ *                       for the in-memory form (the caller admits).
+ *   alloc_seconds       allocation of the counts and scales buffers.
+ *   widen_seconds       the counts widening loop.
+ *   scales_copy_seconds the verbatim scales memcpy.
+ *   digest_seconds      the FNV-1a seal over counts then scales.
+ *   residual_seconds    total minus the named phases: input validation,
+ *                       the pack form's payload read, descriptor fill,
+ *                       and the timing reads themselves. Named, never
+ *                       silently folded into another phase.
+ *   total_seconds       the whole conversion call, entry to sealed
+ *                       object: the FULL-CALL price a session pays.
+ *
+ * total_seconds == admission + alloc + widen + scales_copy + digest +
+ * residual, by construction (the residual is the difference). The point
+ * of the split is scope honesty: conv_seconds (the historical field)
+ * prices widen + scales copy only, and this struct makes that scope
+ * mechanically visible - no figure quoted from a ua_tensor can mistake
+ * the widen-scope subtotal for the full call, because the full call is
+ * recorded beside it, phase by phase. Instrumentation cost: a handful
+ * of CLOCK_MONOTONIC reads per conversion (vDSO, tens of ns each)
+ * against conversions measured in microseconds to seconds - three-plus
+ * orders below the smallest phase it attributes. */
+typedef struct {
+    double admission_seconds;
+    double alloc_seconds;
+    double widen_seconds;
+    double scales_copy_seconds;
+    double digest_seconds;
+    double residual_seconds;
+    double total_seconds;
+} ua_conv_timing;
+
+/* The module's one clock: monotonic, seconds. */
+static inline double ua_clk_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
 typedef struct {
     uint32_t magic;        /* UA_MAGIC while the object is live */
     int bits;              /* source UDEC width: 8, 12 or 16 */
@@ -140,7 +191,14 @@ typedef struct {
     uint64_t counts_bytes; /* accounting: the aligned counts' bytes */
     uint64_t scales_bytes; /* accounting: the copied scales' bytes */
     uint64_t packed_bytes; /* accounting: the source tensor's codes + scales bytes */
-    double conv_seconds;   /* accounting: measured widen time (counts + scales copy) */
+    double conv_seconds;   /* accounting: WIDEN-SCOPE conversion time - the widen
+                              loop plus the scales copy ONLY (the historical
+                              Crew O figure). It excludes allocation and the
+                              digest seal and is NOT the price a session pays
+                              for conversion; the full-call price is
+                              timing.total_seconds below (disposition A1/A5,
+                              2026-12-11; Crew V's scope finding). */
+    ua_conv_timing timing; /* accounting: the full-call phase breakdown */
 } ua_tensor;
 
 /* The seal: FNV-1a from UP_FNV0 over the counts bytes, then the scales
@@ -202,6 +260,7 @@ static inline uint64_t ua_total_bytes(const ua_tensor *A) { return A ? A->counts
  * the entry point that performs the admission itself. */
 static inline int ua_convert(const uint8_t *codes, const void *scales, int bits, int sfmt,
                              const ud_tensor *T, ua_tensor *out, char *why, size_t wl) {
+    const double t_entry = ua_clk_seconds();
     if (out) memset(out, 0, sizeof *out);
     if (!codes || !scales || !T || !out) { if (why) snprintf(why, wl, "aligned conversion: null input"); return UA_ERR_ARG; }
     if (!ud_width_ok(bits)) { if (why) snprintf(why, wl, "aligned conversion: UDEC bits %d, not 8, 12 or 16", bits); return UA_ERR_WIDTH; }
@@ -215,11 +274,12 @@ static inline int ua_convert(const uint8_t *codes, const void *scales, int bits,
     }
     int hmax = ud_hmax(bits), GB = ud_gbytes(bits);
     uint64_t ngroups = (uint64_t)T->rows * T->ngr;
+    const double t_a0 = ua_clk_seconds();
     int16_t *cv = (int16_t *)malloc((size_t)ngroups * UP_G * sizeof(int16_t));
     void *sc = malloc((size_t)ngroups * (size_t)spg);
+    const double t_a1 = ua_clk_seconds();
     if (!cv || !sc) { free(cv); free(sc); if (why) snprintf(why, wl, "aligned conversion: out of memory"); return UA_ERR_NOMEM; }
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    const double t_w0 = ua_clk_seconds();
     for (uint64_t g = 0; g < ngroups; g++) {
         const uint8_t *gp = codes + g * (uint64_t)GB;
         int16_t *cg = cv + g * UP_G;
@@ -231,8 +291,9 @@ static inline int ua_convert(const uint8_t *codes, const void *scales, int bits,
             for (int k = 0; k < UP_G; k++) cg[k] = (int16_t)((int)udec16_get(gp, k) - hmax);
         }
     }
+    const double t_w1 = ua_clk_seconds();
     memcpy(sc, scales, (size_t)ngroups * (size_t)spg);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const double t_s1 = ua_clk_seconds();
     out->bits = bits; out->sfmt = sfmt;
     out->rows = (int)T->rows; out->cols = (int)T->cols; out->ngr = T->ngr;
     out->counts = cv; out->scales = sc;
@@ -243,9 +304,24 @@ static inline int ua_convert(const uint8_t *codes, const void *scales, int bits,
     out->counts_bytes = ngroups * UP_G * sizeof(int16_t);
     out->scales_bytes = ngroups * (uint64_t)spg;
     out->packed_bytes = T->cbytes + T->sbytes;
-    out->conv_seconds = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+    /* conv_seconds keeps its historical scope exactly: widen + scales
+     * copy, the two phases timed back to back above. The full call is
+     * timing.total_seconds. */
+    out->conv_seconds = (t_w1 - t_w0) + (t_s1 - t_w1);
     out->magic = UA_MAGIC;   /* sealed last: a live magic means every field above is set */
+    const double t_d0 = ua_clk_seconds();
     out->digest = ua_digest_compute(out);
+    const double t_d1 = ua_clk_seconds();
+    out->timing.admission_seconds = 0;   /* in-memory form: the caller admits */
+    out->timing.alloc_seconds = t_a1 - t_a0;
+    out->timing.widen_seconds = t_w1 - t_w0;
+    out->timing.scales_copy_seconds = t_s1 - t_w1;
+    out->timing.digest_seconds = t_d1 - t_d0;
+    out->timing.total_seconds = t_d1 - t_entry;
+    out->timing.residual_seconds = out->timing.total_seconds -
+        (out->timing.alloc_seconds + out->timing.widen_seconds +
+         out->timing.scales_copy_seconds + out->timing.digest_seconds);
+    if (out->timing.residual_seconds < 0) out->timing.residual_seconds = 0;
     return UA_OK;
 }
 
@@ -260,11 +336,14 @@ static inline int ua_convert(const uint8_t *codes, const void *scales, int bits,
  * and the pack path. */
 static inline int ua_convert_pack(const char *path, const char *tensor_name,
                                   ua_tensor *out, char *why, size_t wl) {
+    const double t_entry = ua_clk_seconds();
     if (out) memset(out, 0, sizeof *out);
     if (!path || !tensor_name || !out) { if (why) snprintf(why, wl, "aligned pack conversion: null input"); return UA_ERR_ARG; }
     ud_pack P;
+    const double t_ad0 = ua_clk_seconds();
     if (ud_open(&P, path, why, wl)) return UA_ERR_ADMIT;
     if (ud_deep_check(&P, why, wl)) { ud_close(&P); return UA_ERR_ADMIT; }
+    const double t_ad1 = ua_clk_seconds();
     const ud_tensor *T = ud_find(&P, tensor_name);
     if (!T) {
         if (why) snprintf(why, wl, "%s: no tensor named %s", path, tensor_name);
@@ -280,9 +359,51 @@ static inline int ua_convert_pack(const char *path, const char *tensor_name,
     if (rc == UA_OK) {
         out->src_gen = P.gen;
         snprintf(out->src_path, sizeof out->src_path, "%s", path);
+        /* Promote the in-memory breakdown to the pack-level call: the
+         * admission phase measured above replaces the inner form's 0,
+         * the total becomes the pack-form call up to the sealed object,
+         * and the payload read / find land in the named residual. */
+        out->timing.admission_seconds = t_ad1 - t_ad0;
+        out->timing.total_seconds = ua_clk_seconds() - t_entry;
+        out->timing.residual_seconds = out->timing.total_seconds -
+            (out->timing.admission_seconds + out->timing.alloc_seconds +
+             out->timing.widen_seconds + out->timing.scales_copy_seconds +
+             out->timing.digest_seconds);
+        if (out->timing.residual_seconds < 0) out->timing.residual_seconds = 0;
     }
     ud_close(&P);
     return rc;
+}
+
+/* The phase breakdown as report lines: every phase in seconds and as a
+ * share of the full-call total, with the widen-scope subtotal named as
+ * what it is. Returns the number of bytes written (excluding the NUL),
+ * or -1 on a bad argument. */
+static inline int ua_timing_report(const ua_tensor *A, char *buf, size_t bl) {
+    if (!A || !buf || bl == 0) return -1;
+    const ua_conv_timing *T = &A->timing;
+    double tot = T->total_seconds > 0 ? T->total_seconds : 1;
+    int n = snprintf(buf, bl,
+        "conversion timing (CLOCK_MONOTONIC; full-call total %.6f s over %llu count slots):\n"
+        "  admission (pack form: open + deep check) %10.6f s (%5.1f%%)\n"
+        "  allocation                               %10.6f s (%5.1f%%)\n"
+        "  widening (counts)                        %10.6f s (%5.1f%%)\n"
+        "  scales copy                              %10.6f s (%5.1f%%)\n"
+        "  digest seal (FNV-1a)                     %10.6f s (%5.1f%%)\n"
+        "  residual (validation, read, descriptor)  %10.6f s (%5.1f%%)\n"
+        "  TOTAL (full call)                        %10.6f s\n"
+        "  widen-scope subtotal (conv_seconds: widening + scales copy ONLY;\n"
+        "    the historical Crew O figure - NOT the full conversion price) %.6f s\n",
+        T->total_seconds, (unsigned long long)A->ncounts,
+        T->admission_seconds, 100.0 * T->admission_seconds / tot,
+        T->alloc_seconds, 100.0 * T->alloc_seconds / tot,
+        T->widen_seconds, 100.0 * T->widen_seconds / tot,
+        T->scales_copy_seconds, 100.0 * T->scales_copy_seconds / tot,
+        T->digest_seconds, 100.0 * T->digest_seconds / tot,
+        T->residual_seconds, 100.0 * T->residual_seconds / tot,
+        T->total_seconds, A->conv_seconds);
+    if (n < 0 || (size_t)n >= bl) return -1;
+    return n;
 }
 
 /* ================= the aligned fixed-point lanes =================
