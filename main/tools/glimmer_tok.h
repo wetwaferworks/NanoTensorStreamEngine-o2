@@ -218,75 +218,78 @@ static int gtok_load(gtok *T, const char *path, char *why, size_t wl) {
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); snprintf(why, wl, "short read"); return -1; }
     fclose(f); buf[sz] = 0;
     if (gtok_map_init(&T->vocab, 1u << 19) || gtok_map_init(&T->merges, 1u << 19)) {
-        snprintf(why, wl, "out of memory (maps)"); return -1;
+        snprintf(why, wl, "out of memory (maps)"); goto fail;
     }
     char tmp[1024]; uint8_t bytes[512];
     /* ---- vocab ---- */
     const char *p = strstr(buf, "\"vocab\"");
-    if (!p) { snprintf(why, wl, "no vocab in %s", path); return -1; }
+    if (!p) { snprintf(why, wl, "no vocab in %s", path); goto fail; }
     p = strchr(p, '{');
-    if (!p) { snprintf(why, wl, "vocab malformed"); return -1; }
+    if (!p) { snprintf(why, wl, "vocab malformed"); goto fail; }
     p++;
     int nv = 0;
     for (;;) {
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',') p++;
         if (*p == '}') { p++; break; }
         const char *q = gtok_json_string(p, tmp, sizeof tmp);
-        if (!q) { snprintf(why, wl, "vocab key parse failed"); return -1; }
+        if (!q) { snprintf(why, wl, "vocab key parse failed"); goto fail; }
         int bl = gtok_alpha_to_bytes(tmp, bytes, (int)sizeof bytes);
-        if (bl < 0) { snprintf(why, wl, "vocab key not in byte alphabet: %s", tmp); return -1; }
+        if (bl < 0) { snprintf(why, wl, "vocab key not in byte alphabet: %s", tmp); goto fail; }
         p = q;
         while (*p == ' ' || *p == ':') p++;
         long id = strtol(p, (char **)&p, 10);
-        if (id < 0 || id >= GTOK_VOCAB) { snprintf(why, wl, "vocab id out of range"); return -1; }
-        { int old; if (gtok_map_get(&T->vocab, bytes, bl, &old)) { snprintf(why, wl, "duplicate vocab key"); return -1; } }
-        if (T->id_bytes[id]) { snprintf(why, wl, "duplicate vocab id %ld", id); return -1; }
-        if (gtok_map_put(&T->vocab, bytes, bl, (int)id)) { snprintf(why, wl, "vocab table full or out of memory"); return -1; }
+        if (id < 0 || id >= GTOK_VOCAB) { snprintf(why, wl, "vocab id out of range"); goto fail; }
+        { int old; if (gtok_map_get(&T->vocab, bytes, bl, &old)) { snprintf(why, wl, "duplicate vocab key"); goto fail; } }
+        if (T->id_bytes[id]) { snprintf(why, wl, "duplicate vocab id %ld", id); goto fail; }
+        if (gtok_map_put(&T->vocab, bytes, bl, (int)id)) { snprintf(why, wl, "vocab table full or out of memory"); goto fail; }
         /* keep a private copy for decode (arena pointers move on realloc) */
         T->id_bytes[id] = (uint8_t *)malloc((size_t)(bl ? bl : 1));
-        if (!T->id_bytes[id]) { snprintf(why, wl, "out of memory"); return -1; }
+        if (!T->id_bytes[id]) { snprintf(why, wl, "out of memory"); goto fail; }
         memcpy(T->id_bytes[id], bytes, (size_t)bl);
         T->id_len[id] = bl;
         nv++;
     }
-    if (nv != GTOK_VOCAB) { snprintf(why, wl, "vocab count %d, expected %d", nv, GTOK_VOCAB); return -1; }
+    if (nv != GTOK_VOCAB) { snprintf(why, wl, "vocab count %d, expected %d", nv, GTOK_VOCAB); goto fail; }
     /* ---- merges: [ ["A","B"], ... ] ---- */
     p = strstr(buf, "\"merges\"");
-    if (!p) { snprintf(why, wl, "no merges in %s", path); return -1; }
+    if (!p) { snprintf(why, wl, "no merges in %s", path); goto fail; }
     p = strchr(p, '[');
-    if (!p) { snprintf(why, wl, "merges malformed"); return -1; }
+    if (!p) { snprintf(why, wl, "merges malformed"); goto fail; }
     p++;
     int rank = 0;
     char tmp2[1024]; uint8_t cat[1024];
     for (;;) {
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',') p++;
         if (*p == ']') { p++; break; }
-        if (*p != '[') { snprintf(why, wl, "merge entry not a pair"); return -1; }
+        if (*p != '[') { snprintf(why, wl, "merge entry not a pair"); goto fail; }
         p++;
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
         const char *q = gtok_json_string(p, tmp, sizeof tmp);
-        if (!q) { snprintf(why, wl, "merge A parse failed"); return -1; }
+        if (!q) { snprintf(why, wl, "merge A parse failed"); goto fail; }
         int al = gtok_alpha_to_bytes(tmp, bytes, (int)sizeof bytes);
-        if (al < 0) { snprintf(why, wl, "merge A not in byte alphabet"); return -1; }
+        if (al < 0) { snprintf(why, wl, "merge A not in byte alphabet"); goto fail; }
         memcpy(cat, bytes, (size_t)al);
         p = q;
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',') p++;
         q = gtok_json_string(p, tmp2, sizeof tmp2);
-        if (!q) { snprintf(why, wl, "merge B parse failed"); return -1; }
+        if (!q) { snprintf(why, wl, "merge B parse failed"); goto fail; }
         int bl2 = gtok_alpha_to_bytes(tmp2, bytes, (int)sizeof bytes);
-        if (bl2 < 0) { snprintf(why, wl, "merge B not in byte alphabet"); return -1; }
+        if (bl2 < 0) { snprintf(why, wl, "merge B not in byte alphabet"); goto fail; }
         memcpy(cat + al, bytes, (size_t)bl2);
         p = q;
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
-        if (*p != ']') { snprintf(why, wl, "merge pair not closed"); return -1; }
+        if (*p != ']') { snprintf(why, wl, "merge pair not closed"); goto fail; }
         p++;
-        if (gtok_map_put(&T->merges, cat, al + bl2, rank)) { snprintf(why, wl, "merges table full or out of memory"); return -1; }
+        if (gtok_map_put(&T->merges, cat, al + bl2, rank)) { snprintf(why, wl, "merges table full or out of memory"); goto fail; }
         rank++;
     }
     T->n_merges = rank;
     T->loaded = 1;
     free(buf);
     return 0;
+fail:
+    free(buf);
+    return -1;
 }
 
 /* ---------- pretokenizer (Split regex, ASCII-faithful) ---------- */
